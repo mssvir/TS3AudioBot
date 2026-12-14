@@ -1,6 +1,8 @@
 #include "mssv/process_session.h"
 
+#include <array>
 #include <cerrno>
+#include <vector>
 #include <chrono>
 #include <fcntl.h>
 #include <iostream>
@@ -157,6 +159,57 @@ void test_stop()
     expect(mssv_session_stop(raw, 500, 1000) == 0, "owned group cleanup");
     expect(mssv_session_poll_exit(raw) == 1, "stopped session finalized");
 }
+void test_session_quota()
+{
+    expect(mssv_session_active_count() == 0, "initial quota empty");
+    expect(mssv_session_configure_limit(0) == EINVAL, "zero limit rejected");
+    expect(mssv_session_configure_limit(257) == EINVAL, "limit ceiling enforced");
+    expect(mssv_session_configure_limit(2) == 0, "configure idle quota");
+    mssv_process_session* failed = nullptr;
+    expect(mssv_session_open("/mssv/missing-binary", nullptr, 0, &failed, nullptr, nullptr)
+        == MSSV_SESSION_MISSING_EXECUTABLE, "failed spawn");
+    expect(failed == nullptr && mssv_session_active_count() == 0, "failed spawn releases reservation");
+
+    constexpr std::size_t n = 8;
+    std::array<Session, n> sessions{
+        Session(nullptr, mssv_session_destroy), Session(nullptr, mssv_session_destroy),
+        Session(nullptr, mssv_session_destroy), Session(nullptr, mssv_session_destroy),
+        Session(nullptr, mssv_session_destroy), Session(nullptr, mssv_session_destroy),
+        Session(nullptr, mssv_session_destroy), Session(nullptr, mssv_session_destroy)};
+    std::array<int32_t, n> statuses{};
+    std::array<uint32_t, n> retries{};
+    std::vector<std::jthread> workers;
+    workers.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        workers.emplace_back([&, i] {
+            mssv_process_session* raw = nullptr;
+            const char* args[] = {"30"};
+            statuses[i] = mssv_session_open("/bin/sleep", args, 1, &raw, nullptr, &retries[i]);
+            sessions[i].reset(raw);
+        });
+    }
+    workers.clear(); // jthread joins; keep the started sessions alive.
+    std::size_t started = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (statuses[i] == MSSV_SESSION_STARTED) {
+            expect(sessions[i] != nullptr, "successful concurrent start");
+            ++started;
+        } else {
+            expect(statuses[i] == MSSV_SESSION_ADMISSION_DENIED && sessions[i] == nullptr
+                && retries[i] > 0, "concurrent quota denial");
+        }
+    }
+    expect(started == 2 && mssv_session_active_count() == 2, "exact concurrent session ceiling");
+    expect(mssv_session_configure_limit(3) == EBUSY, "cannot reconfigure active quota");
+    for (auto& session : sessions) {
+        if (session) {
+            expect(mssv_session_stop(session.get(), 500, 1000) == 0, "quota stop");
+            expect(mssv_session_stop(session.get(), 0, 0) == 0, "quota repeated stop");
+        }
+    }
+    expect(mssv_session_active_count() == 0, "reaping releases slots exactly once");
+    expect(mssv_session_configure_limit(32) == 0, "restore default quota");
+}
 } // namespace
 
 int main()
@@ -168,6 +221,7 @@ int main()
         test_duration_metadata();
         test_duration_at_eof();
         test_stop();
+        test_session_quota();
         std::cout << "mssv process session ABI tests: ok\n";
         return 0;
     } catch (const std::exception& e) {

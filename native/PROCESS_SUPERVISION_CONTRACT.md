@@ -135,3 +135,7 @@ The Linux-only shared library `libmssv_process_session.so.1` exposes an opaque s
 ## Structured FFmpeg duration observation
 
 The experimental session ABI exposes the first valid numeric `Duration: HH:MM:SS.cc` as milliseconds, independently of the bounded diagnostic capture. Parsing uses a fixed-size line prefix, supports fragmented writes and EOF without a newline, ignores N/A and malformed values, and never exposes raw stderr. Natural exit polling allows up to 100 ms for the stderr drain before finalizing ownership and retaining the observed duration; explicit cancellation remains best effort. The current managed consumer only uses duration; arbitrary stderr callbacks remain outside this ABI. This is not a production activation.
+
+## Experimental session admission ceiling
+
+The session ABI reserves a process-wide slot before spawn and enforces a default limit of 32. The limit can be configured from 1 to 256 only when no outstanding reservations exist. Concurrent admission and reconfiguration share an atomic state; an exhausted quota returns the existing admission-denied status with a 250 ms retry delay, independently of EAGAIN cooldown. Failed starts release reservations, confirmed reaps release them exactly once, and destruction with unconfirmed owned-group cleanup conservatively retains capacity until the hosting process restarts. The active count includes in-flight or quarantined reservations. These are experimental library defaults, not measured production capacity settings; no production consumer is enabled.

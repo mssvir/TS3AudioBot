@@ -28,6 +28,13 @@ enum mssv_session_start_status {
 
 MSSV_SESSION_API uint32_t mssv_session_abi_version(void);
 
+/* Process-wide session quota, default 32, configurable 1..256 only with
+ * zero outstanding reservations. Return 0, EINVAL or EBUSY. Active count
+ * includes in-flight starts and any quarantined unconfirmed cleanup.
+ * Quota denial returns ADMISSION_DENIED and a bounded retry delay. */
+MSSV_SESSION_API int32_t mssv_session_configure_limit(uint32_t limit);
+MSSV_SESSION_API uint32_t mssv_session_active_count(void);
+
 /* Linux experimental ABI. executable must be an absolute path, arguments
  * are NUL-terminated UTF-8 strings (excluding argv[0]), count <= 256.
  * The caller owns the returned session on success only. native_error and
