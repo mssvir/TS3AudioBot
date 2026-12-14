@@ -64,6 +64,56 @@ bool promote_descriptor_above_standard_streams(int& descriptor) noexcept
     return true;
 }
 
+// Own both pipe endpoints until spawn succeeds and the caller takes its end.
+class RedirectPipe final {
+public:
+    ~RedirectPipe() { close_end(0); close_end(1); }
+    RedirectPipe() = default;
+    RedirectPipe(const RedirectPipe&) = delete;
+    RedirectPipe& operator=(const RedirectPipe&) = delete;
+
+    [[nodiscard]] int create() noexcept
+    {
+        if (pipe2(fds_, O_CLOEXEC) != 0) {
+            return errno;
+        }
+        if (!promote_descriptor_above_standard_streams(fds_[0])
+            || !promote_descriptor_above_standard_streams(fds_[1])) {
+            return errno != 0 ? errno : EMFILE;
+        }
+        return 0;
+    }
+
+    [[nodiscard]] int add_actions(posix_spawn_file_actions_t& actions,
+        const int child_end, const int target) const noexcept
+    {
+        int error = posix_spawn_file_actions_adddup2(&actions, fds_[child_end], target);
+        if (error == 0) {
+            error = posix_spawn_file_actions_addclose(&actions, fds_[0]);
+        }
+        if (error == 0) {
+            error = posix_spawn_file_actions_addclose(&actions, fds_[1]);
+        }
+        return error;
+    }
+
+    void close_end(const int index) noexcept
+    {
+        const int fd = take(index);
+        if (fd >= 0) {
+            (void)close(fd);
+        }
+    }
+
+    [[nodiscard]] int take(const int index) noexcept
+    {
+        return std::exchange(fds_[index], -1);
+    }
+
+private:
+    int fds_[2]{-1, -1};
+};
+
 void remove_partial_redaction_suffix(
     std::string& text,
     const std::vector<std::string>& literals)
@@ -111,6 +161,75 @@ std::string redact_text(
     return text;
 }
 
+// Only a numeric duration is exported to the session ABI. Never export raw
+// stderr: FFmpeg may include credentials in a URL or arbitrary input metadata.
+class FfmpegDurationObserver final {
+public:
+    void consume(const char* data, const std::size_t size) noexcept
+    {
+        if (duration_.load(std::memory_order_relaxed) >= 0) { return; }
+        for (std::size_t i = 0; i < size; ++i) {
+            const char ch = data[i];
+            if (ch == '\n' || ch == '\r') {
+                finish_line();
+                if (duration_.load(std::memory_order_relaxed) >= 0) { return; }
+            } else if (length_ < prefix_.size()) {
+                prefix_[length_++] = ch;
+            }
+        }
+    }
+
+    void finish_line() noexcept
+    {
+        const auto value = parse(std::string_view(prefix_.data(), length_));
+        length_ = 0;
+        if (value >= 0 && duration_.load(std::memory_order_relaxed) < 0) {
+            duration_.store(value, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] std::optional<std::int64_t> value() const noexcept
+    {
+        const auto value = duration_.load(std::memory_order_acquire);
+        return value < 0 ? std::nullopt : std::optional<std::int64_t>{value};
+    }
+
+private:
+    static bool digit(const char ch) noexcept { return ch >= '0' && ch <= '9'; }
+    static std::int64_t parse(std::string_view text) noexcept
+    {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        constexpr std::string_view label = "Duration: ";
+        if (!text.starts_with(label)) { return -1; }
+        text.remove_prefix(label.size());
+        std::int64_t hours = 0;
+        std::size_t n = 0;
+        while (n < text.size() && digit(text[n])) {
+            hours = hours * 10 + (text[n++] - '0');
+            if (hours > 999999 || n > 6) { return -1; }
+        }
+        if (n == 0) { return -1; }
+        text.remove_prefix(n);
+        if (text.size() < 9 || text[0] != ':' || text[3] != ':' || text[6] != '.'
+            || !digit(text[1]) || !digit(text[2]) || !digit(text[4])
+            || !digit(text[5]) || !digit(text[7]) || !digit(text[8])) { return -1; }
+        if (text.size() > 9 && text[9] != ',' && text[9] != ' ' && text[9] != '\t') {
+            return -1;
+        }
+        const int minutes = (text[1] - '0') * 10 + text[2] - '0';
+        const int seconds = (text[4] - '0') * 10 + text[5] - '0';
+        const int centiseconds = (text[7] - '0') * 10 + text[8] - '0';
+        if (minutes > 59 || seconds > 59) { return -1; }
+        return ((hours * 60 + minutes) * 60 + seconds) * 1000 + centiseconds * 10;
+    }
+
+    std::array<char, 96> prefix_{};
+    std::size_t length_{0};
+    std::atomic<std::int64_t> duration_{-1};
+};
+
 class StderrCapture final {
 public:
     static std::unique_ptr<StderrCapture> create(
@@ -153,6 +272,7 @@ public:
             capture = std::unique_ptr<StderrCapture>(new StderrCapture(
                 options.max_bytes,
                 options.redact_literals,
+                options.observe_ffmpeg_duration,
                 descriptors[0],
                 descriptors[1]));
             capture->buffer_.reserve(options.max_bytes);
@@ -235,14 +355,26 @@ public:
         };
     }
 
+    [[nodiscard]] std::optional<std::int64_t> duration_ms() const noexcept
+    {
+        return duration_.value();
+    }
+
+    [[nodiscard]] bool drain_finished() const noexcept
+    {
+        return drain_finished_.load(std::memory_order_acquire);
+    }
+
 private:
     StderrCapture(
         const std::size_t max_bytes,
         std::vector<std::string> redact_literals,
+        const bool observe_duration,
         const int read_fd,
         const int write_fd)
         : max_bytes_(max_bytes),
           redact_literals_(std::move(redact_literals)),
+          observe_duration_(observe_duration),
           read_fd_(read_fd),
           write_fd_(write_fd)
     {
@@ -250,6 +382,10 @@ private:
 
     void drain() noexcept
     {
+        struct DrainDone {
+            std::atomic<bool>& flag;
+            ~DrainDone() { flag.store(true, std::memory_order_release); }
+        } done{drain_finished_};
         std::array<char, 4096> chunk{};
         while (!stop_.load(std::memory_order_relaxed)) {
             pollfd descriptor{};
@@ -273,10 +409,14 @@ private:
             if ((descriptor.revents & (POLLIN | POLLHUP)) != 0) {
                 const auto bytes_read = read(read_fd_, chunk.data(), chunk.size());
                 if (bytes_read > 0) {
+                    if (observe_duration_) {
+                        duration_.consume(chunk.data(), static_cast<std::size_t>(bytes_read));
+                    }
                     append(chunk.data(), static_cast<std::size_t>(bytes_read));
                     continue;
                 }
                 if (bytes_read == 0) {
+                    if (observe_duration_) { duration_.finish_line(); }
                     complete_.store(true, std::memory_order_relaxed);
                     return;
                 }
@@ -315,6 +455,9 @@ private:
 
     std::size_t max_bytes_;
     std::vector<std::string> redact_literals_;
+    bool observe_duration_;
+    FfmpegDurationObserver duration_;
+    std::atomic<bool> drain_finished_{false};
     int read_fd_{-1};
     int write_fd_{-1};
     mutable std::mutex mutex_;
@@ -331,6 +474,8 @@ struct LinuxProcessBackend::TrackedChild {
     ChildId child_id{0};
     bool leader_reaped{false};
     std::unique_ptr<StderrCapture> stderr_capture;
+    RedirectPipe stdin_pipe;
+    RedirectPipe stdout_pipe;
 };
 
 LinuxProcessBackend::LinuxProcessBackend(ProcessSpec spec)
@@ -377,18 +522,31 @@ SpawnAttempt LinuxProcessBackend::spawn()
         return {false, 0, ENOMEM};
     }
     tracked_child->stderr_capture = std::move(stderr_capture);
+    if (spec_.redirect_stdin) {
+        const int error = tracked_child->stdin_pipe.create();
+        if (error != 0) { return {false, 0, error}; }
+    }
+    if (spec_.redirect_stdout) {
+        const int error = tracked_child->stdout_pipe.create();
+        if (error != 0) { return {false, 0, error}; }
+    }
 
     std::vector<std::string> command;
-    command.reserve(spec_.arguments.size() + 1);
-    command.push_back(spec_.executable);
-    command.insert(command.end(), spec_.arguments.begin(), spec_.arguments.end());
-
     std::vector<char*> argv;
-    argv.reserve(command.size() + 1);
-    for (auto& element : command) {
-        argv.push_back(element.data());
+    try {
+        command.reserve(spec_.arguments.size() + 1);
+        command.push_back(spec_.executable);
+        command.insert(command.end(), spec_.arguments.begin(), spec_.arguments.end());
+
+        argv.reserve(command.size() + 1);
+        for (auto& element : command) {
+            argv.push_back(element.data());
+        }
+        argv.push_back(nullptr);
+    } catch (const std::bad_alloc&) {
+        // Preserve the supervisor's admission bookkeeping on allocation failure.
+        return {false, 0, ENOMEM};
     }
-    argv.push_back(nullptr);
 
     posix_spawnattr_t attributes{};
     auto native_error = posix_spawnattr_init(&attributes);
@@ -398,9 +556,11 @@ SpawnAttempt LinuxProcessBackend::spawn()
 
     posix_spawn_file_actions_t file_actions{};
     bool file_actions_initialized{false};
-    if (tracked_child->stderr_capture != nullptr) {
+    if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout) {
         native_error = posix_spawn_file_actions_init(&file_actions);
         file_actions_initialized = native_error == 0;
+    }
+    if (tracked_child->stderr_capture != nullptr) {
         if (native_error == 0) {
             native_error = posix_spawn_file_actions_adddup2(
                 &file_actions,
@@ -417,6 +577,13 @@ SpawnAttempt LinuxProcessBackend::spawn()
                 &file_actions,
                 tracked_child->stderr_capture->write_fd());
         }
+    }
+
+    if (native_error == 0 && spec_.redirect_stdin) {
+        native_error = tracked_child->stdin_pipe.add_actions(file_actions, 0, STDIN_FILENO);
+    }
+    if (native_error == 0 && spec_.redirect_stdout) {
+        native_error = tracked_child->stdout_pipe.add_actions(file_actions, 1, STDOUT_FILENO);
     }
 
     if (native_error == 0) {
@@ -445,6 +612,10 @@ SpawnAttempt LinuxProcessBackend::spawn()
     if (tracked_child->stderr_capture != nullptr) {
         tracked_child->stderr_capture->close_parent_write();
     }
+
+    // Parent must never retain the child-side endpoints (otherwise EOF can hang).
+    tracked_child->stdin_pipe.close_end(0);
+    tracked_child->stdout_pipe.close_end(1);
 
     if (native_error != 0 || process_id <= 0) {
         return {false, 0, native_error != 0 ? native_error : ECHILD};
@@ -550,6 +721,18 @@ bool LinuxProcessBackend::reap(const ChildId child_id)
     return true;
 }
 
+int LinuxProcessBackend::take_stdin_fd(const ChildId child_id) noexcept
+{
+    auto* tracked = find_tracked(child_id);
+    return tracked == nullptr ? -1 : tracked->stdin_pipe.take(1);
+}
+
+int LinuxProcessBackend::take_stdout_fd(const ChildId child_id) noexcept
+{
+    auto* tracked = find_tracked(child_id);
+    return tracked == nullptr ? -1 : tracked->stdout_pipe.take(0);
+}
+
 std::size_t LinuxProcessBackend::tracked_child_count() const noexcept
 {
     return tracked_children_.size();
@@ -562,6 +745,20 @@ std::optional<StderrSnapshot> LinuxProcessBackend::stderr_snapshot(const ChildId
         return std::nullopt;
     }
     return tracked->stderr_capture->snapshot();
+}
+
+std::optional<std::int64_t> LinuxProcessBackend::stderr_duration_ms(const ChildId child_id) const noexcept
+{
+    const auto* tracked = find_tracked(child_id);
+    return tracked == nullptr || tracked->stderr_capture == nullptr
+        ? std::nullopt : tracked->stderr_capture->duration_ms();
+}
+
+bool LinuxProcessBackend::stderr_drain_finished(const ChildId child_id) const noexcept
+{
+    const auto* tracked = find_tracked(child_id);
+    return tracked == nullptr || tracked->stderr_capture == nullptr
+        || tracked->stderr_capture->drain_finished();
 }
 
 LinuxProcessBackend::TrackedChild* LinuxProcessBackend::find_tracked(const ChildId child_id) noexcept

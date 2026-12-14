@@ -1,0 +1,75 @@
+#ifndef MSSV_PROCESS_SESSION_H
+#define MSSV_PROCESS_SESSION_H
+
+#include <stdint.h>
+
+#if defined(__GNUC__)
+#define MSSV_SESSION_API __attribute__((visibility("default")))
+#else
+#define MSSV_SESSION_API
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct mssv_process_session mssv_process_session;
+
+enum mssv_session_start_status {
+    MSSV_SESSION_STARTED = 0,
+    MSSV_SESSION_ADMISSION_DENIED = 1,
+    MSSV_SESSION_RESOURCE_EXHAUSTION = 2,
+    MSSV_SESSION_MISSING_EXECUTABLE = 3,
+    MSSV_SESSION_SPAWN_FAILED = 4,
+    MSSV_SESSION_INVALID_ARGUMENT = 5
+};
+
+#define MSSV_SESSION_ABI_VERSION 1u
+
+MSSV_SESSION_API uint32_t mssv_session_abi_version(void);
+
+/* Process-wide session quota, default 32, configurable 1..256 only with
+ * zero outstanding reservations. Return 0, EINVAL or EBUSY. Active count
+ * includes in-flight starts and any quarantined unconfirmed cleanup.
+ * Quota denial returns ADMISSION_DENIED and a bounded retry delay. */
+MSSV_SESSION_API int32_t mssv_session_configure_limit(uint32_t limit);
+MSSV_SESSION_API uint32_t mssv_session_active_count(void);
+
+/* Linux experimental ABI. executable must be an absolute path, arguments
+ * are NUL-terminated UTF-8 strings (excluding argv[0]), count <= 256.
+ * The caller owns the returned session on success only. native_error and
+ * retry_after_ms are always initialized when supplied.
+ * No shell interpretation, automatic fallback, or process retry. */
+MSSV_SESSION_API int32_t mssv_session_open(
+    const char* executable, const char* const* arguments, uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
+/* Transfer a blocking CLOEXEC descriptor once; -1 if unavailable.
+ * The recipient closes it and handles SIGPIPE/EPIPE on writes.
+ * Calls on one session must be externally serialized; fd I/O may be
+ * performed separately by its owner. No API closes transferred fds. */
+MSSV_SESSION_API int32_t mssv_session_take_stdin(mssv_process_session* session);
+MSSV_SESSION_API int32_t mssv_session_take_stdout(mssv_process_session* session);
+
+/* Return 1 only when the owned process group is quiescent and reaped,
+ * 0 while not confirmed, -1 on invalid input/internal error. */
+MSSV_SESSION_API int32_t mssv_session_poll_exit(mssv_process_session* session);
+
+/* Return 1 with observed duration in milliseconds, 0 if unavailable, or
+ * -1 for invalid arguments. Output initialized to -1 when unavailable.
+ * First valid FFmpeg Duration line wins; no raw stderr is exported.
+ * Natural exit retains the last observed value; cancellation is best effort. */
+MSSV_SESSION_API int32_t mssv_session_duration_ms(mssv_process_session* session, int64_t* out);
+
+/* Return 0 when cleanup is complete, otherwise a positive Linux errno.
+ * Each timeout is limited to 10 seconds. Repeated stop after success is safe.
+ * Destroy releases the handle; call stop first to observe cleanup outcome. */
+MSSV_SESSION_API int32_t mssv_session_stop(
+    mssv_process_session* session, uint32_t grace_ms, uint32_t kill_ms);
+MSSV_SESSION_API void mssv_session_destroy(mssv_process_session* session);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

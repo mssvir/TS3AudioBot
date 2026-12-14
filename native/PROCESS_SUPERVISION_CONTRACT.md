@@ -120,6 +120,22 @@ The process-tree/stderr fixtures and synthetic FFmpeg workloads are test-only an
 
 Before this seam may become a default production path:
 
-1. add a managed/native selection and explicit fallback boundary for a canary;
+1. complete the managed/native selection boundary for a canary: the managed producer now has an internal process-session interface and pre-spawn selector, but a real stream-capable native adapter, compatibility tests, and explicit runtime opt-in are still required;
 2. validate the actual production systemd/cgroup unit policy and rollback behavior during canary;
 3. compare native and managed resource/lifecycle behavior on representative non-sensitive playback workloads before widening rollout.
+
+## Experimental PCM pipe ownership
+
+The non-shipping Linux backend optionally redirects stdin and stdout using CLOEXEC pipes with direct spawn file actions. Parent-only endpoints may be transferred once to a caller; unclaimed endpoints are closed by backend ownership. The caller must close transferred descriptors and define its own SIGPIPE/EPIPE and concurrent cancellation policy. The local FFmpeg integration now includes an exact stereo 48 kHz s16le stdin/stdout roundtrip and EOF/ownership checks. This is not yet a managed/native ABI or a runtime selection flag.
+
+## Experimental session ABI v1
+
+The Linux-only shared library `libmssv_process_session.so.1` exposes an opaque session handle, a fixed ABI version, explicit start status/errno/retry delay, one-time descriptor transfer, nonblocking owned-group exit polling, bounded stop requests and destruction. The API accepts only absolute executable paths and bounded argv arrays; it does not interpret shell strings. API calls for a session require external serialization. Callers must close transferred descriptors and explicitly handle SIGPIPE/EPIPE. A successful poll finalizes backend ownership; take descriptors before polling. Stop reports incomplete cleanup separately from destruction. No live stderr callback or production managed binding is shipped; stderr is drained but not exposed through v1. The underlying process-group cleanup still requires the separate cgroup acceptance gate for escaped descendants.
+
+## Structured FFmpeg duration observation
+
+The experimental session ABI exposes the first valid numeric `Duration: HH:MM:SS.cc` as milliseconds, independently of the bounded diagnostic capture. Parsing uses a fixed-size line prefix, supports fragmented writes and EOF without a newline, ignores N/A and malformed values, and never exposes raw stderr. Natural exit polling allows up to 100 ms for the stderr drain before finalizing ownership and retaining the observed duration; explicit cancellation remains best effort. The current managed consumer only uses duration; arbitrary stderr callbacks remain outside this ABI. This is not a production activation.
+
+## Experimental session admission ceiling
+
+The session ABI reserves a process-wide slot before spawn and enforces a default limit of 32. The limit can be configured from 1 to 256 only when no outstanding reservations exist. Concurrent admission and reconfiguration share an atomic state; an exhausted quota returns the existing admission-denied status with a 250 ms retry delay, independently of EAGAIN cooldown. Failed starts release reservations, confirmed reaps release them exactly once, and destruction with unconfirmed owned-group cleanup conservatively retains capacity until the hosting process restarts. The active count includes in-flight or quarantined reservations. These are experimental library defaults, not measured production capacity settings; no production consumer is enabled.
