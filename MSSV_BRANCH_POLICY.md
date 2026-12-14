@@ -36,6 +36,6 @@ Retain for now:
 - `master`: default.
 - `mssv/ffmpeg-managed-native-boundary`: active PR #17.
 - `mssv/prod-baseline-377f3b7e`: documented divergent production-compatible line with substantial unique history.
-- `mssv/ffmpeg-host-boundary-v1-20261016`: no merged PR; alternative implementation and tests need reconciliation with #17 before retirement.
+- `mssv/ffmpeg-host-boundary-v1-20261016`: historical alternative now reconciled in #17 by preserving the exact old tip as a parent without replacing the accepted implementation. Retire its ref after confirming ancestry from master.
 
 At initial audit automatic head deletion was disabled. The authorized repository maintenance execution subsequently deleted all 16 verified merged topic refs atomically with exact-head leases and enabled automatic deletion on merge. The GitHub branch list and repository setting were re-read: 4 branches remain, `delete_branch_on_merge=true`. Evidence recorded on 2026-12-14. No production service or runner configuration was changed.
