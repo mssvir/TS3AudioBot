@@ -127,3 +127,7 @@ Before this seam may become a default production path:
 ## Experimental PCM pipe ownership
 
 The non-shipping Linux backend optionally redirects stdin and stdout using CLOEXEC pipes with direct spawn file actions. Parent-only endpoints may be transferred once to a caller; unclaimed endpoints are closed by backend ownership. The caller must close transferred descriptors and define its own SIGPIPE/EPIPE and concurrent cancellation policy. The local FFmpeg integration now includes an exact stereo 48 kHz s16le stdin/stdout roundtrip and EOF/ownership checks. This is not yet a managed/native ABI or a runtime selection flag.
+
+## Experimental session ABI v1
+
+The Linux-only shared library `libmssv_process_session.so.1` exposes an opaque session handle, a fixed ABI version, explicit start status/errno/retry delay, one-time descriptor transfer, nonblocking owned-group exit polling, bounded stop requests and destruction. The API accepts only absolute executable paths and bounded argv arrays; it does not interpret shell strings. API calls for a session require external serialization. Callers must close transferred descriptors and explicitly handle SIGPIPE/EPIPE. A successful poll finalizes backend ownership; take descriptors before polling. Stop reports incomplete cleanup separately from destruction. No live stderr callback or production managed binding is shipped; stderr is drained but not exposed through v1. The underlying process-group cleanup still requires the separate cgroup acceptance gate for escaped descendants.

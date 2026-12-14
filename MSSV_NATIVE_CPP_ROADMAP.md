@@ -171,3 +171,7 @@ Migration is complete when the required TS3AudioBot feature set runs on the nati
 ### Phase 1 experimental audio transport
 
 The Linux backend now exposes optional, one-time-transfer stdin/stdout descriptors for a native process session. The first PCM transport test uses real FFmpeg and exact local synthetic PCM bytes. Managed interop, stderr event semantics, safe concurrent cancellation, and production selection remain open gates. CI execution follows `MSSV_CI_POLICY.md`.
+
+### Experimental native session boundary
+
+Added a Linux-only versioned C ABI and shared library for explicit process ownership and PCM descriptor handoff. Its test covers argument validation, ENOENT, exact pipe bytes, EOF, ownership transfer, natural exit, cancellation and repeated stop. Managed P/Invoke adapter, argument-vector compatibility, stderr line events, concurrent disposal and the canary acceptance policy remain open. No production selection is enabled.

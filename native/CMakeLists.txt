@@ -80,6 +80,29 @@ set(MSSV_TEST_TARGETS
 )
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(mssv_process_supervision PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    add_library(mssv_process_session SHARED src/process_session.cpp)
+    target_link_libraries(mssv_process_session PRIVATE mssv_process_supervision)
+    target_include_directories(mssv_process_session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    set_target_properties(mssv_process_session PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        SOVERSION 1)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(mssv_process_session PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_link_options(mssv_process_session PRIVATE -Wl,--exclude-libs,ALL)
+        if(MSSV_ENABLE_SANITIZERS)
+            target_compile_options(mssv_process_session PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(mssv_process_session PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_executable(mssv_process_session_tests tests/process_session_tests.cpp)
+    target_link_libraries(mssv_process_session_tests PRIVATE mssv_process_session)
+    list(APPEND MSSV_TEST_TARGETS mssv_process_session_tests)
+
     add_executable(mssv_process_tree_fixture
         tests/process_tree_fixture.cpp
     )
@@ -124,6 +147,7 @@ add_test(NAME mssv_process_supervisor_failure_injection_tests COMMAND mssv_proce
 add_test(NAME mssv_process_supervision_metrics_tests COMMAND mssv_process_supervision_metrics_tests)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME mssv_process_session_tests COMMAND mssv_process_session_tests)
     add_test(
         NAME mssv_linux_process_backend_integration_tests
         COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture>

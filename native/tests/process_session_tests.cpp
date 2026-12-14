@@ -1,0 +1,120 @@
+#include "mssv/process_session.h"
+
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <iostream>
+#include <memory>
+#include <poll.h>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+void expect(bool condition, const char* message)
+{
+    if (!condition) { throw std::runtime_error(message); }
+}
+
+class Fd {
+public:
+    explicit Fd(int fd) : fd_(fd) {}
+    ~Fd() { reset(); }
+    Fd(const Fd&) = delete;
+    Fd& operator=(const Fd&) = delete;
+    int get() const { return fd_; }
+    void reset() { if (fd_ >= 0) { (void)close(fd_); fd_ = -1; } }
+private:
+    int fd_;
+};
+
+using Session = std::unique_ptr<mssv_process_session, decltype(&mssv_session_destroy)>;
+
+void test_invalid_and_missing()
+{
+    mssv_process_session* raw = nullptr;
+    int32_t error = -1;
+    uint32_t retry = 42;
+    expect(mssv_session_open("cat", nullptr, 0, &raw, &error, &retry)
+        == MSSV_SESSION_INVALID_ARGUMENT, "relative executable rejected");
+    expect(raw == nullptr && error == EINVAL && retry == 0, "invalid start outputs");
+    expect(mssv_session_open("/mssv/missing-binary", nullptr, 0, &raw, &error, &retry)
+        == MSSV_SESSION_MISSING_EXECUTABLE, "ENOENT classification");
+    expect(raw == nullptr && error == ENOENT && retry == 0, "failed start outputs");
+    expect(mssv_session_poll_exit(nullptr) == -1, "null poll");
+    expect(mssv_session_stop(nullptr, 0, 0) == EINVAL, "null stop");
+    mssv_session_destroy(nullptr);
+}
+
+void test_pipe_and_lifetime()
+{
+    mssv_process_session* raw = nullptr;
+    int32_t error = -1;
+    expect(mssv_session_open("/bin/cat", nullptr, 0, &raw, &error, nullptr)
+        == MSSV_SESSION_STARTED, "cat session starts");
+    Session session(raw, mssv_session_destroy);
+    expect(error == 0 && session != nullptr, "successful start outputs");
+    Fd in(mssv_session_take_stdin(raw));
+    Fd out(mssv_session_take_stdout(raw));
+    expect(in.get() >= 0 && out.get() >= 0, "fd ownership");
+    expect(mssv_session_take_stdout(raw) == -1, "one time transfer");
+    expect((fcntl(in.get(), F_GETFD) & FD_CLOEXEC) != 0, "stdin CLOEXEC");
+    expect(mssv_session_poll_exit(raw) == 0, "cat waits for stdin");
+    expect(mssv_session_stop(raw, 10001, 0) == EINVAL, "timeout bound");
+    const std::string message = "pcm fixture\n";
+    expect(write(in.get(), message.data(), message.size()) == static_cast<ssize_t>(message.size()), "write");
+    in.reset();
+    std::string observed;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    bool eof = false;
+    while (std::chrono::steady_clock::now() < deadline) {
+        pollfd p{out.get(), POLLIN, 0};
+        const auto ready = poll(&p, 1, 50);
+        if (ready < 0 && errno == EINTR) { continue; }
+        expect(ready >= 0, "poll");
+        if (ready == 0) { continue; }
+        char buffer[64];
+        const auto n = read(out.get(), buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR) { continue; }
+        expect(n >= 0, "read");
+        if (n == 0) { eof = true; break; }
+        observed.append(buffer, static_cast<std::size_t>(n));
+        expect(observed.size() <= message.size(), "bounded output");
+    }
+    expect(eof && observed == message, "exact bytes and EOF");
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    expect(mssv_session_poll_exit(raw) == 1, "natural exit finalized");
+    expect(mssv_session_stop(raw, 0, 0) == 0, "idempotent stop");
+    session.reset();
+    expect(fcntl(out.get(), F_GETFD) >= 0, "transferred fd survives session destroy");
+}
+
+void test_stop()
+{
+    mssv_process_session* raw = nullptr;
+    const char* args[] = {"30"};
+    expect(mssv_session_open("/bin/sleep", args, 1, &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "sleep starts");
+    Session session(raw, mssv_session_destroy);
+    expect(mssv_session_stop(raw, 500, 1000) == 0, "owned group cleanup");
+    expect(mssv_session_poll_exit(raw) == 1, "stopped session finalized");
+}
+} // namespace
+
+int main()
+{
+    try {
+        expect(mssv_session_abi_version() == MSSV_SESSION_ABI_VERSION, "ABI version");
+        test_invalid_and_missing();
+        test_pipe_and_lifetime();
+        test_stop();
+        std::cout << "mssv process session ABI tests: ok\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
