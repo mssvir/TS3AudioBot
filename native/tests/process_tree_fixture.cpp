@@ -88,19 +88,19 @@ int run_tree_graceful(const std::string& child_pid_path)
         if (!use_default_terminate()) {
             _exit(14);
         }
+        // Publish readiness only after the child has installed its disposition.
+        if (!write_pid_file(child_pid_path, getpid())) {
+            _exit(15);
+        }
         while (true) {
             pause();
         }
     }
 
-    if (!write_pid_file(child_pid_path, child)) {
-        (void)kill(child, SIGKILL);
-        (void)waitpid(child, nullptr, 0);
-        return 12;
-    }
-
+    // A signal between a flag check and pause() can be lost. Poll the
+    // sig_atomic_t flag with a short sleep instead of an unbounded pause.
     while (terminate_requested == 0) {
-        pause();
+        (void)usleep(1000);
     }
 
     (void)kill(child, SIGTERM);
@@ -137,8 +137,10 @@ int run_tree_stubborn(const std::string& child_pid_path)
         }
     }
 
+    // A signal between a flag check and pause() can be lost. Poll the
+    // sig_atomic_t flag with a short sleep instead of an unbounded pause.
     while (terminate_requested == 0) {
-        pause();
+        (void)usleep(1000);
     }
 
     // Deliberately exit without reaping or killing the SIGTERM-ignoring descendant.
@@ -172,8 +174,10 @@ int run_tree_escaped_stubborn(const std::string& child_pid_path)
         }
     }
 
+    // A signal between a flag check and pause() can be lost. Poll the
+    // sig_atomic_t flag with a short sleep instead of an unbounded pause.
     while (terminate_requested == 0) {
-        pause();
+        (void)usleep(1000);
     }
 
     // The descendant deliberately escapes the parent's process group/session and ignores SIGTERM.
