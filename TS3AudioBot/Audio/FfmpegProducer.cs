@@ -9,7 +9,7 @@
 
 using System;
 using System.ComponentModel;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -30,13 +30,11 @@ namespace TS3AudioBot.Audio
 		private readonly Id id;
 		private static readonly Regex FindDurationMatch = new Regex(@"^\s*Duration: (\d+):(\d\d):(\d\d).(\d\d)", Util.DefaultRegexConfig);
 		private static readonly Regex IcyMetadataMacher = new Regex("((\\w+)='(.*?)';\\s*)+", Util.DefaultRegexConfig);
-		private const string PreLinkConf = "-hide_banner -nostats -threads 1 -i \"";
-		private const string PostLinkConf = "\" -ac 2 -ar 48000 -f s16le -acodec pcm_s16le pipe:1";
-		private const string LinkConfIcy = "-hide_banner -nostats -threads 1 -i pipe:0 -ac 2 -ar 48000 -f s16le -acodec pcm_s16le pipe:1";
 		private static readonly TimeSpan retryOnDropBeforeEnd = TimeSpan.FromSeconds(10);
 		private static readonly FfmpegStartAdmissionGate FfmpegStartGate = new FfmpegStartAdmissionGate();
 
 		private readonly ConfToolsFfmpeg config;
+		private readonly Func<IFfmpegProcess> createProcess;
 		
 		// Static property to hold HLS options from configuration
 		public static Config.ConfigValue<string>? HlsOptions { private get; set; }
@@ -55,10 +53,14 @@ namespace TS3AudioBot.Audio
 		public int BitsPerSample { get; } = 16;
 
 		public FfmpegProducer(ConfToolsFfmpeg config, DedicatedTaskScheduler scheduler, Id id)
+			: this(config, scheduler, id, () => FfmpegProcessFactory.Create(FfmpegProcessMode.Managed)) { }
+
+		internal FfmpegProducer(ConfToolsFfmpeg config, DedicatedTaskScheduler scheduler, Id id, Func<IFfmpegProcess> createProcess)
 		{
 			this.config = config;
 			this.scheduler = scheduler;
 			this.id = id;
+			this.createProcess = createProcess ?? throw new ArgumentNullException(nameof(createProcess));
 		}
 
 		public Task AudioStart(string url, TimeSpan? startOff = null)
@@ -92,7 +94,7 @@ namespace TS3AudioBot.Audio
 
 			try
 			{
-				read = instance.FfmpegProcess.StandardOutput.BaseStream.Read(buffer, 0, length);
+				read = instance.FfmpegProcess.Output.Read(buffer, offset, length);
 			}
 			catch (Exception ex)
 			{
@@ -110,7 +112,7 @@ namespace TS3AudioBot.Audio
 				if (ret)
 					return 0;
 
-				if (instance.FfmpegProcess.HasExitedSafe())
+				if (instance.FfmpegProcess.HasExited)
 				{
 					Log.Trace("Ffmpeg has exited");
 					
@@ -169,7 +171,7 @@ namespace TS3AudioBot.Audio
 
 		private (bool ret, bool trigger) OnReadEmpty(FfmpegInstance instance)
 		{
-			if (instance.FfmpegProcess.HasExitedSafe() && !instance.HasTriedToReconnect)
+			if (instance.FfmpegProcess.HasExited && !instance.HasTriedToReconnect)
 			{
 				var expectedStopLength = GetCurrentSongLength();
 				Log.Trace("Expected song length {0}", expectedStopLength);
@@ -224,7 +226,7 @@ namespace TS3AudioBot.Audio
 		{
 			AssertNotMainScheduler();
 
-			if (instance.FfmpegProcess.HasExitedSafe() && !instance.HasTriedToReconnect)
+			if (instance.FfmpegProcess.HasExited && !instance.HasTriedToReconnect)
 			{
 				Log.Debug("Connection to stream lost, retrying...");
 				instance.HasTriedToReconnect = true;
@@ -261,34 +263,15 @@ namespace TS3AudioBot.Audio
 		private R<FfmpegInstance, string> StartFfmpegProcess(string url, TimeSpan? offsetOpt)
 		{
 			StopFfmpegProcess();
-			Log.Trace("Start request {0}", url);
-
-			string arguments;
+			Log.Trace("Start FFmpeg request");
 			var offset = offsetOpt ?? TimeSpan.Zero;
-			
-			// Check if this is an HLS URL and use appropriate argument building
 			bool isHls = IsHlsUrl(url);
-			
+			var arguments = isHls ? BuildHlsArguments(url, offset) : FfmpegArguments.ForUrl(url, offset);
 			if (isHls)
-			{
 				Log.Info("HLS URL detected, using sequential processing flags");
-				arguments = BuildHlsArguments(url, offset);
-			}
-			else
-			{
-				Log.Debug("Non-HLS URL, using standard arguments");
-				if (offset > TimeSpan.Zero)
-				{
-					var seek = string.Format(CultureInfo.InvariantCulture, @"-ss {0:hh\:mm\:ss\.fff}", offset);
-					arguments = string.Concat(seek, " ", PreLinkConf, url, PostLinkConf, " ", seek);
-				}
-				else
-				{
-					arguments = string.Concat(PreLinkConf, url, PostLinkConf);
-				}
-			}
 
 			var newInstance = new FfmpegInstance(
+				createProcess(),
 				url,
 				new PreciseAudioTimer(this)
 				{
@@ -304,7 +287,7 @@ namespace TS3AudioBot.Audio
 		private async Task<R<FfmpegInstance, string>> StartFfmpegProcessIcy(string url)
 		{
 			StopFfmpegProcess();
-			Log.Trace("Start icy-stream request {0}", url);
+			Log.Trace("Start icy-stream request");
 
 			try
 			{
@@ -313,28 +296,22 @@ namespace TS3AudioBot.Audio
 					.WithHeader("Icy-MetaData", "1")
 					.UnsafeResponse();
 
-				if (!int.TryParse(response.Headers.GetSingle("icy-metaint"), out var metaint))
+				if (!int.TryParse(response.Headers.GetSingle("icy-metaint"), out var metaint) || metaint <= 0)
 				{
 					response.Dispose();
 					return "Invalid icy stream tags";
 				}
 
-				var stream = await response.Content.ReadAsStreamAsync();
-				var newInstance = new FfmpegInstance(
-					url,
-					new PreciseAudioTimer(this),
-					stream,
-					metaint)
+				try
 				{
-					OnMetaUpdated = e => OnSongUpdated?.Invoke(this, e)
-				};
-
-				new Thread(() => newInstance.ReadStreamLoop(id))
+					var stream = await response.Content.ReadAsStreamAsync();
+					return StartIcyStream(url, stream, metaint, response);
+				}
+				catch
 				{
-					Name = $"IcyStreamReader[{id}]",
-				}.Start();
-
-				return StartFfmpegProcessInternal(newInstance, LinkConfIcy);
+					response.Dispose();
+					throw;
+				}
 			}
 			catch (Exception ex)
 			{
@@ -344,7 +321,33 @@ namespace TS3AudioBot.Audio
 			}
 		}
 
-		private R<FfmpegInstance, string> StartFfmpegProcessInternal(FfmpegInstance instance, string arguments)
+		// Own the supplied stream (and optional HTTP response) on every path.
+		// The reader must not consume input before the child has started.
+		internal R<FfmpegInstance, string> StartIcyStream(string url, Stream stream, int metaint, IDisposable? owner = null)
+		{
+			if (metaint <= 0)
+			{
+				try { stream.Dispose(); } finally { owner?.Dispose(); }
+				return "Invalid icy stream tags";
+			}
+
+			FfmpegInstance instance;
+			try
+			{
+				instance = new FfmpegInstance(createProcess(), url, new PreciseAudioTimer(this), stream, metaint, owner)
+				{
+					OnMetaUpdated = e => OnSongUpdated?.Invoke(this, e),
+				};
+			}
+			catch
+			{
+				try { stream.Dispose(); } finally { owner?.Dispose(); }
+				throw;
+			}
+			return StartFfmpegProcessInternal(instance, FfmpegArguments.ForIcy());
+		}
+
+		private R<FfmpegInstance, string> StartFfmpegProcessInternal(FfmpegInstance instance, IReadOnlyList<string> arguments)
 		{
 			if (!FfmpegStartGate.TryEnter(out var retryAfter))
 			{
@@ -356,28 +359,24 @@ namespace TS3AudioBot.Audio
 
 			try
 			{
-				instance.FfmpegProcess.StartInfo = new ProcessStartInfo
-				{
-					FileName = config.Path.Value,
-					Arguments = arguments,
-					RedirectStandardOutput = true,
-					RedirectStandardInput = true,
-					RedirectStandardError = true,
-					UseShellExecute = false,
-					CreateNoWindow = true,
-				};
-				instance.FfmpegProcess.EnableRaisingEvents = true;
-
-				Log.Debug("Starting ffmpeg with {0}", arguments);
-				instance.FfmpegProcess.ErrorDataReceived += instance.FfmpegProcess_ErrorDataReceived;
-				instance.FfmpegProcess.Start();
+				Log.Debug("Starting ffmpeg with {0} arguments", arguments.Count);
+				instance.FfmpegProcess.Start(config.Path.Value, arguments, instance.HandleErrorLine);
 				FfmpegStartGate.RecordSuccess();
-				instance.FfmpegProcess.BeginErrorReadLine();
+				instance.FfmpegProcess.BeginErrorRead();
 
 				instance.AudioTimer.Start();
 
 				var oldInstance = Interlocked.Exchange(ref ffmpegInstance, instance);
 				oldInstance?.Close();
+
+				if (instance.IsIcyStream)
+				{
+					new Thread(() => instance.ReadStreamLoop(id))
+					{
+						Name = $"IcyStreamReader[{id}]",
+						IsBackground = true,
+					}.Start();
+				}
 
 				return instance;
 			}
@@ -451,226 +450,22 @@ namespace TS3AudioBot.Audio
 				|| url.Contains(".m3u8")
 				|| url.Contains("hls_playlist");
 
-			Log.Debug("IsHlsUrl: URL '{0}' is {1}HLS", url, isHls ? "" : "not ");
+			Log.Debug("HLS input detected: {0}", isHls);
 
 			return isHls;
 		}
 
-		private static string BuildHlsArguments(string url, TimeSpan offset)
+		private static IReadOnlyList<string> BuildHlsArguments(string url, TimeSpan offset)
 		{
-			var sb = new System.Text.StringBuilder();
-
-			Log.Debug("Building HLS arguments for URL: {0}, offset: {1}", url, offset);
-
-			// For HLS streams, do NOT use -ss before input as it can cause FFmpeg to start from a middle segment
-			// Instead, we'll use -ss after input if seeking is needed, and use -live_start_index to ensure
-			// we start from the beginning when offset is zero
-
-			// Base FFmpeg options
-			sb.Append("-hide_banner -nostats -threads 1 ");
-
-			// HLS-specific options for sequential playback
-			// These flags enforce sequential chunk processing to prevent out-of-order playback
-			sb.Append("-http_persistent 0 ");       // Disable persistent connections (forces sequential)
-			sb.Append("-multiple_requests 0 ");     // Disable parallel requests
-			sb.Append("-fflags +discardcorrupt ");  // Discard corrupt packets
-			
-			// Add HTTP headers to prevent 403 Forbidden errors from YouTube
-			// YouTube requires proper User-Agent and Referer headers to access HLS segments
-			// These headers mimic a browser request to avoid bot detection
-			// FFmpeg expects headers in format: "Header1: value1\r\nHeader2: value2\r\n"
-			// We need to escape quotes in the header value for the command line
-			var userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-			var referer = "https://www.youtube.com/";
-			// Build header string with \r\n line breaks
-			var headerValue = $"User-Agent: {userAgent}\r\nReferer: {referer}\r\n";
-			// Escape quotes for command line (FFmpeg needs the header value in quotes)
-			var escapedHeaderValue = headerValue.Replace("\"", "\\\"");
-			sb.Append("-headers \"").Append(escapedHeaderValue).Append("\" ");
-			Log.Debug("Added HTTP headers for YouTube HLS access (User-Agent and Referer)");
-			
-			// Add cookies if configured - YouTube requires cookies for HLS segment access
-			// FFmpeg uses Netscape cookie file format (same as yt-dlp)
 			var cookieFilePath = CookieFile?.Value;
-			if (!string.IsNullOrEmpty(cookieFilePath))
+			if (!string.IsNullOrEmpty(cookieFilePath) && !File.Exists(cookieFilePath))
 			{
-				if (File.Exists(cookieFilePath))
-				{
-					sb.Append("-cookies \"").Append(cookieFilePath).Append("\" ");
-					Log.Debug("Added cookie file for YouTube HLS access: {0}", cookieFilePath);
-				}
-				else
-				{
-					Log.Warn("Cookie file specified but not found: {0}. HLS playback may fail with 403 errors.", cookieFilePath);
-				}
+				Log.Warn("Configured HLS cookie file is unavailable");
+				cookieFilePath = null;
 			}
-			else
-			{
-				Log.Debug("No cookie file configured. YouTube HLS playback may require cookies for some videos.");
-			}
-			
-			// Force FFmpeg to start from the beginning of the HLS stream
-			// -live_start_index 0 forces starting from the first segment (segment 0)
-			// This prevents playback from starting in the middle of the stream
-			// Note: This works for both live and VOD HLS streams
-			if (offset <= TimeSpan.Zero)
-			{
-				sb.Append("-live_start_index 0 ");     // Start from segment 0 (first segment)
-				Log.Debug("Added -live_start_index 0 to start from beginning of HLS stream");
-			}
-
-			Log.Debug("Added HLS sequential processing flags: -http_persistent 0 -multiple_requests 0 -fflags +discardcorrupt");
-
-			// Custom HLS options from configuration
-			var customHlsOptions = GetCustomHlsOptions();
-			if (!string.IsNullOrEmpty(customHlsOptions))
-			{
-				sb.Append(customHlsOptions).Append(" ");
-				Log.Info("Added custom HLS options from configuration: {0}", customHlsOptions);
-			}
-
-			// Input URL
-			sb.Append("-i \"").Append(url).Append("\" ");
-
-			// Always add -ss after input (but before output) for HLS streams to ensure we start from the correct position
-			// For offset zero, explicitly seek to 0 to force starting from the beginning
-			// For non-zero offset, seek to the specified time
-			// IMPORTANT: -ss must come after -i but before the output format specification
-			var seekTime = offset > TimeSpan.Zero ? offset : TimeSpan.Zero;
-			var seek = string.Format(CultureInfo.InvariantCulture, @"-ss {0:hh\:mm\:ss\.fff} ", seekTime);
-			sb.Append(seek);
-			Log.Debug("Adding post-input seek to: {0}", seekTime);
-
-			// Output format
-			sb.Append("-ac 2 -ar 48000 -f s16le -acodec pcm_s16le pipe:1");
-
-			var arguments = sb.ToString();
-			Log.Info("Built FFmpeg HLS command: ffmpeg {0}", arguments);
-
-			return arguments;
-		}
-
-		private static string GetCustomHlsOptions()
-		{
-			// Get custom HLS options from configuration
-			var options = HlsOptions?.Value ?? string.Empty;
-			
-			if (string.IsNullOrEmpty(options))
-			{
-				return string.Empty;
-			}
-			
-			try
-			{
-				// Validate HLS options
-				var validatedOptions = ValidateHlsOptions(options);
-				
-				if (!string.IsNullOrEmpty(validatedOptions))
-				{
-					Log.Debug("Retrieved custom HLS options from configuration: {0}", validatedOptions);
-					return validatedOptions;
-				}
-				else
-				{
-					Log.Warn("Invalid HLS options provided: '{0}'. Using default options.", options);
-					return string.Empty;
-				}
-			}
-			catch (Exception ex)
-			{
-				Log.Warn(ex, "Error parsing HLS options: '{0}'. Using default options.", options);
-				return string.Empty;
-			}
-		}
-		
-		private static string ValidateHlsOptions(string options)
-		{
-			if (string.IsNullOrWhiteSpace(options))
-			{
-				return string.Empty;
-			}
-			
-			// Trim the options
-			options = options.Trim();
-			
-			// Basic validation: check for potentially dangerous characters or patterns
-			// that could cause command injection or FFmpeg errors
-			
-			// Check for null bytes (command injection attempt)
-			if (options.Contains('\0'))
-			{
-				Log.Warn("HLS options contain null bytes, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Check for newline characters (could break command parsing)
-			if (options.Contains('\n') || options.Contains('\r'))
-			{
-				Log.Warn("HLS options contain newline characters, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Check for pipe characters (could be used for command chaining)
-			if (options.Contains('|'))
-			{
-				Log.Warn("HLS options contain pipe characters, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Check for semicolons (could be used for command chaining)
-			if (options.Contains(';'))
-			{
-				Log.Warn("HLS options contain semicolons, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Check for backticks (command substitution)
-			if (options.Contains('`'))
-			{
-				Log.Warn("HLS options contain backticks, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Check for dollar signs followed by parentheses (command substitution)
-			if (options.Contains("$(") || options.Contains("${"))
-			{
-				Log.Warn("HLS options contain command substitution patterns, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Check for ampersands (background execution or command chaining)
-			if (options.Contains("&&") || options.Contains("&"))
-			{
-				Log.Warn("HLS options contain ampersands, rejecting: '{0}'", options);
-				return string.Empty;
-			}
-			
-			// Validate that options start with a dash (FFmpeg options should start with -)
-			// Split by spaces and check each token
-			var tokens = options.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-			
-			foreach (var token in tokens)
-			{
-				// Skip empty tokens
-				if (string.IsNullOrWhiteSpace(token))
-					continue;
-					
-				// If token starts with a dash, it's likely a valid FFmpeg option
-				// If it doesn't start with a dash and isn't a value (previous token was an option),
-				// it might be valid (e.g., "-option value")
-				// We'll allow tokens that don't start with dash as they could be option values
-				
-				// Check for obviously invalid patterns in individual tokens
-				if (token.Contains(".."))
-				{
-					Log.Warn("HLS options contain suspicious path traversal pattern, rejecting: '{0}'", options);
-					return string.Empty;
-				}
-			}
-			
-			// If all validation passes, return the options
-			Log.Debug("HLS options validated successfully: '{0}'", options);
-			return options;
+			if (!FfmpegArguments.TryParseHlsOptions(HlsOptions?.Value, out var custom))
+				Log.Warn("Invalid HLS options; using defaults");
+			return FfmpegArguments.ForHls(url, offset, cookieFilePath, custom);
 		}
 
 		public void Dispose()
@@ -678,9 +473,9 @@ namespace TS3AudioBot.Audio
 			StopFfmpegProcess();
 		}
 
-		private class FfmpegInstance
+		internal sealed class FfmpegInstance
 		{
-			public Process FfmpegProcess { get; }
+			public IFfmpegProcess FfmpegProcess { get; }
 			public bool HasTriedToReconnect { get; set; }
 			public string ReconnectUrl { get; }
 			public bool IsIcyStream => IcyStream != null;
@@ -690,56 +485,45 @@ namespace TS3AudioBot.Audio
 
 			public Stream? IcyStream { get; }
 			public int IcyMetaInt { get; }
-			public bool Closed { get; set; }
+			private int closed;
+			public bool Closed => Volatile.Read(ref closed) != 0;
+			private readonly IDisposable? icyOwner;
 
 			public Action<SongInfoChanged>? OnMetaUpdated;
 
-			// Position tracking for chunk ordering diagnostics
 			public TimeSpan LastReportedPosition { get; set; } = TimeSpan.Zero;
 			public bool IsHlsPlayback { get; set; }
 			public bool HasDetectedPositionJump { get; set; }
 
-			public FfmpegInstance(string url, PreciseAudioTimer timer) : this(url, timer, null!, 0) { }
-			public FfmpegInstance(string url, PreciseAudioTimer timer, Stream icyStream, int icyMetaInt)
+			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer) : this(process, url, timer, null!, 0) { }
+			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer, Stream icyStream, int icyMetaInt, IDisposable? icyOwner = null)
 			{
-				FfmpegProcess = new Process();
+				FfmpegProcess = process;
 				ReconnectUrl = url;
 				AudioTimer = timer;
 				IcyStream = icyStream;
 				IcyMetaInt = icyMetaInt;
+				this.icyOwner = icyOwner;
 
 				HasTriedToReconnect = false;
 			}
 
 			public void Close()
 			{
-				Closed = true;
-
-				try
-				{
-					if (!FfmpegProcess.HasExitedSafe())
-						FfmpegProcess.Kill();
-				}
-				catch { }
-				try { FfmpegProcess.CancelErrorRead(); } catch { }
-				try { FfmpegProcess.StandardInput.Dispose(); } catch { }
-				try { FfmpegProcess.StandardOutput.Dispose(); } catch { }
-				try { FfmpegProcess.Dispose(); } catch { }
-
-				IcyStream?.Dispose();
-			}
-
-			public void FfmpegProcess_ErrorDataReceived(object sender, DataReceivedEventArgs e)
-			{
-				if (e.Data is null)
+				if (Interlocked.Exchange(ref closed, 1) != 0)
 					return;
 
-				if (sender != FfmpegProcess)
-					throw new InvalidOperationException("Wrong process associated to event");
+				try { FfmpegProcess.Dispose(); } catch { }
+				try { IcyStream?.Dispose(); } catch { }
+				try { icyOwner?.Dispose(); } catch { }
+			}
+
+			public void HandleErrorLine(string line)
+			{
 
 				if (ParsedSongLength is null)
 				{
-					var match = FindDurationMatch.Match(e.Data);
+					var match = FindDurationMatch.Match(line);
 					if (!match.Success)
 						return;
 
@@ -750,7 +534,7 @@ namespace TS3AudioBot.Audio
 					ParsedSongLength = new TimeSpan(0, hours, minutes, seconds, millisec);
 				}
 
-				//if (!HasIcyTag && e.Data.AsSpan().TrimStart().StartsWith("icy-".AsSpan()))
+				//if (!HasIcyTag && line.AsSpan().TrimStart().StartsWith("icy-".AsSpan()))
 				//{
 				//	HasIcyTag = true;
 				//}
@@ -782,7 +566,7 @@ namespace TS3AudioBot.Audio
 								return;
 							}
 							readCount += read;
-							FfmpegProcess.StandardInput.BaseStream.Write(buffer, 0, read);
+							FfmpegProcess.Input.Write(buffer, 0, read);
 							errorCount = 0;
 						}
 						readCount = 0;
