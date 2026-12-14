@@ -17,3 +17,15 @@ The producer regression suite now also covers fragmented ICY metadata reads (pre
 ## Measured compatibility and resource comparison
 
 Pinned revision `3d006d9` passed all 104 offline tests (36 FFmpeg, 68 other) under SDK10 runtime roll-forward. Both actual FFmpeg HLS parity cases (start and one-second seek) returned identical PCM between managed and native; two live YouTube cases were explicitly not run. Exact .NET 6.0.36 validation remains separate. The new `ResourceBenchmark` fixture uses four concurrent two-second synthetic FFmpeg sessions with identical decoded bytes and SHA-256, fresh testhosts per backend and an unmeasured warmup. It records wall time, testhost CPU, sampled RSS and thread counts. These metrics exclude FFmpeg child CPU/RSS and are not whole-service or production savings. Alternate backend order, keep benchmark groups sequential to avoid interference, and compare repeated samples without imposing a performance threshold before measurements exist.
+
+
+## Whole-tree resource accounting (source-only follow-up)
+
+The opt-in `validation/measure_resource_cgroup.py` collector extends the measurement boundary without changing the existing FFmpeg producer or its host-only benchmark. On the authorized runner, each sample must run inside a fresh dedicated cgroup v2 leaf with explicit finite CPU, memory and task limits, a hard external deadline and guaranteed whole-cgroup teardown. The collector does not configure or kill cgroups. It rejects shared/non-leaf groups, surviving tasks, changed limits, memory/task limit events, mismatched runtime/backend/PCM identity and failed benchmark commands. It reports cumulative cgroup CPU (including exited FFmpeg children), sampled memory and task peaks, optional kernel lifetime peaks, elapsed time and the existing PCM identity. Cgroup memory includes charged cache/kernel memory and is not aggregate RSS; measurements include the testhost startup, warmup and teardown. No production service resource savings are inferred.
+
+Run the new offline collector unit tests on the same authorized self-hosted runner:
+`python3 -m unittest discover -s validation -p test_measure_resource_cgroup.py`
+
+For each sample, use the same prebuilt validation binaries, native library, FFmpeg executable, pinned runtime (`MSSV_TEST_EXPECT_RUNTIME=6.0.36`) and identical cgroup limits. Inside each isolated leaf, invoke the collector with `--backend managed` or `--backend native` and the existing benchmark test command, with the console logger detailed enough to emit exactly one `MSSV_RESOURCE_SAMPLE` line. The collector emits one `MSSV_CGROUP_RESOURCE_SAMPLE` JSON record on success. Alternate backend order, use a fresh leaf for every sample and compare repeated valid records only if runtime, PCM bytes, digest, fanout and resource limits agree. Keep the existing host metrics separate.
+
+The collector and its unit tests are added but not executed or queued by this source-only follow-up. Previous runner results have not been independently recovered through the available GitHub Actions/status interface. No merge, release, production configuration or customer changes are authorized by this addition.
