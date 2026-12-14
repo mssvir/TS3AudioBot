@@ -179,3 +179,7 @@ Added a Linux-only versioned C ABI and shared library for explicit process owner
 ### Experimental managed interop
 
 The standalone managed `NativeFfmpegSession` wrapper marshals a bounded UTF-8 argument vector, owns the opaque native handle via SafeHandle, transfers fd ownership to managed streams and exposes exit, duration and explicit stop. It is not selected by `FfmpegProducer` or the default factory. Explicit managed integration tests require a trusted native library and `MSSV_TEST_NATIVE_SESSION=1`. The managed build/test gate is still open pending an isolated SDK; runtime library pinning and concurrent stream cancellation must be verified before wiring the canary.
+
+### Explicit native process adapter
+
+The experimental `NativeFfmpegProcess` implements the internal `IFfmpegProcess` boundary over the managed SafeHandle wrapper. It forwards only the numeric duration line consumed by the existing producer, provides the owned PCM streams, and stops the native process group before disposing transferred streams. Factory selection remains explicit and the production constructor is unchanged. The new managed tests cover explicit factory selection, exact stream bytes, structured duration and disposal during a blocked read. They have not yet been executed because the authorized runner has no managed SDK. A production canary still requires a trusted library path, executable-path resolution, confirmed managed parity and the runtime cleanup envelope.
