@@ -18,6 +18,12 @@ namespace TS3ABotUnitTests
 		{
 			if (Environment.GetEnvironmentVariable("MSSV_TEST_NATIVE_SESSION") != "1")
 				Assert.Ignore("Explicit native integration run required");
+			var expectedRuntime = Environment.GetEnvironmentVariable("MSSV_TEST_EXPECT_RUNTIME");
+			if (!string.IsNullOrEmpty(expectedRuntime))
+			{
+				Assert.AreEqual(expectedRuntime, Environment.Version.ToString(), "Actual runtime inside the testhost");
+				TestContext.WriteLine("MSSV_ACTUAL_TEST_RUNTIME=" + Environment.Version);
+			}
 			var url = Environment.GetEnvironmentVariable("MSSV_TEST_HLS_URL");
 			Assert.IsTrue(Uri.TryCreate(url, UriKind.Absolute, out var uri)
 				&& uri.Scheme == "http" && uri.Host == "127.0.0.1"
