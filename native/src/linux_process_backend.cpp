@@ -64,6 +64,56 @@ bool promote_descriptor_above_standard_streams(int& descriptor) noexcept
     return true;
 }
 
+// Own both pipe endpoints until spawn succeeds and the caller takes its end.
+class RedirectPipe final {
+public:
+    ~RedirectPipe() { close_end(0); close_end(1); }
+    RedirectPipe() = default;
+    RedirectPipe(const RedirectPipe&) = delete;
+    RedirectPipe& operator=(const RedirectPipe&) = delete;
+
+    [[nodiscard]] int create() noexcept
+    {
+        if (pipe2(fds_, O_CLOEXEC) != 0) {
+            return errno;
+        }
+        if (!promote_descriptor_above_standard_streams(fds_[0])
+            || !promote_descriptor_above_standard_streams(fds_[1])) {
+            return errno != 0 ? errno : EMFILE;
+        }
+        return 0;
+    }
+
+    [[nodiscard]] int add_actions(posix_spawn_file_actions_t& actions,
+        const int child_end, const int target) const noexcept
+    {
+        int error = posix_spawn_file_actions_adddup2(&actions, fds_[child_end], target);
+        if (error == 0) {
+            error = posix_spawn_file_actions_addclose(&actions, fds_[0]);
+        }
+        if (error == 0) {
+            error = posix_spawn_file_actions_addclose(&actions, fds_[1]);
+        }
+        return error;
+    }
+
+    void close_end(const int index) noexcept
+    {
+        const int fd = take(index);
+        if (fd >= 0) {
+            (void)close(fd);
+        }
+    }
+
+    [[nodiscard]] int take(const int index) noexcept
+    {
+        return std::exchange(fds_[index], -1);
+    }
+
+private:
+    int fds_[2]{-1, -1};
+};
+
 void remove_partial_redaction_suffix(
     std::string& text,
     const std::vector<std::string>& literals)
@@ -331,6 +381,8 @@ struct LinuxProcessBackend::TrackedChild {
     ChildId child_id{0};
     bool leader_reaped{false};
     std::unique_ptr<StderrCapture> stderr_capture;
+    RedirectPipe stdin_pipe;
+    RedirectPipe stdout_pipe;
 };
 
 LinuxProcessBackend::LinuxProcessBackend(ProcessSpec spec)
@@ -377,6 +429,14 @@ SpawnAttempt LinuxProcessBackend::spawn()
         return {false, 0, ENOMEM};
     }
     tracked_child->stderr_capture = std::move(stderr_capture);
+    if (spec_.redirect_stdin) {
+        const int error = tracked_child->stdin_pipe.create();
+        if (error != 0) { return {false, 0, error}; }
+    }
+    if (spec_.redirect_stdout) {
+        const int error = tracked_child->stdout_pipe.create();
+        if (error != 0) { return {false, 0, error}; }
+    }
 
     std::vector<std::string> command;
     command.reserve(spec_.arguments.size() + 1);
@@ -398,9 +458,11 @@ SpawnAttempt LinuxProcessBackend::spawn()
 
     posix_spawn_file_actions_t file_actions{};
     bool file_actions_initialized{false};
-    if (tracked_child->stderr_capture != nullptr) {
+    if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout) {
         native_error = posix_spawn_file_actions_init(&file_actions);
         file_actions_initialized = native_error == 0;
+    }
+    if (tracked_child->stderr_capture != nullptr) {
         if (native_error == 0) {
             native_error = posix_spawn_file_actions_adddup2(
                 &file_actions,
@@ -417,6 +479,13 @@ SpawnAttempt LinuxProcessBackend::spawn()
                 &file_actions,
                 tracked_child->stderr_capture->write_fd());
         }
+    }
+
+    if (native_error == 0 && spec_.redirect_stdin) {
+        native_error = tracked_child->stdin_pipe.add_actions(file_actions, 0, STDIN_FILENO);
+    }
+    if (native_error == 0 && spec_.redirect_stdout) {
+        native_error = tracked_child->stdout_pipe.add_actions(file_actions, 1, STDOUT_FILENO);
     }
 
     if (native_error == 0) {
@@ -445,6 +514,10 @@ SpawnAttempt LinuxProcessBackend::spawn()
     if (tracked_child->stderr_capture != nullptr) {
         tracked_child->stderr_capture->close_parent_write();
     }
+
+    // Parent must never retain the child-side endpoints (otherwise EOF can hang).
+    tracked_child->stdin_pipe.close_end(0);
+    tracked_child->stdout_pipe.close_end(1);
 
     if (native_error != 0 || process_id <= 0) {
         return {false, 0, native_error != 0 ? native_error : ECHILD};
@@ -548,6 +621,18 @@ bool LinuxProcessBackend::reap(const ChildId child_id)
 
     tracked_children_.erase(tracked);
     return true;
+}
+
+int LinuxProcessBackend::take_stdin_fd(const ChildId child_id) noexcept
+{
+    auto* tracked = find_tracked(child_id);
+    return tracked == nullptr ? -1 : tracked->stdin_pipe.take(1);
+}
+
+int LinuxProcessBackend::take_stdout_fd(const ChildId child_id) noexcept
+{
+    auto* tracked = find_tracked(child_id);
+    return tracked == nullptr ? -1 : tracked->stdout_pipe.take(0);
 }
 
 std::size_t LinuxProcessBackend::tracked_child_count() const noexcept

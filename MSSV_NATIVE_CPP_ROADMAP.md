@@ -167,3 +167,7 @@ The authoritative public source remains this repository. Private deployment and 
 ## Definition of done
 
 Migration is complete when the required TS3AudioBot feature set runs on the native C++ implementation, conformance tests pass, resource/failure behavior is accepted, rollback history is no longer needed for the managed runtime, and the service no longer requires .NET at runtime.
+
+### Phase 1 experimental audio transport
+
+The Linux backend now exposes optional, one-time-transfer stdin/stdout descriptors for a native process session. The first PCM transport test uses real FFmpeg and exact local synthetic PCM bytes. Managed interop, stderr event semantics, safe concurrent cancellation, and production selection remain open gates. CI execution follows `MSSV_CI_POLICY.md`.

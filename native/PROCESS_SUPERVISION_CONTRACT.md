@@ -123,3 +123,7 @@ Before this seam may become a default production path:
 1. complete the managed/native selection boundary for a canary: the managed producer now has an internal process-session interface and pre-spawn selector, but a real stream-capable native adapter, compatibility tests, and explicit runtime opt-in are still required;
 2. validate the actual production systemd/cgroup unit policy and rollback behavior during canary;
 3. compare native and managed resource/lifecycle behavior on representative non-sensitive playback workloads before widening rollout.
+
+## Experimental PCM pipe ownership
+
+The non-shipping Linux backend optionally redirects stdin and stdout using CLOEXEC pipes with direct spawn file actions. Parent-only endpoints may be transferred once to a caller; unclaimed endpoints are closed by backend ownership. The caller must close transferred descriptors and define its own SIGPIPE/EPIPE and concurrent cancellation policy. The local FFmpeg integration now includes an exact stereo 48 kHz s16le stdin/stdout roundtrip and EOF/ownership checks. This is not yet a managed/native ABI or a runtime selection flag.
