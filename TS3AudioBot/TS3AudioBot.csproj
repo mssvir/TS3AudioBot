@@ -87,7 +87,7 @@
     </EmbeddedResource>
   </ItemGroup>
 
-  <Target Name="GenerateBuildVersion" BeforeTargets="BeforeCompile">
+  <Target Name="GenerateBuildVersion" BeforeTargets="BeforeCompile" Condition="'$(MssvValidationBuild)' != 'true'">
     <ItemGroup>
       <VersionBuildScript Include="build.csx" />
       <VersionBuildOutputFile Include="$(IntermediateOutputPath)Version.g.cs" />
@@ -101,4 +101,12 @@
     </ItemGroup>
   </Target>
   
+  <!-- Explicit source-only validation. No build-number increment, tool download
+       or generated release identity. The default release build is unchanged. -->
+  <ItemGroup Condition="'$(MssvValidationBuild)' == 'true'">
+    <Compile Include="..\validation\ValidationBuildData.cs" Link="ValidationBuildData.cs" />
+  </ItemGroup>
+  <Target Name="RejectValidationPublish" BeforeTargets="Publish" Condition="'$(MssvValidationBuild)' == 'true'">
+    <Error Text="A source-validation build is not a publishable release." />
+  </Target>
 </Project>

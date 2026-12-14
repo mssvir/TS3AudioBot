@@ -1,0 +1,7 @@
+# Production-compatible native session port
+
+Source-only work, based on the separate net6.0 / LiteDB 5.0.17 compatibility line. The native source, conformance fixture, standalone managed argument/session wrappers and focused tests are copied by exact blob identity from integrated master `f579d9894c48aa4379099154fb3787def93812e4`. The existing production-compatible FFmpeg producer, HLS logic, database probe, configuration, plugins and application startup are unchanged in this first tranche.
+
+The standalone interop tests require `MSSV_TEST_NATIVE_SESSION=1` and a trusted test library. The application still uses its existing managed path. Build validation uses the explicit `MssvValidationBuild=true` property to avoid the inherited release script incrementing tracked build numbers or acquiring script dependencies inside the offline test boundary. Such binaries carry a validation identity and cannot be published with that property; the ordinary release build remains unchanged. Validation does not produce a deployable artifact.
+
+Next gates: compile and run the compatibility tests on the authorized runner; preserve the HLS-specific behavior when adapting the producer; validate exact runtime and production-safe library resolution, then compare local synthetic playback/cancellation and resource measurements. No live database, customer configuration, credentials or runtime changes are part of this port.
