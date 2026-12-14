@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using TS3AudioBot.Audio;
@@ -60,7 +61,7 @@ namespace TS3ABotUnitTests
 				Assert.Ignore("Uses a local Linux shell fixture");
 			using var received = new ManualResetEventSlim();
 			using var process = FfmpegProcessFactory.Create(FfmpegProcessMode.Managed);
-			process.Start("/bin/sh", "-c \"read line; echo $line; echo diagnostic >&2\"", line =>
+			process.Start("/bin/sh", new[] { "-c", "read line; echo \"$line\"; echo diagnostic >&2" }, line =>
 			{
 				if (line == "diagnostic")
 					received.Set();
@@ -80,7 +81,7 @@ namespace TS3ABotUnitTests
 			public bool HasExited => false;
 			public Stream Input => Stream.Null;
 			public Stream Output => Stream.Null;
-			public void Start(string executable, string arguments, Action<string> onErrorLine) => throw new NotSupportedException();
+			public void Start(string executable, IReadOnlyList<string> arguments, Action<string> onErrorLine) => throw new NotSupportedException();
 			public void BeginErrorRead() => throw new NotSupportedException();
 			public void Dispose() { }
 		}

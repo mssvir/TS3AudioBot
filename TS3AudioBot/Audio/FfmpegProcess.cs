@@ -3,6 +3,7 @@
 
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
 using TS3AudioBot.Helper;
 using TSLib.Helper;
@@ -15,7 +16,7 @@ namespace TS3AudioBot.Audio
 		bool HasExited { get; }
 		Stream Input { get; }
 		Stream Output { get; }
-		void Start(string executable, string arguments, Action<string> onErrorLine);
+		void Start(string executable, IReadOnlyList<string> arguments, Action<string> onErrorLine);
 		void BeginErrorRead();
 	}
 
@@ -53,18 +54,19 @@ namespace TS3AudioBot.Audio
 		public Stream Input => process.StandardInput.BaseStream;
 		public Stream Output => process.StandardOutput.BaseStream;
 
-		public void Start(string executable, string arguments, Action<string> onErrorLine)
+		public void Start(string executable, IReadOnlyList<string> arguments, Action<string> onErrorLine)
 		{
 			process.StartInfo = new ProcessStartInfo
 			{
 				FileName = executable,
-				Arguments = arguments,
 				RedirectStandardOutput = true,
 				RedirectStandardInput = true,
 				RedirectStandardError = true,
 				UseShellExecute = false,
 				CreateNoWindow = true,
 			};
+			foreach (var argument in arguments)
+				process.StartInfo.ArgumentList.Add(argument);
 			process.EnableRaisingEvents = true;
 			process.ErrorDataReceived += (_, e) =>
 			{

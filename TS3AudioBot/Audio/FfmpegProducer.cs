@@ -9,6 +9,7 @@
 
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -29,9 +30,6 @@ namespace TS3AudioBot.Audio
 		private readonly Id id;
 		private static readonly Regex FindDurationMatch = new Regex(@"^\s*Duration: (\d+):(\d\d):(\d\d).(\d\d)", Util.DefaultRegexConfig);
 		private static readonly Regex IcyMetadataMacher = new Regex("((\\w+)='(.*?)';\\s*)+", Util.DefaultRegexConfig);
-		private const string PreLinkConf = "-hide_banner -nostats -threads 1 -i \"";
-		private const string PostLinkConf = "\" -ac 2 -ar 48000 -f s16le -acodec pcm_s16le pipe:1";
-		private const string LinkConfIcy = "-hide_banner -nostats -threads 1 -i pipe:0 -ac 2 -ar 48000 -f s16le -acodec pcm_s16le pipe:1";
 		private static readonly TimeSpan retryOnDropBeforeEnd = TimeSpan.FromSeconds(10);
 		private static readonly FfmpegStartAdmissionGate FfmpegStartGate = new FfmpegStartAdmissionGate();
 
@@ -201,17 +199,8 @@ namespace TS3AudioBot.Audio
 			StopFfmpegProcess();
 			Log.Trace("Start request {0}", url);
 
-			string arguments;
 			var offset = offsetOpt ?? TimeSpan.Zero;
-			if (offset > TimeSpan.Zero)
-			{
-				var seek = string.Format(CultureInfo.InvariantCulture, @"-ss {0:hh\:mm\:ss\.fff}", offset);
-				arguments = string.Concat(seek, " ", PreLinkConf, url, PostLinkConf, " ", seek);
-			}
-			else
-			{
-				arguments = string.Concat(PreLinkConf, url, PostLinkConf);
-			}
+			var arguments = FfmpegArguments.ForUrl(url, offset);
 
 			var newInstance = new FfmpegInstance(
 				createProcess(),
@@ -258,7 +247,7 @@ namespace TS3AudioBot.Audio
 					Name = $"IcyStreamReader[{id}]",
 				}.Start();
 
-				return StartFfmpegProcessInternal(newInstance, LinkConfIcy);
+				return StartFfmpegProcessInternal(newInstance, FfmpegArguments.ForIcy());
 			}
 			catch (Exception ex)
 			{
@@ -268,7 +257,7 @@ namespace TS3AudioBot.Audio
 			}
 		}
 
-		private R<FfmpegInstance, string> StartFfmpegProcessInternal(FfmpegInstance instance, string arguments)
+		private R<FfmpegInstance, string> StartFfmpegProcessInternal(FfmpegInstance instance, IReadOnlyList<string> arguments)
 		{
 			if (!FfmpegStartGate.TryEnter(out var retryAfter))
 			{
@@ -280,7 +269,7 @@ namespace TS3AudioBot.Audio
 
 			try
 			{
-				Log.Debug("Starting ffmpeg with {0}", arguments);
+				Log.Debug("Starting ffmpeg with {0} arguments", arguments.Count);
 				instance.FfmpegProcess.Start(config.Path.Value, arguments, instance.HandleErrorLine);
 				FfmpegStartGate.RecordSuccess();
 				instance.FfmpegProcess.BeginErrorRead();
