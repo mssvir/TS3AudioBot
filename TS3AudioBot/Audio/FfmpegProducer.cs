@@ -583,7 +583,7 @@ namespace TS3AudioBot.Audio
 							metaByte *= 16;
 							while (readCount < metaByte)
 							{
-								int read = IcyStream.Read(buffer, 0, metaByte - readCount);
+								int read = IcyStream.Read(buffer, readCount, metaByte - readCount);
 								if (read == 0)
 								{
 									Close();
