@@ -60,7 +60,7 @@ namespace TS3ABotUnitTests
 				Assert.Ignore("Uses a local Linux shell fixture");
 			using var received = new ManualResetEventSlim();
 			using var process = FfmpegProcessFactory.Create(FfmpegProcessMode.Managed);
-			process.Start("/bin/sh", "-c \"read line; printf '%s' \\\"$line\\\"; printf 'diagnostic\\\\n' >&2\"", line =>
+			process.Start("/bin/sh", "-c \"read line; echo $line; echo diagnostic >&2\"", line =>
 			{
 				if (line == "diagnostic")
 					received.Set();
@@ -70,7 +70,7 @@ namespace TS3ABotUnitTests
 			process.Input.Write(payload, 0, payload.Length);
 			process.Input.Flush();
 			using var reader = new StreamReader(process.Output);
-			Assert.AreEqual("synthetic", reader.ReadToEnd());
+			Assert.AreEqual("synthetic\n", reader.ReadToEnd());
 			Assert.IsTrue(received.Wait(TimeSpan.FromSeconds(3)));
 			Assert.IsTrue(SpinWait.SpinUntil(() => process.HasExited, TimeSpan.FromSeconds(3)));
 		}
