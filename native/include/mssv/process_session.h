@@ -48,6 +48,12 @@ MSSV_SESSION_API int32_t mssv_session_take_stdout(mssv_process_session* session)
  * 0 while not confirmed, -1 on invalid input/internal error. */
 MSSV_SESSION_API int32_t mssv_session_poll_exit(mssv_process_session* session);
 
+/* Return 1 with observed duration in milliseconds, 0 if unavailable, or
+ * -1 for invalid arguments. Output initialized to -1 when unavailable.
+ * First valid FFmpeg Duration line wins; no raw stderr is exported.
+ * Natural exit retains the last observed value; cancellation is best effort. */
+MSSV_SESSION_API int32_t mssv_session_duration_ms(mssv_process_session* session, int64_t* out);
+
 /* Return 0 when cleanup is complete, otherwise a positive Linux errno.
  * Each timeout is limited to 10 seconds. Repeated stop after success is safe.
  * Destroy releases the handle; call stop first to observe cleanup outcome. */

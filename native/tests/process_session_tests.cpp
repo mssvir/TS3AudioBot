@@ -103,6 +103,50 @@ void test_pipe_and_lifetime()
     expect(fcntl(out.get(), F_GETFD) >= 0, "transferred fd survives session destroy");
 }
 
+void test_duration_metadata()
+{
+    mssv_process_session* raw = nullptr;
+    // Large stderr prefix exceeds diagnostic capture; duration must still be observed.
+    // Malformed values and N/A are ignored. Split the valid line across writes.
+    const char* args[] = {"-c",
+        "printf 'Duration: N/A\\nDuration: 00:99:00.00\\n' >&2; "
+        "i=0; while [ $i -lt 100 ]; do printf '%080d\\n' 0 >&2; i=$((i+1)); done; "
+        "printf '  Dura' >&2; sleep 0.05; printf 'tion: 01:02:03.45, secret\\n' >&2; "
+        "printf 'Duration: 00:00:01.00\\n' >&2; sleep 0.1"};
+    expect(mssv_session_open("/bin/sh", args, 2, &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "duration fixture starts");
+    Session session(raw, mssv_session_destroy);
+    int64_t value = 0;
+    expect(mssv_session_duration_ms(nullptr, &value) == -1 && value == -1, "invalid duration call");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_duration_ms(raw, &value) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    expect(value == 3723450, "valid split duration beyond capture bound");
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    expect(mssv_session_poll_exit(raw) == 1, "metadata process finalized");
+    expect(mssv_session_duration_ms(raw, &value) == 1 && value == 3723450,
+        "duration retained after natural exit");
+}
+
+void test_duration_at_eof()
+{
+    mssv_process_session* raw = nullptr;
+    const char* args[] = {"-c", "printf 'Duration: 00:00:00.25' >&2"};
+    expect(mssv_session_open("/bin/sh", args, 2, &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "EOF duration starts");
+    Session session(raw, mssv_session_destroy);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    int64_t value = -1;
+    expect(mssv_session_poll_exit(raw) == 1, "EOF process finalized");
+    expect(mssv_session_duration_ms(raw, &value) == 1 && value == 250, "unterminated final duration parsed");
+}
+
 void test_stop()
 {
     mssv_process_session* raw = nullptr;
@@ -121,6 +165,8 @@ int main()
         expect(mssv_session_abi_version() == MSSV_SESSION_ABI_VERSION, "ABI version");
         test_invalid_and_missing();
         test_pipe_and_lifetime();
+        test_duration_metadata();
+        test_duration_at_eof();
         test_stop();
         std::cout << "mssv process session ABI tests: ok\n";
         return 0;

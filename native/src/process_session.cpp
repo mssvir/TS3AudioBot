@@ -60,12 +60,27 @@ struct mssv_process_session {
     ProcessSupervisor supervisor;
     ChildId child{0};
     bool finished{false};
+    std::int64_t duration_ms{-1};
+    std::optional<std::chrono::steady_clock::time_point> group_exit_at;
+
+    void refresh_duration() noexcept
+    {
+        if (const auto value = backend.stderr_duration_ms(child)) { duration_ms = *value; }
+    }
 
     bool poll_exit()
     {
         if (finished) { return true; }
-        if (backend.wait_for_exit(child, 0ms) && backend.reap(child)) {
-            finished = true;
+        if (backend.wait_for_exit(child, 0ms)) {
+            // Give the stderr reader a bounded opportunity to drain after exit.
+            // Never block a poll, and never wait indefinitely for an escaped
+            // descendant that may still hold the pipe open.
+            const auto now = std::chrono::steady_clock::now();
+            if (!group_exit_at) { group_exit_at = now; }
+            if (backend.stderr_drain_finished(child) || now - *group_exit_at >= 100ms) {
+                refresh_duration();
+                finished = backend.reap(child);
+            }
         }
         return finished;
     }
@@ -104,9 +119,8 @@ extern "C" int32_t mssv_session_open(
             }
             spec.arguments.push_back(std::move(value));
         }
-        // Drain bounded stderr, but do not expose partial or unredacted logs
-        // through this initial ABI. Live error-line semantics are a later gate.
-        spec.stderr_capture = StderrCaptureOptions{4096, {}};
+        // Only a structured duration can leave the stderr capture.
+        spec.stderr_capture = StderrCaptureOptions{4096, {}, true};
         spec.redirect_stdin = true;
         spec.redirect_stdout = true;
         auto session = std::make_unique<mssv_process_session>(std::move(spec));
@@ -147,6 +161,15 @@ extern "C" int32_t mssv_session_poll_exit(mssv_process_session* session)
     catch (...) { return -1; }
 }
 
+extern "C" int32_t mssv_session_duration_ms(mssv_process_session* session, int64_t* out)
+{
+    if (out != nullptr) { *out = -1; }
+    if (session == nullptr || out == nullptr) { return -1; }
+    session->refresh_duration();
+    *out = session->duration_ms;
+    return *out >= 0 ? 1 : 0;
+}
+
 extern "C" int32_t mssv_session_stop(
     mssv_process_session* session, const uint32_t grace_ms, const uint32_t kill_ms)
 {
@@ -155,6 +178,7 @@ extern "C" int32_t mssv_session_stop(
     }
     try {
         if (session->poll_exit()) { return 0; }
+        session->refresh_duration();
         const auto stop = session->supervisor.stop(
             session->child, StopCause::cancellation,
             std::chrono::milliseconds{grace_ms}, std::chrono::milliseconds{kill_ms});

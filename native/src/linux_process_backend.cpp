@@ -161,6 +161,75 @@ std::string redact_text(
     return text;
 }
 
+// Only a numeric duration is exported to the session ABI. Never export raw
+// stderr: FFmpeg may include credentials in a URL or arbitrary input metadata.
+class FfmpegDurationObserver final {
+public:
+    void consume(const char* data, const std::size_t size) noexcept
+    {
+        if (duration_.load(std::memory_order_relaxed) >= 0) { return; }
+        for (std::size_t i = 0; i < size; ++i) {
+            const char ch = data[i];
+            if (ch == '\n' || ch == '\r') {
+                finish_line();
+                if (duration_.load(std::memory_order_relaxed) >= 0) { return; }
+            } else if (length_ < prefix_.size()) {
+                prefix_[length_++] = ch;
+            }
+        }
+    }
+
+    void finish_line() noexcept
+    {
+        const auto value = parse(std::string_view(prefix_.data(), length_));
+        length_ = 0;
+        if (value >= 0 && duration_.load(std::memory_order_relaxed) < 0) {
+            duration_.store(value, std::memory_order_release);
+        }
+    }
+
+    [[nodiscard]] std::optional<std::int64_t> value() const noexcept
+    {
+        const auto value = duration_.load(std::memory_order_acquire);
+        return value < 0 ? std::nullopt : std::optional<std::int64_t>{value};
+    }
+
+private:
+    static bool digit(const char ch) noexcept { return ch >= '0' && ch <= '9'; }
+    static std::int64_t parse(std::string_view text) noexcept
+    {
+        while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+            text.remove_prefix(1);
+        }
+        constexpr std::string_view label = "Duration: ";
+        if (!text.starts_with(label)) { return -1; }
+        text.remove_prefix(label.size());
+        std::int64_t hours = 0;
+        std::size_t n = 0;
+        while (n < text.size() && digit(text[n])) {
+            hours = hours * 10 + (text[n++] - '0');
+            if (hours > 999999 || n > 6) { return -1; }
+        }
+        if (n == 0) { return -1; }
+        text.remove_prefix(n);
+        if (text.size() < 9 || text[0] != ':' || text[3] != ':' || text[6] != '.'
+            || !digit(text[1]) || !digit(text[2]) || !digit(text[4])
+            || !digit(text[5]) || !digit(text[7]) || !digit(text[8])) { return -1; }
+        if (text.size() > 9 && text[9] != ',' && text[9] != ' ' && text[9] != '\t') {
+            return -1;
+        }
+        const int minutes = (text[1] - '0') * 10 + text[2] - '0';
+        const int seconds = (text[4] - '0') * 10 + text[5] - '0';
+        const int centiseconds = (text[7] - '0') * 10 + text[8] - '0';
+        if (minutes > 59 || seconds > 59) { return -1; }
+        return ((hours * 60 + minutes) * 60 + seconds) * 1000 + centiseconds * 10;
+    }
+
+    std::array<char, 96> prefix_{};
+    std::size_t length_{0};
+    std::atomic<std::int64_t> duration_{-1};
+};
+
 class StderrCapture final {
 public:
     static std::unique_ptr<StderrCapture> create(
@@ -203,6 +272,7 @@ public:
             capture = std::unique_ptr<StderrCapture>(new StderrCapture(
                 options.max_bytes,
                 options.redact_literals,
+                options.observe_ffmpeg_duration,
                 descriptors[0],
                 descriptors[1]));
             capture->buffer_.reserve(options.max_bytes);
@@ -285,14 +355,26 @@ public:
         };
     }
 
+    [[nodiscard]] std::optional<std::int64_t> duration_ms() const noexcept
+    {
+        return duration_.value();
+    }
+
+    [[nodiscard]] bool drain_finished() const noexcept
+    {
+        return drain_finished_.load(std::memory_order_acquire);
+    }
+
 private:
     StderrCapture(
         const std::size_t max_bytes,
         std::vector<std::string> redact_literals,
+        const bool observe_duration,
         const int read_fd,
         const int write_fd)
         : max_bytes_(max_bytes),
           redact_literals_(std::move(redact_literals)),
+          observe_duration_(observe_duration),
           read_fd_(read_fd),
           write_fd_(write_fd)
     {
@@ -300,6 +382,10 @@ private:
 
     void drain() noexcept
     {
+        struct DrainDone {
+            std::atomic<bool>& flag;
+            ~DrainDone() { flag.store(true, std::memory_order_release); }
+        } done{drain_finished_};
         std::array<char, 4096> chunk{};
         while (!stop_.load(std::memory_order_relaxed)) {
             pollfd descriptor{};
@@ -323,10 +409,14 @@ private:
             if ((descriptor.revents & (POLLIN | POLLHUP)) != 0) {
                 const auto bytes_read = read(read_fd_, chunk.data(), chunk.size());
                 if (bytes_read > 0) {
+                    if (observe_duration_) {
+                        duration_.consume(chunk.data(), static_cast<std::size_t>(bytes_read));
+                    }
                     append(chunk.data(), static_cast<std::size_t>(bytes_read));
                     continue;
                 }
                 if (bytes_read == 0) {
+                    if (observe_duration_) { duration_.finish_line(); }
                     complete_.store(true, std::memory_order_relaxed);
                     return;
                 }
@@ -365,6 +455,9 @@ private:
 
     std::size_t max_bytes_;
     std::vector<std::string> redact_literals_;
+    bool observe_duration_;
+    FfmpegDurationObserver duration_;
+    std::atomic<bool> drain_finished_{false};
     int read_fd_{-1};
     int write_fd_{-1};
     mutable std::mutex mutex_;
@@ -652,6 +745,20 @@ std::optional<StderrSnapshot> LinuxProcessBackend::stderr_snapshot(const ChildId
         return std::nullopt;
     }
     return tracked->stderr_capture->snapshot();
+}
+
+std::optional<std::int64_t> LinuxProcessBackend::stderr_duration_ms(const ChildId child_id) const noexcept
+{
+    const auto* tracked = find_tracked(child_id);
+    return tracked == nullptr || tracked->stderr_capture == nullptr
+        ? std::nullopt : tracked->stderr_capture->duration_ms();
+}
+
+bool LinuxProcessBackend::stderr_drain_finished(const ChildId child_id) const noexcept
+{
+    const auto* tracked = find_tracked(child_id);
+    return tracked == nullptr || tracked->stderr_capture == nullptr
+        || tracked->stderr_capture->drain_finished();
 }
 
 LinuxProcessBackend::TrackedChild* LinuxProcessBackend::find_tracked(const ChildId child_id) noexcept

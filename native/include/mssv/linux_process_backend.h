@@ -17,6 +17,7 @@ inline constexpr std::size_t max_stderr_redaction_literal_bytes = 4096U;
 struct StderrCaptureOptions {
     std::size_t max_bytes{16U * 1024U};
     std::vector<std::string> redact_literals;
+    bool observe_ffmpeg_duration{false};
 };
 
 struct StderrSnapshot {
@@ -56,6 +57,8 @@ public:
 
     [[nodiscard]] std::size_t tracked_child_count() const noexcept;
     [[nodiscard]] std::optional<StderrSnapshot> stderr_snapshot(ChildId child_id) const;
+    [[nodiscard]] std::optional<std::int64_t> stderr_duration_ms(ChildId child_id) const noexcept;
+    [[nodiscard]] bool stderr_drain_finished(ChildId child_id) const noexcept;
 
 private:
     struct TrackedChild;
