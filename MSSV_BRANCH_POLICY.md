@@ -38,4 +38,4 @@ Retain for now:
 - `mssv/prod-baseline-377f3b7e`: documented divergent production-compatible line with substantial unique history.
 - `mssv/ffmpeg-host-boundary-v1-20261016`: no merged PR; alternative implementation and tests need reconciliation with #17 before retirement.
 
-At audit time automatic head deletion was disabled. The connected GitHub interface does not expose a branch-deletion or repository-settings write operation. Actual ref deletion remains outstanding.
+At initial audit automatic head deletion was disabled. The authorized repository maintenance execution subsequently deleted all 16 verified merged topic refs atomically with exact-head leases and enabled automatic deletion on merge. The GitHub branch list and repository setting were re-read: 4 branches remain, `delete_branch_on_merge=true`. Evidence recorded on 2026-12-14. No production service or runner configuration was changed.
