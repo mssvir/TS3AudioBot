@@ -175,3 +175,7 @@ The Linux backend now exposes optional, one-time-transfer stdin/stdout descripto
 ### Experimental native session boundary
 
 Added a Linux-only versioned C ABI and shared library for explicit process ownership and PCM descriptor handoff. Its test covers argument validation, ENOENT, exact pipe bytes, EOF, ownership transfer, natural exit, cancellation and repeated stop. Managed P/Invoke adapter, argument-vector compatibility, stderr line events, concurrent disposal and the canary acceptance policy remain open. No production selection is enabled.
+
+### Experimental managed interop
+
+The standalone managed `NativeFfmpegSession` wrapper marshals a bounded UTF-8 argument vector, owns the opaque native handle via SafeHandle, transfers fd ownership to managed streams and exposes exit, duration and explicit stop. It is not selected by `FfmpegProducer` or the default factory. Explicit managed integration tests require a trusted native library and `MSSV_TEST_NATIVE_SESSION=1`. The managed build/test gate is still open pending an isolated SDK; runtime library pinning and concurrent stream cancellation must be verified before wiring the canary.
