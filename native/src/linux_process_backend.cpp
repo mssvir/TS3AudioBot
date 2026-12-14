@@ -439,16 +439,21 @@ SpawnAttempt LinuxProcessBackend::spawn()
     }
 
     std::vector<std::string> command;
-    command.reserve(spec_.arguments.size() + 1);
-    command.push_back(spec_.executable);
-    command.insert(command.end(), spec_.arguments.begin(), spec_.arguments.end());
-
     std::vector<char*> argv;
-    argv.reserve(command.size() + 1);
-    for (auto& element : command) {
-        argv.push_back(element.data());
+    try {
+        command.reserve(spec_.arguments.size() + 1);
+        command.push_back(spec_.executable);
+        command.insert(command.end(), spec_.arguments.begin(), spec_.arguments.end());
+
+        argv.reserve(command.size() + 1);
+        for (auto& element : command) {
+            argv.push_back(element.data());
+        }
+        argv.push_back(nullptr);
+    } catch (const std::bad_alloc&) {
+        // Preserve the supervisor's admission bookkeeping on allocation failure.
+        return {false, 0, ENOMEM};
     }
-    argv.push_back(nullptr);
 
     posix_spawnattr_t attributes{};
     auto native_error = posix_spawnattr_init(&attributes);

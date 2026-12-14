@@ -158,7 +158,10 @@ extern "C" int32_t mssv_session_stop(
         const auto stop = session->supervisor.stop(
             session->child, StopCause::cancellation,
             std::chrono::milliseconds{grace_ms}, std::chrono::milliseconds{kill_ms});
-        session->finished = stop.cleanup_complete();
+        // The Linux backend's reap succeeds only after leader and group are gone.
+        // It can win a race with the preceding wait deadline; never signal an
+        // already finalized group again merely because exit_observed was false.
+        session->finished = stop.reaped;
         return session->finished ? 0 : ETIMEDOUT;
     } catch (...) {
         return EIO;

@@ -39,6 +39,17 @@ void test_invalid_and_missing()
     expect(mssv_session_open("cat", nullptr, 0, &raw, &error, &retry)
         == MSSV_SESSION_INVALID_ARGUMENT, "relative executable rejected");
     expect(raw == nullptr && error == EINVAL && retry == 0, "invalid start outputs");
+    expect(mssv_session_open("/bin/cat", nullptr, 1, &raw, &error, &retry)
+        == MSSV_SESSION_INVALID_ARGUMENT, "null argument vector rejected");
+    expect(mssv_session_open("/bin/cat", nullptr, 257, &raw, &error, &retry)
+        == MSSV_SESSION_INVALID_ARGUMENT, "argument count bounded");
+    const char* null_argument[] = {nullptr};
+    expect(mssv_session_open("/bin/cat", null_argument, 1, &raw, &error, &retry)
+        == MSSV_SESSION_INVALID_ARGUMENT, "null argument rejected");
+    const std::string too_large(65536, 'x');
+    const char* huge_argument[] = {too_large.c_str()};
+    expect(mssv_session_open("/bin/cat", huge_argument, 1, &raw, &error, &retry)
+        == MSSV_SESSION_INVALID_ARGUMENT, "argument bytes bounded");
     expect(mssv_session_open("/mssv/missing-binary", nullptr, 0, &raw, &error, &retry)
         == MSSV_SESSION_MISSING_EXECUTABLE, "ENOENT classification");
     expect(raw == nullptr && error == ENOENT && retry == 0, "failed start outputs");
