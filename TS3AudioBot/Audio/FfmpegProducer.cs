@@ -88,7 +88,7 @@ namespace TS3AudioBot.Audio
 
 			try
 			{
-				read = instance.FfmpegProcess.Output.Read(buffer, 0, length);
+				read = instance.FfmpegProcess.Output.Read(buffer, offset, length);
 			}
 			catch (Exception ex)
 			{
@@ -225,29 +225,22 @@ namespace TS3AudioBot.Audio
 					.WithHeader("Icy-MetaData", "1")
 					.UnsafeResponse();
 
-				if (!int.TryParse(response.Headers.GetSingle("icy-metaint"), out var metaint))
+				if (!int.TryParse(response.Headers.GetSingle("icy-metaint"), out var metaint) || metaint <= 0)
 				{
 					response.Dispose();
 					return "Invalid icy stream tags";
 				}
 
-				var stream = await response.Content.ReadAsStreamAsync();
-				var newInstance = new FfmpegInstance(
-					createProcess(),
-					url,
-					new PreciseAudioTimer(this),
-					stream,
-					metaint)
+				try
 				{
-					OnMetaUpdated = e => OnSongUpdated?.Invoke(this, e)
-				};
-
-				new Thread(() => newInstance.ReadStreamLoop(id))
+					var stream = await response.Content.ReadAsStreamAsync();
+					return StartIcyStream(url, stream, metaint, response);
+				}
+				catch
 				{
-					Name = $"IcyStreamReader[{id}]",
-				}.Start();
-
-				return StartFfmpegProcessInternal(newInstance, FfmpegArguments.ForIcy());
+					response.Dispose();
+					throw;
+				}
 			}
 			catch (Exception ex)
 			{
@@ -255,6 +248,32 @@ namespace TS3AudioBot.Audio
 				Log.Warn(ex, error);
 				return error;
 			}
+		}
+
+		// Own the supplied stream (and optional HTTP response) on every path.
+		// The reader must not consume input before the child has started.
+		internal R<FfmpegInstance, string> StartIcyStream(string url, Stream stream, int metaint, IDisposable? owner = null)
+		{
+			if (metaint <= 0)
+			{
+				try { stream.Dispose(); } finally { owner?.Dispose(); }
+				return "Invalid icy stream tags";
+			}
+
+			FfmpegInstance instance;
+			try
+			{
+				instance = new FfmpegInstance(createProcess(), url, new PreciseAudioTimer(this), stream, metaint, owner)
+				{
+					OnMetaUpdated = e => OnSongUpdated?.Invoke(this, e),
+				};
+			}
+			catch
+			{
+				try { stream.Dispose(); } finally { owner?.Dispose(); }
+				throw;
+			}
+			return StartFfmpegProcessInternal(instance, FfmpegArguments.ForIcy());
 		}
 
 		private R<FfmpegInstance, string> StartFfmpegProcessInternal(FfmpegInstance instance, IReadOnlyList<string> arguments)
@@ -278,6 +297,15 @@ namespace TS3AudioBot.Audio
 
 				var oldInstance = Interlocked.Exchange(ref ffmpegInstance, instance);
 				oldInstance?.Close();
+
+				if (instance.IsIcyStream)
+				{
+					new Thread(() => instance.ReadStreamLoop(id))
+					{
+						Name = $"IcyStreamReader[{id}]",
+						IsBackground = true,
+					}.Start();
+				}
 
 				return instance;
 			}
@@ -344,7 +372,7 @@ namespace TS3AudioBot.Audio
 			StopFfmpegProcess();
 		}
 
-		private class FfmpegInstance
+		internal sealed class FfmpegInstance
 		{
 			public IFfmpegProcess FfmpegProcess { get; }
 			public bool HasTriedToReconnect { get; set; }
@@ -356,29 +384,33 @@ namespace TS3AudioBot.Audio
 
 			public Stream? IcyStream { get; }
 			public int IcyMetaInt { get; }
-			public bool Closed { get; set; }
+			private int closed;
+			public bool Closed => Volatile.Read(ref closed) != 0;
+			private readonly IDisposable? icyOwner;
 
 			public Action<SongInfoChanged>? OnMetaUpdated;
 
 			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer) : this(process, url, timer, null!, 0) { }
-			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer, Stream icyStream, int icyMetaInt)
+			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer, Stream icyStream, int icyMetaInt, IDisposable? icyOwner = null)
 			{
 				FfmpegProcess = process;
 				ReconnectUrl = url;
 				AudioTimer = timer;
 				IcyStream = icyStream;
 				IcyMetaInt = icyMetaInt;
+				this.icyOwner = icyOwner;
 
 				HasTriedToReconnect = false;
 			}
 
 			public void Close()
 			{
-				Closed = true;
+				if (Interlocked.Exchange(ref closed, 1) != 0)
+					return;
 
 				try { FfmpegProcess.Dispose(); } catch { }
-
-				IcyStream?.Dispose();
+				try { IcyStream?.Dispose(); } catch { }
+				try { icyOwner?.Dispose(); } catch { }
 			}
 
 			public void HandleErrorLine(string line)
