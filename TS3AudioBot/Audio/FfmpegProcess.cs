@@ -1,0 +1,89 @@
+// TS3AudioBot - An advanced Musicbot for Teamspeak 3
+// Licensed under the Open Software License v. 3.0.
+
+using System;
+using System.Diagnostics;
+using System.IO;
+using TS3AudioBot.Helper;
+using TSLib.Helper;
+
+namespace TS3AudioBot.Audio
+{
+	// A session owns one process and its redirected streams for its entire lifetime.
+	internal interface IFfmpegProcess : IDisposable
+	{
+		bool HasExited { get; }
+		Stream Input { get; }
+		Stream Output { get; }
+		void Start(string executable, string arguments, Action<string> onErrorLine);
+		void BeginErrorRead();
+	}
+
+	internal enum FfmpegProcessMode
+	{
+		Managed,
+		NativeCanary,
+		NativeCanaryWithManagedFallback,
+	}
+
+	internal static class FfmpegProcessFactory
+	{
+		// A native factory is supplied only after a pre-spawn capability check.
+		// Never retry a failed native creation/start with a second managed process.
+		public static IFfmpegProcess Create(FfmpegProcessMode mode, Func<IFfmpegProcess>? nativeFactory = null)
+		{
+			switch (mode)
+			{
+				case FfmpegProcessMode.Managed:
+					return new ManagedFfmpegProcess();
+				case FfmpegProcessMode.NativeCanary:
+					return nativeFactory?.Invoke() ?? throw new InvalidOperationException("Native FFmpeg process backend unavailable");
+				case FfmpegProcessMode.NativeCanaryWithManagedFallback:
+					return nativeFactory == null ? new ManagedFfmpegProcess() : nativeFactory();
+				default:
+					throw new ArgumentOutOfRangeException(nameof(mode));
+			}
+		}
+	}
+
+	internal sealed class ManagedFfmpegProcess : IFfmpegProcess
+	{
+		private readonly Process process = new Process();
+		public bool HasExited => process.HasExitedSafe();
+		public Stream Input => process.StandardInput.BaseStream;
+		public Stream Output => process.StandardOutput.BaseStream;
+
+		public void Start(string executable, string arguments, Action<string> onErrorLine)
+		{
+			process.StartInfo = new ProcessStartInfo
+			{
+				FileName = executable,
+				Arguments = arguments,
+				RedirectStandardOutput = true,
+				RedirectStandardInput = true,
+				RedirectStandardError = true,
+				UseShellExecute = false,
+				CreateNoWindow = true,
+			};
+			process.EnableRaisingEvents = true;
+			process.ErrorDataReceived += (_, e) =>
+			{
+				if (e.Data != null)
+					onErrorLine(e.Data);
+			};
+			process.Start();
+		}
+
+		public void BeginErrorRead() => process.BeginErrorReadLine();
+
+		public void Dispose()
+		{
+			// Preserve the managed path's existing best-effort cleanup.
+			try { if (!process.HasExitedSafe()) process.Kill(); } catch { }
+			try { process.CancelErrorRead(); } catch { }
+			try { process.StandardInput.Dispose(); } catch { }
+			try { process.StandardOutput.Dispose(); } catch { }
+			try { process.Dispose(); } catch { }
+		}
+	}
+}

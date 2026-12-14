@@ -87,7 +87,9 @@ Controlled systemd/cgroup validation runs in native CI on an Ubuntu 24.04 cgroup
 
 Real FFmpeg integration now also runs in CI against the packaged FFmpeg executable using only local synthetic `lavfi` sine sources. The native backend is exercised through natural FFmpeg completion and explicit cancellation cleanup. A separate six-process synthetic playback fan-out records aggregate CPU percentage, peak RSS, peak thread/task count, child start/finalization counts, and cleanup status from Linux `/proc`. Numerical values are informational hosted-runner baselines rather than production capacity limits; the correctness gate is that the measurements are obtainable and every child finalizes cleanly.
 
-The next Phase 1 step is a managed/native selection boundary with an explicit fallback for canary use, followed by actual production systemd/cgroup policy validation and comparative native/managed measurements before rollout is widened.
+### Phase 1 selection groundwork — 2026-12-14
+
+The managed FFmpeg producer now consumes an internal process-session interface rather than directly owning a .NET Process. An internal selector distinguishes managed, native-only canary, and native canary with explicit pre-spawn managed fallback. Production still selects managed unconditionally. No native adapter or user-visible selection flag is shipped; the native backend must first expose compatible PCM stdout, ICY stdin, stderr line delivery, and exit/ownership semantics. A native creation or start failure must not trigger a second managed start. The next step is that stream-capable native adapter with parity tests, followed by actual production systemd/cgroup policy validation and comparative native/managed measurements.
 
 ## Phase 2 — native audio pipeline
 

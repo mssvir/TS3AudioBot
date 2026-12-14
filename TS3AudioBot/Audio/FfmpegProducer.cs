@@ -9,7 +9,6 @@
 
 using System;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -37,6 +36,7 @@ namespace TS3AudioBot.Audio
 		private static readonly FfmpegStartAdmissionGate FfmpegStartGate = new FfmpegStartAdmissionGate();
 
 		private readonly ConfToolsFfmpeg config;
+		private readonly Func<IFfmpegProcess> createProcess;
 
 		public event EventHandler? OnSongEnd;
 		public event EventHandler<SongInfoChanged>? OnSongUpdated;
@@ -49,10 +49,14 @@ namespace TS3AudioBot.Audio
 		public int BitsPerSample { get; } = 16;
 
 		public FfmpegProducer(ConfToolsFfmpeg config, DedicatedTaskScheduler scheduler, Id id)
+			: this(config, scheduler, id, () => FfmpegProcessFactory.Create(FfmpegProcessMode.Managed)) { }
+
+		internal FfmpegProducer(ConfToolsFfmpeg config, DedicatedTaskScheduler scheduler, Id id, Func<IFfmpegProcess> createProcess)
 		{
 			this.config = config;
 			this.scheduler = scheduler;
 			this.id = id;
+			this.createProcess = createProcess ?? throw new ArgumentNullException(nameof(createProcess));
 		}
 
 		public Task AudioStart(string url, TimeSpan? startOff = null)
@@ -86,7 +90,7 @@ namespace TS3AudioBot.Audio
 
 			try
 			{
-				read = instance.FfmpegProcess.StandardOutput.BaseStream.Read(buffer, 0, length);
+				read = instance.FfmpegProcess.Output.Read(buffer, 0, length);
 			}
 			catch (Exception ex)
 			{
@@ -104,7 +108,7 @@ namespace TS3AudioBot.Audio
 				if (ret)
 					return 0;
 
-				if (instance.FfmpegProcess.HasExitedSafe())
+				if (instance.FfmpegProcess.HasExited)
 				{
 					Log.Trace("Ffmpeg has exited");
 					AudioStop();
@@ -125,7 +129,7 @@ namespace TS3AudioBot.Audio
 
 		private (bool ret, bool trigger) OnReadEmpty(FfmpegInstance instance)
 		{
-			if (instance.FfmpegProcess.HasExitedSafe() && !instance.HasTriedToReconnect)
+			if (instance.FfmpegProcess.HasExited && !instance.HasTriedToReconnect)
 			{
 				var expectedStopLength = GetCurrentSongLength();
 				Log.Trace("Expected song length {0}", expectedStopLength);
@@ -158,7 +162,7 @@ namespace TS3AudioBot.Audio
 		{
 			AssertNotMainScheduler();
 
-			if (instance.FfmpegProcess.HasExitedSafe() && !instance.HasTriedToReconnect)
+			if (instance.FfmpegProcess.HasExited && !instance.HasTriedToReconnect)
 			{
 				Log.Debug("Connection to stream lost, retrying...");
 				instance.HasTriedToReconnect = true;
@@ -210,6 +214,7 @@ namespace TS3AudioBot.Audio
 			}
 
 			var newInstance = new FfmpegInstance(
+				createProcess(),
 				url,
 				new PreciseAudioTimer(this)
 				{
@@ -239,6 +244,7 @@ namespace TS3AudioBot.Audio
 
 				var stream = await response.Content.ReadAsStreamAsync();
 				var newInstance = new FfmpegInstance(
+					createProcess(),
 					url,
 					new PreciseAudioTimer(this),
 					stream,
@@ -274,23 +280,10 @@ namespace TS3AudioBot.Audio
 
 			try
 			{
-				instance.FfmpegProcess.StartInfo = new ProcessStartInfo
-				{
-					FileName = config.Path.Value,
-					Arguments = arguments,
-					RedirectStandardOutput = true,
-					RedirectStandardInput = true,
-					RedirectStandardError = true,
-					UseShellExecute = false,
-					CreateNoWindow = true,
-				};
-				instance.FfmpegProcess.EnableRaisingEvents = true;
-
 				Log.Debug("Starting ffmpeg with {0}", arguments);
-				instance.FfmpegProcess.ErrorDataReceived += instance.FfmpegProcess_ErrorDataReceived;
-				instance.FfmpegProcess.Start();
+				instance.FfmpegProcess.Start(config.Path.Value, arguments, instance.HandleErrorLine);
 				FfmpegStartGate.RecordSuccess();
-				instance.FfmpegProcess.BeginErrorReadLine();
+				instance.FfmpegProcess.BeginErrorRead();
 
 				instance.AudioTimer.Start();
 
@@ -364,7 +357,7 @@ namespace TS3AudioBot.Audio
 
 		private class FfmpegInstance
 		{
-			public Process FfmpegProcess { get; }
+			public IFfmpegProcess FfmpegProcess { get; }
 			public bool HasTriedToReconnect { get; set; }
 			public string ReconnectUrl { get; }
 			public bool IsIcyStream => IcyStream != null;
@@ -378,10 +371,10 @@ namespace TS3AudioBot.Audio
 
 			public Action<SongInfoChanged>? OnMetaUpdated;
 
-			public FfmpegInstance(string url, PreciseAudioTimer timer) : this(url, timer, null!, 0) { }
-			public FfmpegInstance(string url, PreciseAudioTimer timer, Stream icyStream, int icyMetaInt)
+			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer) : this(process, url, timer, null!, 0) { }
+			public FfmpegInstance(IFfmpegProcess process, string url, PreciseAudioTimer timer, Stream icyStream, int icyMetaInt)
 			{
-				FfmpegProcess = new Process();
+				FfmpegProcess = process;
 				ReconnectUrl = url;
 				AudioTimer = timer;
 				IcyStream = icyStream;
@@ -394,31 +387,17 @@ namespace TS3AudioBot.Audio
 			{
 				Closed = true;
 
-				try
-				{
-					if (!FfmpegProcess.HasExitedSafe())
-						FfmpegProcess.Kill();
-				}
-				catch { }
-				try { FfmpegProcess.CancelErrorRead(); } catch { }
-				try { FfmpegProcess.StandardInput.Dispose(); } catch { }
-				try { FfmpegProcess.StandardOutput.Dispose(); } catch { }
 				try { FfmpegProcess.Dispose(); } catch { }
 
 				IcyStream?.Dispose();
 			}
 
-			public void FfmpegProcess_ErrorDataReceived(object sender, DataReceivedEventArgs e)
+			public void HandleErrorLine(string line)
 			{
-				if (e.Data is null)
-					return;
-
-				if (sender != FfmpegProcess)
-					throw new InvalidOperationException("Wrong process associated to event");
 
 				if (ParsedSongLength is null)
 				{
-					var match = FindDurationMatch.Match(e.Data);
+					var match = FindDurationMatch.Match(line);
 					if (!match.Success)
 						return;
 
@@ -429,7 +408,7 @@ namespace TS3AudioBot.Audio
 					ParsedSongLength = new TimeSpan(0, hours, minutes, seconds, millisec);
 				}
 
-				//if (!HasIcyTag && e.Data.AsSpan().TrimStart().StartsWith("icy-".AsSpan()))
+				//if (!HasIcyTag && line.AsSpan().TrimStart().StartsWith("icy-".AsSpan()))
 				//{
 				//	HasIcyTag = true;
 				//}
@@ -461,7 +440,7 @@ namespace TS3AudioBot.Audio
 								return;
 							}
 							readCount += read;
-							FfmpegProcess.StandardInput.BaseStream.Write(buffer, 0, read);
+							FfmpegProcess.Input.Write(buffer, 0, read);
 							errorCount = 0;
 						}
 						readCount = 0;

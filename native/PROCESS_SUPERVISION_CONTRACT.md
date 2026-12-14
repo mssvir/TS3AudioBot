@@ -120,6 +120,6 @@ The process-tree/stderr fixtures and synthetic FFmpeg workloads are test-only an
 
 Before this seam may become a default production path:
 
-1. add a managed/native selection and explicit fallback boundary for a canary;
+1. complete the managed/native selection boundary for a canary: the managed producer now has an internal process-session interface and pre-spawn selector, but a real stream-capable native adapter, compatibility tests, and explicit runtime opt-in are still required;
 2. validate the actual production systemd/cgroup unit policy and rollback behavior during canary;
 3. compare native and managed resource/lifecycle behavior on representative non-sensitive playback workloads before widening rollout.
