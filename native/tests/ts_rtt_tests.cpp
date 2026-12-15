@@ -105,6 +105,14 @@ void keepalive(){
     expect(c.poll(10000,true).deadline_ms==11000,"no burst");
     expect(c.poll(9999,true).action==A::invalid_time,"clock regression");
     expect(c.poll(32000,true).action==A::timeout&&!c.ping_sent(32000),"idle timeout");
+    expect(!c.authenticated_input(32001)&&c.poll(32002,true).deadline_ms==32000&&
+        c.poll(32002,true).action==A::timeout,"late packet cannot revive timed-out attempt");
+    expect(c.reset(40000)&&c.authenticated_input(69999)&&
+        c.poll(69999,true).action==A::ping,"new session and just-in-time input");
+    expect(!c.authenticated_input(99999)&&c.poll(100000,true).action==A::timeout,
+        "exact deadline fails even when receive precedes timer poll");
+    expect(c.reset(110000)&&!c.ping_sent(140000)&&!c.authenticated_input(140001)&&
+        c.poll(140001,false).action==A::timeout,"send path also latches expiry");
 }
 }
 int main(){try{estimator();ping_probe();keepalive();reconnect_schedule();std::cout<<"mssv RTT tests: ok\n";return 0;}

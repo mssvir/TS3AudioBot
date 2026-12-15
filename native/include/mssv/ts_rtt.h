@@ -96,18 +96,18 @@ public:
     [[nodiscard]] bool reset(std::uint64_t now) noexcept
     {
         if(now>std::numeric_limits<std::uint64_t>::max()-idle_timeout_ms)return false;
-        initialized_=true;last_now_=last_message_=last_ping_=now;return true;
+        initialized_=true;expired_=false;last_now_=last_message_=last_ping_=now;return true;
     }
     [[nodiscard]] bool authenticated_input(std::uint64_t now) noexcept
     {
-        if(!observe(now))return false;
+        if(!observe(now)||check_expired(now))return false;
         last_message_=now;return true;
     }
     [[nodiscard]] Decision poll(std::uint64_t now,bool crypto_ready) noexcept
     {
         if(!observe(now))return {Action::invalid_time,std::nullopt};
         const auto expires=last_message_+idle_timeout_ms;
-        if(now>=expires)return {Action::timeout,expires};
+        if(check_expired(now))return {Action::timeout,expires};
         if(!crypto_ready)return {Action::wait,expires};
         const auto ping=last_ping_+ping_interval_ms;
         if(now>=ping)return {Action::ping,ping};
@@ -117,18 +117,25 @@ public:
     // bursts after suspension or reset a deadline on a blocked send.
     [[nodiscard]] bool ping_sent(std::uint64_t now) noexcept
     {
-        if(!observe(now)||now-last_message_>=idle_timeout_ms||
+        if(!observe(now)||check_expired(now)||
             now-last_ping_<ping_interval_ms)return false;
         last_ping_=now;return true;
     }
 private:
+    // Once idle expiry is reached, even a late authenticated packet must
+    // not resurrect this attempt. Reset only for a new session.
+    bool check_expired(std::uint64_t now) noexcept
+    {
+        if(now-last_message_>=idle_timeout_ms)expired_=true;
+        return expired_;
+    }
     bool observe(std::uint64_t now) noexcept
     {
         if(!initialized_||now<last_now_||now>std::numeric_limits<std::uint64_t>::max()-idle_timeout_ms)
             return false;
         last_now_=now;return true;
     }
-    bool initialized_=false;
+    bool initialized_=false,expired_=false;
     std::uint64_t last_now_=0,last_message_=0,last_ping_=0;
 };
 } // namespace mssv::ts
