@@ -1,6 +1,6 @@
 using NUnit.Framework;
 using System;
-using System.IO;
+using TS3AudioBot.Audio;
 using System.Runtime.InteropServices;
 using TSLib.Full;
 
@@ -16,11 +16,10 @@ namespace TS3ABotUnitTests
         [Test]
         public void ManagedAndNativeQuickLzWireParity()
         {
-            var path = System.Environment.GetEnvironmentVariable("MSSV_NATIVE_SESSION_LIBRARY");
-            if (string.IsNullOrEmpty(path))
-                Assert.Ignore("Native validation library not configured");
-            Assert.That(File.Exists(path), Is.True, "Pinned native image required");
-            var library = NativeLibrary.Load(path);
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ||
+                System.Environment.GetEnvironmentVariable("MSSV_TEST_NATIVE_SESSION") != "1")
+                Assert.Ignore("Explicit pinned native integration run required");
+            var library = NativeSessionLibrary.GetHandle();
             try
             {
                 var encode = Marshal.GetDelegateForFunctionPointer<Codec>(
@@ -41,7 +40,7 @@ namespace TS3ABotUnitTests
                             random ^= random >> 17;
                             random ^= random << 5;
                             input[i] = mode == 0 ? (byte)0 : mode == 1 ? (byte)"abc"[i % 3] :
-                                mode == 2 ? (byte)random : (byte)(i % 97 < 80 ? i % 5 : random & 255);
+                                mode == 2 ? (byte)random : (i % 97 < 80 ? (byte)(i % 5) : (byte)random);
                         }
                         var managed = QuickerLz.Compress(input, 1).ToArray();
                         var native = new byte[length + 9 + 4 * (length / 31 + 1)];
@@ -63,7 +62,7 @@ namespace TS3ABotUnitTests
                 Assert.That(count, Is.EqualTo(68));
                 Console.WriteLine("MSSV_QUICKLZ_WIRE_PARITY_CASES=" + count);
             }
-            finally { NativeLibrary.Free(library); }
+            finally { GC.KeepAlive(library); }
         }
     }
 }
