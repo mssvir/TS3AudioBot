@@ -473,6 +473,7 @@ private:
 struct LinuxProcessBackend::TrackedChild {
     ChildId child_id{0};
     bool leader_reaped{false};
+    std::optional<int> leader_status;
     std::unique_ptr<StderrCapture> stderr_capture;
     RedirectPipe stdin_pipe;
     RedirectPipe stdout_pipe;
@@ -654,6 +655,7 @@ bool LinuxProcessBackend::wait_for_exit(
             int status{0};
             const auto wait_result = waitpid(process_id, &status, WNOHANG);
             if (wait_result == process_id) {
+                tracked->leader_status = status;
                 tracked->leader_reaped = true;
             } else if (wait_result < 0) {
                 if (errno == EINTR) {
@@ -700,6 +702,7 @@ bool LinuxProcessBackend::reap(const ChildId child_id)
         while (true) {
             const auto wait_result = waitpid(process_id, &status, WNOHANG);
             if (wait_result == process_id) {
+                (*tracked)->leader_status = status;
                 (*tracked)->leader_reaped = true;
                 break;
             }
@@ -759,6 +762,12 @@ bool LinuxProcessBackend::stderr_drain_finished(const ChildId child_id) const no
     const auto* tracked = find_tracked(child_id);
     return tracked == nullptr || tracked->stderr_capture == nullptr
         || tracked->stderr_capture->drain_finished();
+}
+
+std::optional<int> LinuxProcessBackend::leader_wait_status(const ChildId child_id) const noexcept
+{
+    const auto* tracked = find_tracked(child_id);
+    return tracked == nullptr ? std::nullopt : tracked->leader_status;
 }
 
 LinuxProcessBackend::TrackedChild* LinuxProcessBackend::find_tracked(const ChildId child_id) noexcept

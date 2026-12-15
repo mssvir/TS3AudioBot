@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cerrno>
+#include <csignal>
 #include <vector>
 #include <chrono>
 #include <fcntl.h>
@@ -149,6 +150,35 @@ void test_duration_at_eof()
     expect(mssv_session_duration_ms(raw, &value) == 1 && value == 250, "unterminated final duration parsed");
 }
 
+void test_exit_result()
+{
+    int32_t kind = -1, value = -1;
+    expect(mssv_session_exit_result(nullptr, &kind, &value) == -1 &&
+        kind == MSSV_SESSION_EXIT_UNKNOWN && value == 0, "null exit result");
+    const auto exercise = [](const char* command, int32_t expected_kind, int32_t expected_value) {
+        mssv_process_session* raw = nullptr;
+        const char* args[] = {"-c", command};
+        expect(mssv_session_open("/bin/sh", args, 2, &raw, nullptr, nullptr)
+            == MSSV_SESSION_STARTED, "exit fixture starts");
+        Session session(raw, mssv_session_destroy);
+        int32_t k = -1, v = -1;
+        expect(mssv_session_exit_result(raw, &k, &v) == 0 && k == MSSV_SESSION_EXIT_UNKNOWN &&
+            v == 0, "unfinalized status unavailable");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+        while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        expect(mssv_session_poll_exit(raw) == 1, "exit fixture finalized");
+        expect(mssv_session_exit_result(raw, &k, &v) == 1 && k == expected_kind &&
+            v == expected_value, "actual exit status");
+        expect(mssv_session_stop(raw, 0, 0) == 0 &&
+            mssv_session_exit_result(raw, &k, &v) == 1 && k == expected_kind &&
+            v == expected_value, "natural result survives idempotent stop");
+    };
+    exercise("exit 0", MSSV_SESSION_EXIT_CODE, 0);
+    exercise("exit 7", MSSV_SESSION_EXIT_CODE, 7);
+    exercise("kill -TERM $", MSSV_SESSION_EXIT_SIGNAL, SIGTERM);
+}
+
 void test_stop()
 {
     mssv_process_session* raw = nullptr;
@@ -158,6 +188,9 @@ void test_stop()
     Session session(raw, mssv_session_destroy);
     expect(mssv_session_stop(raw, 500, 1000) == 0, "owned group cleanup");
     expect(mssv_session_poll_exit(raw) == 1, "stopped session finalized");
+    int32_t kind = -1, value = -1;
+    expect(mssv_session_exit_result(raw, &kind, &value) == 1 &&
+        kind == MSSV_SESSION_EXIT_CANCELLED && value == 0, "explicit stop classified separately");
 }
 void test_session_quota()
 {
@@ -220,6 +253,7 @@ int main()
         test_pipe_and_lifetime();
         test_duration_metadata();
         test_duration_at_eof();
+        test_exit_result();
         test_stop();
         test_session_quota();
         std::cout << "mssv process session ABI tests: ok\n";

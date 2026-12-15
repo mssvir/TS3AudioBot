@@ -92,3 +92,8 @@ Added a single-owner C++20 pipeline composing bounded PCM assembly, the existing
 ## Nonblocking FFmpeg PCM ingress (source only)
 
 Added a Linux single-owner nonblocking adapter for the transferred FFmpeg stdout fd. It reads at most 4096 bytes per pump operation, retains the unconsumed suffix across backpressure, never reads while the packet queue is full, and signals readable-wait, EOF, or error to the owner. EOF finishes the pipeline; the owner remains responsible for decoder process stop/reap and transport. A synthetic native CTest uses actual FFmpeg to produce 0.4 seconds of stereo PCM, drives real monotonic deadlines, decodes all expected 20 Opus packets, checks byte count, backpressure and native session release. Separate pipe cases cover EAGAIN and terminal partial-frame reporting. This is a standalone integration test, not a deployed TS3AudioBot, TeamSpeak voice delivery, or multi-stream event loop. No build/test execution yet.
+
+
+## Decoder completion result (source only)
+
+The native session ABI previously confirmed only process-group cleanup; EOF alone could therefore be mistaken for successful playback. Added an additive exit-result diagnostic preserving the actual waitpid exit code or signal after natural finalization and reporting explicit cancellation separately. Unknown/unfinalized results are not success; status survives repeated stop calls after natural completion. The existing managed path and session ABI version remain unchanged. Unit fixtures cover normal exit, nonzero exit, signal death, cancellation and repeated query. This does not yet change the native player's completion handling; the next integration must check both PCM drain and confirmed decoder outcome. Not compiled or tested yet.

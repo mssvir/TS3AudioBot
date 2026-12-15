@@ -8,6 +8,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <sys/wait.h>
 #include <utility>
 #include <vector>
 
@@ -106,6 +107,8 @@ struct mssv_process_session {
     ChildId child{0};
     bool finished{false};
     std::int64_t duration_ms{-1};
+    int32_t exit_kind{MSSV_SESSION_EXIT_UNKNOWN};
+    int32_t exit_value{0};
     std::optional<std::chrono::steady_clock::time_point> group_exit_at;
 
     void refresh_duration() noexcept
@@ -124,8 +127,18 @@ struct mssv_process_session {
             if (!group_exit_at) { group_exit_at = now; }
             if (backend.stderr_drain_finished(child) || now - *group_exit_at >= 100ms) {
                 refresh_duration();
+                const auto status = backend.leader_wait_status(child);
                 finished = backend.reap(child);
-                if (finished) { slot.release(); }
+                if (finished) {
+                    if (status && WIFEXITED(*status)) {
+                        exit_kind = MSSV_SESSION_EXIT_CODE;
+                        exit_value = WEXITSTATUS(*status);
+                    } else if (status && WIFSIGNALED(*status)) {
+                        exit_kind = MSSV_SESSION_EXIT_SIGNAL;
+                        exit_value = WTERMSIG(*status);
+                    }
+                    slot.release();
+                }
             }
         }
         return finished;
@@ -229,6 +242,18 @@ extern "C" int32_t mssv_session_poll_exit(mssv_process_session* session)
     catch (...) { return -1; }
 }
 
+extern "C" int32_t mssv_session_exit_result(
+    mssv_process_session* session, int32_t* kind, int32_t* value)
+{
+    if (kind != nullptr) { *kind = MSSV_SESSION_EXIT_UNKNOWN; }
+    if (value != nullptr) { *value = 0; }
+    if (session == nullptr || kind == nullptr || value == nullptr || kind == value) { return -1; }
+    if (!session->finished || session->exit_kind == MSSV_SESSION_EXIT_UNKNOWN) { return 0; }
+    *kind = session->exit_kind;
+    *value = session->exit_value;
+    return 1;
+}
+
 extern "C" int32_t mssv_session_duration_ms(mssv_process_session* session, int64_t* out)
 {
     if (out != nullptr) { *out = -1; }
@@ -254,7 +279,11 @@ extern "C" int32_t mssv_session_stop(
         // It can win a race with the preceding wait deadline; never signal an
         // already finalized group again merely because exit_observed was false.
         session->finished = stop.reaped;
-        if (session->finished) { session->slot.release(); }
+        if (session->finished) {
+            session->exit_kind = MSSV_SESSION_EXIT_CANCELLED;
+            session->exit_value = 0;
+            session->slot.release();
+        }
         return session->finished ? 0 : ETIMEDOUT;
     } catch (...) {
         return EIO;

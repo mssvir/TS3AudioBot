@@ -55,6 +55,21 @@ MSSV_SESSION_API int32_t mssv_session_take_stdout(mssv_process_session* session)
  * 0 while not confirmed, -1 on invalid input/internal error. */
 MSSV_SESSION_API int32_t mssv_session_poll_exit(mssv_process_session* session);
 
+enum mssv_session_exit_kind {
+    MSSV_SESSION_EXIT_UNKNOWN = 0,
+    MSSV_SESSION_EXIT_CODE = 1,
+    MSSV_SESSION_EXIT_SIGNAL = 2,
+    MSSV_SESSION_EXIT_CANCELLED = 3
+};
+/* Additive ABI diagnostic, no polling or blocking. Return 1 only once
+ * cleanup has completed and the result is known; 0 before finalization,
+ * -1 for invalid arguments. On EXIT_CODE, value is the actual exit code;
+ * on EXIT_SIGNAL, the signal number. Explicit stop before natural
+ * finalization yields CANCELLED and value=0, not a fabricated exit code.
+ * The result remains available until destroy. Both outputs are initialized. */
+MSSV_SESSION_API int32_t mssv_session_exit_result(
+    mssv_process_session* session, int32_t* kind, int32_t* value);
+
 /* Return 1 with observed duration in milliseconds, 0 if unavailable, or
  * -1 for invalid arguments. Output initialized to -1 when unavailable.
  * First valid FFmpeg Duration line wins; no raw stderr is exported.
