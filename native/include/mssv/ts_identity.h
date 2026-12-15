@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <span>
 #include <optional>
+#include <string_view>
 #include <openssl/types.h>
 
 namespace mssv::ts {
@@ -12,6 +13,10 @@ using PublicPoint = std::array<std::uint8_t,65>;
 using SharedSecret = std::array<std::uint8_t,20>;
 using PublicKeyDer = std::array<std::uint8_t,80>;
 using ClientUid = std::array<char,28>;
+struct IdentityOffsets {
+    std::uint64_t valid=0;
+    std::uint64_t last_checked=0;
+};
 
 class Identity final {
 public:
@@ -29,6 +34,13 @@ public:
     [[nodiscard]] bool import_private_der(std::span<const std::uint8_t> der) noexcept;
     [[nodiscard]] std::optional<std::size_t> private_der(std::span<std::uint8_t> out) const noexcept;
     [[nodiscard]] static bool parse_public_der(std::span<const std::uint8_t> der,PublicPoint& out) noexcept;
+    // Canonical padded base64, caller-owned output without a trailing NUL.
+    [[nodiscard]] std::optional<std::size_t> private_base64(std::span<char> out) const noexcept;
+    [[nodiscard]] std::optional<std::size_t> public_base64(std::span<char> out) const noexcept;
+    // Plain TSLib/private+public base64 or official decimal-offset V obfuscated identity.
+    // Failed imports clear the identity and offsets. Protect/wipe caller-owned secrets.
+    [[nodiscard]] bool import_identity_string(std::string_view encoded,IdentityOffsets& offsets,
+        std::uint64_t valid=0,std::uint64_t last_checked=0) noexcept;
     [[nodiscard]] bool public_point(PublicPoint& out) const noexcept;
     [[nodiscard]] std::optional<std::size_t> public_der(std::span<std::uint8_t> out) const noexcept;
     [[nodiscard]] bool uid(ClientUid& out) const noexcept;

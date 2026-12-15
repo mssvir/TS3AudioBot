@@ -9,6 +9,7 @@
 #include <openssl/param_build.h>
 #include <openssl/params.h>
 #include <algorithm>
+#include <charconv>
 #include <memory>
 
 namespace mssv::ts {
@@ -43,6 +44,61 @@ bool hash1(std::span<const std::uint8_t> input,SharedSecret& out) noexcept
     unsigned n=0;
     return EVP_Digest(input.data(),input.size(),out.data(),&n,EVP_sha1(),nullptr)==1 && n==out.size();
 }
+// Bound both encoding layers. Maximum combined DER is 114 bytes, hence
+// 152 base64 bytes and 204 outer base64 bytes. EVP_DecodeBlock writes the
+// padded length (153 bytes at most), even when the last quartet has padding.
+constexpr std::size_t max_der_base64=152;
+constexpr std::size_t max_outer_base64=204;
+constexpr std::size_t max_identity_text=512;
+template<std::size_t N> struct SecretBytes {
+    std::array<std::uint8_t,N> bytes{};
+    ~SecretBytes(){OPENSSL_cleanse(bytes.data(),bytes.size());}
+};
+int base64_value(std::uint8_t c) noexcept
+{
+    if(c>='A'&&c<='Z')return c-'A';
+    if(c>='a'&&c<='z')return c-'a'+26;
+    if(c>='0'&&c<='9')return c-'0'+52;
+    if(c=='+')return 62;
+    if(c=='/')return 63;
+    return -1;
+}
+std::optional<std::size_t> decode_base64(std::string_view input,std::span<std::uint8_t> out,
+    std::size_t limit,bool whitespace) noexcept
+{
+    if(input.empty()||input.size()>max_identity_text||limit>max_outer_base64)return std::nullopt;
+    SecretBytes<max_outer_base64> normalized;
+    std::size_t n=0;
+    for(const auto ch:input){
+        if(whitespace&&(ch==' '||ch=='\t'||ch=='\r'||ch=='\n'))continue;
+        if(n==limit)return std::nullopt;
+        normalized.bytes[n++]=static_cast<std::uint8_t>(ch);
+    }
+    if(n==0||n%4!=0||out.size()<n/4*3)return std::nullopt;
+    const auto& b=normalized.bytes;
+    const std::size_t pad=b[n-1]=='='?(b[n-2]=='='?2:1):0;
+    for(std::size_t i=0;i<n-pad;++i)if(base64_value(b[i])<0)return std::nullopt;
+    // Reject nonzero unused bits rather than accepting multiple spellings.
+    if((pad==2&&(base64_value(b[n-3])&15)!=0)||
+       (pad==1&&(base64_value(b[n-2])&3)!=0))return std::nullopt;
+    const auto decoded=EVP_DecodeBlock(out.data(),b.data(),static_cast<int>(n));
+    if(decoded<0||static_cast<std::size_t>(decoded)!=n/4*3)return std::nullopt;
+    return static_cast<std::size_t>(decoded)-pad;
+}
+std::optional<std::size_t> encode_base64(std::span<const std::uint8_t> input,
+    std::span<char> out) noexcept
+{
+    if(input.empty()||input.size()>114)return std::nullopt;
+    const auto length=(input.size()+2)/3*4;
+    if(out.size()<length)return std::nullopt;
+    SecretBytes<max_der_base64+1> encoded;
+    if(EVP_EncodeBlock(encoded.bytes.data(),input.data(),static_cast<int>(input.size()))!=
+        static_cast<int>(length))return std::nullopt;
+    std::copy_n(encoded.bytes.begin(),length,out.begin());
+    return length;
+}
+constexpr std::string_view identity_obfuscation_key=
+    "b9dfaa7bee6ac57ac7b65f1094a1c155e747327bc2fe5d51c512023fe54a280201004e90ad1daaae1075d53b7d571c30e063b5a62a4a017bb394833aa0983e6e";
 // P-256 coordinates fit short-form DER integers. Positive and minimal.
 std::size_t integer(std::span<const std::uint8_t,32> v,std::uint8_t* out) noexcept
 {
@@ -175,6 +231,61 @@ std::optional<std::size_t> Identity::private_der(std::span<std::uint8_t> out) co
     if(out.size()<n)return std::nullopt;
     std::copy_n(der.begin(),n,out.begin());return n;
 }
+std::optional<std::size_t> Identity::private_base64(std::span<char> out) const noexcept
+{
+    SecretBytes<44> der;
+    const auto n=private_der(der.bytes);
+    if(!n)return std::nullopt;
+    return encode_base64(std::span{der.bytes}.first(*n),out);
+}
+std::optional<std::size_t> Identity::public_base64(std::span<char> out) const noexcept
+{
+    PublicKeyDer der{};
+    const auto n=public_der(der);
+    if(!n)return std::nullopt;
+    return encode_base64(std::span{der}.first(*n),out);
+}
+bool Identity::import_identity_string(std::string_view encoded,IdentityOffsets& offsets,
+    std::uint64_t valid,std::uint64_t last_checked) noexcept
+{
+    reset();offsets={};
+    if(encoded.empty()||encoded.size()>max_identity_text)return false;
+    SecretBytes<153> der;
+    // Official format is a decimal offset followed by V and base64. A plain
+    // base64 key can also contain V; only a nonempty all-digit prefix qualifies.
+    const auto delimiter=encoded.find('V');
+    const bool official=delimiter!=std::string_view::npos&&delimiter!=0&&
+        std::all_of(encoded.begin(),encoded.begin()+delimiter,[](char c){return c>='0'&&c<='9';});
+    if(official){
+        if(delimiter>20)return false;
+        std::uint64_t offset=0;
+        const auto conversion=std::from_chars(encoded.data(),encoded.data()+delimiter,offset);
+        if(conversion.ec!=std::errc{}||conversion.ptr!=encoded.data()+delimiter)return false;
+        SecretBytes<153> obfuscated;
+        const auto n=decode_base64(encoded.substr(delimiter+1),obfuscated.bytes,max_outer_base64,false);
+        if(!n||*n<20)return false;
+        auto& b=obfuscated.bytes;
+        const auto tail=std::span{b}.subspan(20,*n-20);
+        const auto zero=std::find(tail.begin(),tail.end(),0);
+        const auto prefix=static_cast<std::size_t>(zero-tail.begin());
+        SecretBytes<20> digest;
+        // TSLib HashItInternal treats a zero requested length as the full
+        // remaining tail, including when its first byte is zero.
+        if(!hash1(tail.first(prefix==0?tail.size():prefix),digest.bytes))return false;
+        for(std::size_t i=0;i<20;++i)b[i]^=digest.bytes[i];
+        for(std::size_t i=0;i<std::min<std::size_t>(100,*n);++i)
+            b[i]^=static_cast<std::uint8_t>(identity_obfuscation_key[i]);
+        const auto decoded=decode_base64(
+            std::string_view(reinterpret_cast<const char*>(b.data()),*n),der.bytes,max_der_base64,false);
+        if(!decoded||!import_private_der(std::span{der.bytes}.first(*decoded)))return false;
+        offsets={offset,offset};
+        return true;
+    }
+    const auto decoded=decode_base64(encoded,der.bytes,max_der_base64,true);
+    if(!decoded||!import_private_der(std::span{der.bytes}.first(*decoded)))return false;
+    offsets={valid,std::max(valid,last_checked)};
+    return true;
+}
 bool Identity::public_point(PublicPoint& out) const noexcept
 {
     out.fill(0);std::size_t n=0;
@@ -197,12 +308,11 @@ std::optional<std::size_t> Identity::public_der(std::span<std::uint8_t> out) con
 }
 bool Identity::uid(ClientUid& out) const noexcept
 {
-    out.fill(0);PublicKeyDer der{};
-    const auto n=public_der(der);if(!n)return false;
-    std::array<unsigned char,109> base64{};
-    const auto len=EVP_EncodeBlock(base64.data(),der.data(),static_cast<int>(*n));
+    out.fill(0);std::array<char,108> base64{};
+    const auto len=public_base64(base64);
     SharedSecret sha{};
-    if(len<=0 || !hash1(std::span{base64}.first(static_cast<std::size_t>(len)),sha))return false;
+    if(!len || !hash1(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(base64.data()),*len),sha))return false;
     std::array<unsigned char,29> encoded{};
     if(EVP_EncodeBlock(encoded.data(),sha.data(),static_cast<int>(sha.size()))!=28)return false;
     std::copy_n(encoded.begin(),out.size(),out.begin());return true;

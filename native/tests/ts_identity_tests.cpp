@@ -92,6 +92,43 @@ void exercise()
     SharedSecret known_secret{};
     expect(a.legacy_shared_secret(generator,known_secret)&&known_secret==expected_secret,
         "scalar-one ECDH known SHA1 of generator X");
+    // Independently generated scalar-one fixtures, never customer keys.
+    constexpr std::string_view private_text="MAoDAgbAAgEgAgEB";
+    constexpr std::string_view public_text=
+        "MEsDAgcAAgEgAiBrF9Hy4SxCR/i85uVjpEDydwN9gS3rM6D0oTlF2JjClgIgT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=";
+    constexpr std::string_view combined_text=
+        "ME4DAgeAAgEgAiBrF9Hy4SxCR/i85uVjpEDydwN9gS3rM6D0oTlF2JjClgIgT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCAQE=";
+    constexpr std::string_view official_text=
+        "18446744073709551615V128v149gXB2FNGRXvtm/aLMPbsIBNUlzaxsICVZEY18VcnBOV0V5WwRhVRd4UnEBDGFddAJ4WSUJUn0GZhN+cQRHBFFSUEx/VE9FLwcgSgB3WUF6KQRXEHoyAnhIVGlxBHRTHFVmVUNBUUU9";
+    std::array<char,108> text{};
+    const auto private_length=a.private_base64(text);
+    expect(private_length&&std::string_view(text.data(),*private_length)==private_text,"private base64 exact");
+    const auto public_length=a.public_base64(text);
+    expect(public_length&&std::string_view(text.data(),*public_length)==public_text,"public base64 exact");
+    std::array<char,15> small_text{};small_text.fill('x');
+    const auto text_canary=small_text;
+    expect(!a.private_base64(small_text)&&small_text==text_canary,"base64 short output unchanged");
+    IdentityOffsets offsets{};
+    expect(imported.import_identity_string(private_text,offsets,42,12)&&
+        offsets.valid==42&&offsets.last_checked==42&&imported.public_point(parsed)&&parsed==pa,
+        "plain base64 and offset normalization");
+    expect(imported.import_identity_string("MAoD AgbA\r\nAgEgAgEB",offsets,12,42)&&
+        offsets.valid==12&&offsets.last_checked==42,"managed base64 whitespace");
+    expect(imported.import_identity_string(combined_text,offsets)&&
+        imported.public_point(parsed)&&parsed==pa,"combined base64");
+    expect(imported.import_identity_string(official_text,offsets,1,2)&&
+        offsets.valid==UINT64_MAX&&offsets.last_checked==UINT64_MAX&&
+        imported.public_point(parsed)&&parsed==pa,"official obfuscated identity and offset");
+    for(const auto bad:{std::string_view(""),std::string_view("MAoDAgbAAgEgAgE!"),
+        std::string_view("MAoDAgbAAgEgAgE"),std::string_view("MAoDAgbAAgEgAg=="),
+        std::string_view("1VAAAA"),std::string_view("18446744073709551616VAAAA"),
+        public_text}){
+        expect(!imported.import_identity_string(bad,offsets,5,6)&&!imported.ready()&&
+            offsets.valid==0&&offsets.last_checked==0,"invalid identity text resets state");
+    }
+    std::array<char,513> oversized{};oversized.fill('A');
+    expect(!imported.import_identity_string(std::string_view(oversized.data(),oversized.size()),offsets),
+        "oversized identity rejected");
     expect(b.generate()&&b.public_point(pb)&&pb!=pa,"generated identity");
     SharedSecret ab{},ba{};
     expect(a.legacy_shared_secret(pb,ab)&&b.legacy_shared_secret(pa,ba)&&ab==ba,"ECDH agreement");
