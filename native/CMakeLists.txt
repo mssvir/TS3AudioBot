@@ -121,7 +121,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         target_link_libraries(mssv_opus_stream_tests PRIVATE mssv_process_session ${MSSV_OPUS_LIBRARY})
         add_executable(mssv_native_audio_pipeline_tests tests/native_audio_pipeline_tests.cpp)
         target_link_libraries(mssv_native_audio_pipeline_tests PRIVATE mssv_process_session)
-        list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests mssv_native_audio_pipeline_tests)
+        add_executable(mssv_ffmpeg_audio_pipeline_tests tests/ffmpeg_audio_pipeline_tests.cpp)
+        target_include_directories(mssv_ffmpeg_audio_pipeline_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+        target_link_libraries(mssv_ffmpeg_audio_pipeline_tests PRIVATE mssv_process_session ${MSSV_OPUS_LIBRARY})
+        list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests mssv_native_audio_pipeline_tests mssv_ffmpeg_audio_pipeline_tests)
     endif()
 
     add_executable(mssv_process_tree_fixture
@@ -179,6 +182,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(MSSV_ENABLE_NATIVE_OPUS)
         add_test(NAME mssv_opus_stream_tests COMMAND mssv_opus_stream_tests)
         add_test(NAME mssv_native_audio_pipeline_tests COMMAND mssv_native_audio_pipeline_tests)
+        if(MSSV_FFMPEG_EXECUTABLE)
+            add_test(NAME mssv_ffmpeg_audio_pipeline_tests COMMAND mssv_ffmpeg_audio_pipeline_tests ${MSSV_FFMPEG_EXECUTABLE})
+        endif()
     endif()
     add_test(
         NAME mssv_linux_process_backend_integration_tests
