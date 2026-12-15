@@ -1,5 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_modern_key.h"
+#include "mssv/ts_crypto.h"
+#include "mssv/ts_identity.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -58,6 +60,58 @@ void exercise()
     expect(!client.import_clamped(bad)&&!client.ready()&&!client.public_key(pub)&&pub==LicenseKey{},
         "invalid raw scalar clears old key");
     a.reset();expect(!a.shared_secret(bp,ab)&&ab==ModernSharedSecret{},"reset clears state");
+
+    // Compose the actual pin, proof, time, Edwards and IV helpers.
+    Identity server,client_identity;
+    PublicPoint pin{},client_point{};
+    PublicKeyDer der{};
+    expect(server.generate()&&client_identity.generate()&&server.public_point(pin)&&
+        client_identity.public_point(client_point),"synthetic endpoint and client identities");
+    const auto der_size=server.public_der(der);
+    std::array<std::uint8_t,72> proof{};
+    const auto proof_size=server.sign(license,proof);
+    expect(der_size&&proof_size,"signed license fixture");
+    const auto presented=std::span{der}.first(*der_size);
+    const auto server_proof=std::span{proof}.first(*proof_size);
+    std::array<std::uint8_t,10> alpha{};
+    std::array<std::uint8_t,54> beta{};
+    for(std::size_t i=0;i<alpha.size();++i)alpha[i]=static_cast<std::uint8_t>(i+1);
+    for(std::size_t i=0;i<beta.size();++i)beta[i]=static_cast<std::uint8_t>(i+11);
+    CryptoMaterial pending,reference;
+    ClientEkProof ek{};
+    const auto prepare=[&](std::uint64_t now,std::span<const std::uint8_t> b){
+        return prepare_modern_session(client,client_identity,pin,presented,license,
+            server_proof,now,alpha,b,pending,ek);
+    };
+    expect(client.import_clamped(scalar)&&prepare(license_epoch+1,beta)&&
+        !client.ready()&&pending.ready()&&ek.public_key==point,"one-shot pending preparation");
+    expect(reference.initialize(alpha,beta,expected),"independent secret material");
+    KeyNonce actual{},wanted{};
+    expect(pending.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
+        reference.derive(Direction::server_to_client,Type::command,{1,0},wanted)&&
+        actual.key==wanted.key&&actual.nonce==wanted.nonce,"pending material matches reference");
+    std::array<std::uint8_t,86> transcript{};
+    std::copy(point.begin(),point.end(),transcript.begin());
+    std::copy(beta.begin(),beta.end(),transcript.begin()+32);
+    expect(ek.proof_size>0&&ek.proof_size<=ek.proof.size(),"bounded clientek proof");
+    const auto client_proof=std::span{ek.proof}.first(ek.proof_size);
+    expect(Identity::verify(client_point,transcript,client_proof),"clientek proof transcript");
+    transcript.back()^=1;
+    expect(!Identity::verify(client_point,transcript,client_proof),"clientek proof binds beta");
+    expect(client.import_clamped(scalar)&&!prepare(license_epoch+1,beta)&&
+        client.ready()&&pending.ready()&&ek.proof_size==0,"refuse overwriting ready material");
+    expect(pending.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
+        actual.key==wanted.key&&actual.nonce==wanted.nonce,"ready material unchanged");
+    pending.reset();
+    expect(!prepare(license_epoch+3,beta)&&!client.ready()&&!pending.ready()&&
+        ek.public_key==LicenseKey{}&&ek.proof_size==0,"expired proof consumes attempt");
+    expect(client.import_clamped(scalar)&&!prepare(license_epoch+1,std::span{beta}.first(10))&&
+        !client.ready()&&!pending.ready(),"no legacy beta downgrade");
+    expect(client.import_clamped(scalar),"new attempt");
+    proof[0]^=1;
+    expect(!prepare(license_epoch+1,beta)&&!client.ready()&&!pending.ready(),"bad proof fails closed");
+    proof[0]^=1;
+    expect(!prepare(license_epoch+1,beta)&&!pending.ready(),"consumed key cannot retry");
 }
 }
 int main(){try{exercise();std::cout<<"mssv modern key tests: ok\n";return 0;}

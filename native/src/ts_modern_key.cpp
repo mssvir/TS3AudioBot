@@ -1,6 +1,8 @@
 // Licensed under the Open Software License v. 3.0.
 // Managed reference: TSLib/Full/License.cs, TsCrypt.GetSharedSecret2.
 #include "mssv/ts_modern_key.h"
+#include "mssv/ts_crypto.h"
+#include "mssv/ts_identity.h"
 #include <sodium.h>
 #include <algorithm>
 
@@ -105,6 +107,40 @@ bool TemporaryKey::shared_secret(const LicenseKey& peer,ModernSharedSecret& out)
         crypto_hash_sha512(out.data(),point.bytes.data(),point.bytes.size())!=0){
         out.fill(0);return false;
     }
+    return true;
+}
+bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
+    std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
+    CryptoMaterial& pending,ClientEkProof& client_ek) noexcept
+{
+    client_ek={};
+    if(pending.ready())return false;
+    struct ConsumeKey {
+        TemporaryKey& key;
+        ~ConsumeKey(){key.reset();}
+    } consume{temporary};
+    if(alpha.size()!=10||beta.size()!=54||!temporary.ready()||!identity.ready())
+        return false;
+    UnverifiedLicenseChain chain{};
+    LicenseKey peer{};
+    ClientEkProof candidate{};
+    Wiped<64> shared;
+    if(!verify_pinned_license(pinned_point,presented_der,license,server_proof,unix_seconds,chain)||
+        !derive_license_key(chain,peer)||!temporary.public_key(candidate.public_key)||
+        !temporary.shared_secret(peer,shared.bytes))return false;
+    // TsFullClient.ProcessEachInitIvExpand2 signs the raw 32-byte
+    // temporary public key followed by the exact 54-byte server beta.
+    std::array<std::uint8_t,86> transcript{};
+    std::copy(candidate.public_key.begin(),candidate.public_key.end(),transcript.begin());
+    std::copy(beta.begin(),beta.end(),transcript.begin()+32);
+    const auto length=identity.sign(transcript,candidate.proof);
+    if(!length||*length==0||*length>candidate.proof.size())return false;
+    candidate.proof_size=*length;
+    if(!pending.initialize(alpha,beta,shared.bytes))return false;
+    client_ek=candidate;
     return true;
 }
 } // namespace mssv::ts

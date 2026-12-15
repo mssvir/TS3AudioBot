@@ -31,5 +31,27 @@ private:
     LicenseKey scalar_{},public_{};
     bool ready_=false;
 };
+class Identity;
+class CryptoMaterial;
+struct ClientEkProof {
+    LicenseKey public_key{};
+    std::array<std::uint8_t,72> proof{};
+    std::size_t proof_size=0;
+};
+// Prepare, but do NOT activate, modern session material and raw clientek.
+// Alpha must belong to this Init1 exchange; beta is exactly 54 bytes.
+// The caller provisions the pin independently and supplies trusted time.
+// An already-ready output material is never overwritten. Otherwise every
+// attempt consumes/resets the temporary key, including on failure. Output
+// proof is cleared on failure. Use a fresh key for each handshake attempt.
+// Caller must keep pending material isolated until peer key confirmation,
+// enforce phase/endpoint/deadline and send the bootstrap clientek exactly
+// once (retransmit identical sealed bytes). No legacy fallback on failure.
+[[nodiscard]] bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
+    std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
+    CryptoMaterial& pending,ClientEkProof& client_ek) noexcept;
 } // namespace mssv::ts
 #endif
