@@ -57,6 +57,26 @@ MSSV_OPUS_API int32_t mssv_opus_push(mssv_opus_stream* stream,
  * Keeps configured bitrate. Failure leaves stream poisoned. */
 MSSV_OPUS_API int32_t mssv_opus_reset(mssv_opus_stream* stream);
 
+
+/* Additive decoder interface, 48 kHz, output always stereo signed LE16
+ * (mono voice duplicated), matching the managed DecoderPipe. One decoder
+ * per sender/codec; caller serializes access and owns lifetime. No PLC/FEC.
+ * The current managed output budget is 8192 bytes (2048 samples/channel).
+ * Reject empty or oversized packets and insufficient output before decode.
+ * On failure no PCM bytes are written; codec errors require reset/destroy. */
+#define MSSV_OPUS_DECODE_MAX_FRAMES 2048u
+#define MSSV_OPUS_DECODE_MAX_PACKET 4096u
+#define MSSV_OPUS_DECODE_PCM_CAPACITY (MSSV_OPUS_DECODE_MAX_FRAMES * 4u)
+typedef struct mssv_opus_decoder mssv_opus_decoder;
+MSSV_OPUS_API int32_t mssv_opus_decoder_create(uint32_t channels, mssv_opus_decoder** out);
+MSSV_OPUS_API void mssv_opus_decoder_destroy(mssv_opus_decoder* decoder);
+MSSV_OPUS_API int32_t mssv_opus_decoder_reset(mssv_opus_decoder* decoder);
+/* Returns MSSV_OPUS_PACKET on success, otherwise a negative status.
+ * Input, output and size pointer must be disjoint. */
+MSSV_OPUS_API int32_t mssv_opus_decode(mssv_opus_decoder* decoder,
+    const uint8_t* input, uint32_t input_size, uint8_t* output,
+    uint32_t capacity, uint32_t* pcm_size);
+
 #ifdef __cplusplus
 }
 #endif

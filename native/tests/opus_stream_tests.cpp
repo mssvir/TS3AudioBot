@@ -83,6 +83,53 @@ void compare(uint32_t channels, int32_t bitrate)
     expect(packet == fresh_size && std::equal(fresh_packet.begin(), fresh_packet.begin() + fresh_size,
         actual.begin()), "reset drops partial and preserves bitrate");
 }
+
+void compare_decode(uint32_t channels)
+{
+    int error=OPUS_OK;
+    Encoder encoder(opus_encoder_create(48000,static_cast<int>(channels),
+        OPUS_APPLICATION_AUDIO,&error),opus_encoder_destroy);
+    expect(encoder&&error==OPUS_OK,"decoder fixture encoder");
+    Decoder direct(opus_decoder_create(48000,static_cast<int>(channels),&error),opus_decoder_destroy);
+    expect(direct&&error==OPUS_OK,"reference decoder");
+    mssv_opus_decoder* raw=nullptr;
+    expect(mssv_opus_decoder_create(channels,&raw)==0&&raw,"native decoder create");
+    std::unique_ptr<mssv_opus_decoder,decltype(&mssv_opus_decoder_destroy)> native(raw,mssv_opus_decoder_destroy);
+    std::array<opus_int16,1920> input{},reference{};
+    std::array<uint8_t,MSSV_OPUS_PACKET_CAPACITY> packet{};
+    std::array<uint8_t,MSSV_OPUS_DECODE_PCM_CAPACITY+2> pcm{};
+    for(unsigned frame=0;frame<6;++frame) {
+        for(std::size_t i=0;i<960u*channels;++i)
+            input[i]=static_cast<opus_int16>(static_cast<int>((i*71u+frame*111u)%20001u)-10000);
+        const auto count=opus_encode(encoder.get(),input.data(),960,packet.data(),packet.size());
+        expect(count>0,"decoder fixture packet");
+        pcm.fill(0x5a);uint32_t bytes=99;
+        expect(mssv_opus_decode(native.get(),packet.data(),static_cast<uint32_t>(count),
+            pcm.data()+1,3839,&bytes)==MSSV_OPUS_BAD_ARGUMENT&&bytes==0&&
+            std::all_of(pcm.begin(),pcm.end(),[](uint8_t b){return b==0x5a;}),"short output atomic");
+        expect(mssv_opus_decode(native.get(),packet.data(),static_cast<uint32_t>(count),
+            pcm.data()+1,3840,&bytes)==MSSV_OPUS_PACKET&&bytes==3840,"decode stereo bytes");
+        expect(opus_decode(direct.get(),packet.data(),count,reference.data(),960,0)==960,"direct decode");
+        for(std::size_t i=0;i<960;++i) {
+            for(std::size_t ch=0;ch<2;++ch) {
+                const auto bits=static_cast<uint16_t>(reference[i*channels+(channels==1?0:ch)]);
+                const auto pos=1+i*4+ch*2;
+                expect(pcm[pos]==static_cast<uint8_t>(bits)&&
+                    pcm[pos+1]==static_cast<uint8_t>(bits>>8),"exact LE16 stereo parity");
+            }
+        }
+        expect(pcm.front()==0x5a&&pcm[3841]==0x5a,"decode canaries");
+        if(frame==2) {
+            expect(mssv_opus_decoder_reset(native.get())==0,"native decoder reset");
+            expect(opus_decoder_ctl(direct.get(),OPUS_RESET_STATE)==OPUS_OK,"reference decoder reset");
+        }
+    }
+    uint32_t bytes=9;
+    expect(mssv_opus_decode(native.get(),packet.data(),0,pcm.data(),pcm.size(),&bytes)==
+        MSSV_OPUS_BAD_ARGUMENT&&bytes==0,"empty packet");
+    expect(mssv_opus_decode(native.get(),packet.data(),MSSV_OPUS_DECODE_MAX_PACKET+1,
+        pcm.data(),pcm.size(),&bytes)==MSSV_OPUS_BAD_ARGUMENT&&bytes==0,"oversize packet rejected before read");
+}
 }
 
 int main()
@@ -94,6 +141,11 @@ int main()
         mssv_opus_stream* raw = nullptr;
         expect(mssv_opus_create(3, 32000, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid channels");
         expect(mssv_opus_create(2, 0, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid bitrate");
+        compare_decode(1);
+        compare_decode(2);
+        mssv_opus_decoder* bad_decoder=nullptr;
+        expect(mssv_opus_decoder_create(3,&bad_decoder)==MSSV_OPUS_BAD_ARGUMENT&&!bad_decoder,"invalid decoder channels");
+        mssv_opus_decoder_destroy(nullptr);
         compare(1, 16384);
         compare(2, 32768);
         mssv_opus_destroy(nullptr);
