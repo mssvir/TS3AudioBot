@@ -75,13 +75,14 @@ void fair_dispatch()
     sa.result = Sink::Result::accepted;
     expect(r.resume(*at) && r.run_ready(40'000'001), "resume retry");
     expect(sa.accepted == 1 && sa.delivered[0] == 1 && a.ticks == 1, "exact held packet accepted once");
-    expect(r.run_ready(40'000'002) && sa.accepted == 2 && sa.delivered[1] == 2, "next packet ordered");
-    expect(r.run_ready(60'000'002) && r.outcome(*at)->state == State::completed, "completion");
+    expect(r.run_ready(40'000'002) && sa.accepted == 1, "no immediate catch-up burst");
+    expect(r.run_ready(60'000'001) && sa.accepted == 2 && sa.delivered[1] == 2, "next packet ordered");
+    expect(r.run_ready(80'000'001) && r.outcome(*at)->state == State::completed, "completion");
     expect(r.detach(*at), "detach");
     const auto ct = r.attach(c, sc);
     expect(ct && ct->slot == at->slot && ct->generation != at->generation &&
         !r.notify_writable(*at, 42) && !r.detach(*at), "stale token rejected");
-    expect(!r.run_ready(60'000'001), "clock regression rejected");
+    expect(!r.run_ready(80'000'000), "clock regression rejected");
 }
 void readiness_and_timeout()
 {

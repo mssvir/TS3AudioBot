@@ -110,6 +110,21 @@ public:
         return true;
     }
 
+    [[nodiscard]] std::optional<Token> token_at(std::size_t index) const noexcept
+    {
+        if (index >= Capacity || !slots_[index].player) return std::nullopt;
+        return Token{index, slots_[index].generation};
+    }
+
+    [[nodiscard]] bool notify_io_error(Token token, int fd, int error) noexcept
+    {
+        auto* slot = find(token);
+        if (!slot || fd < 0 || (slot->interest.read_fd != fd && slot->interest.write_fd != fd))
+            return false;
+        fail(*slot, error);
+        return true;
+    }
+
     [[nodiscard]] std::optional<Interest> interest(Token token) const noexcept
     {
         const auto* slot = find(token);
@@ -244,12 +259,13 @@ private:
         case AudioPacketSink::Result::accepted:
             slot.held.size = 0;
             refresh(slot);
-            // After a held packet, re-evaluate the player's current interest
-            // on the next fair pass rather than reusing a stale fd/deadline.
+            // A delayed transport acceptance moves the next eligible send
+            // at least one packet period forward. Do not issue a catch-up
+            // burst after backpressure or reuse stale source readiness.
             if (retry) {
                 slot.interest.read_fd = -1;
-                slot.interest.deadline_ns.reset();
-                slot.interest.immediate = true;
+                slot.interest.deadline_ns = now_ns + AudioPacketScheduler::period_ns;
+                slot.interest.immediate = false;
             }
             break;
         case AudioPacketSink::Result::would_block:
