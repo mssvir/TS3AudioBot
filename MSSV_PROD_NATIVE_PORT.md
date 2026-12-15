@@ -172,3 +172,8 @@ Added optional OpenSSL 3 Crypto component implementing AES-128 EAX with an 8-byt
 ## Session-encrypted wire packet codec (source only)
 
 Composed EAX and key derivation with the existing wire header: MAC prefix, associated header and encrypted payload, typed success output only after authentication. Encrypted sends check matching packet ID/sequence, normal size limit and whisper exception. Explicitly excludes Init1 and Unencrypted fake-signature path, neither of which authenticates content. Caller must enforce unique outgoing sequences, authenticated receive-generation/replay checks and connection state. Tests exercise full wire layout and tamper of every byte, wrong generation/direction, invalid sequence and reset. No UDP integration or handshake yet; not compiled/tested.
+
+
+## Native P-256 identity primitives (source only)
+
+Added OpenSSL 3 provider-backed identity generation, validated 32-byte private scalar import with derived public point, public key DER layout matching TSLib and SHA1/base64 client UID, legacy P-256 ECDH with SHA1 of the padded X coordinate, and ECDSA SHA256 sign/verify. Private scalar is stored by OpenSSL, secure BIGNUM scratch is cleared; caller must protect and wipe input. The public key is validated before ECDH or verification. Tests cover scalar 1 generator, invalid scalar/point, public DER, stable UID, two-party ECDH and signature tampering. No persisted identity import/export, obfuscated official identity format, security level search, Ed25519 license-chain crypto or live handshake yet. Legacy ECDH does not authenticate a peer by itself. Uncompiled/untested until authorized runner validation.
