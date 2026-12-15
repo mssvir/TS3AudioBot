@@ -1,4 +1,5 @@
 #include "mssv/pcm_processing.h"
+#include "mssv/pcm_client_mixer.h"
 
 #include <array>
 #include <iostream>
@@ -51,6 +52,35 @@ void stereo_cases()
     expect(mssv_pcm_mono_to_stereo(nullptr, 0, 2) == -1, "invalid capacity with null");
 }
 
+
+void mixer_cases()
+{
+    using Mixer=mssv::PcmClientMixer<3,2>;
+    using I=Mixer::Input;
+    Mixer mixer;
+    const std::array<uint8_t,4> positive{0x30,0x75,0xd0,0x8a}; // +30000,-30000
+    const std::array<uint8_t,4> negative{0xd0,0x8a,0x30,0x75};
+    std::array<uint8_t,8> out{};out.fill(0x5a);
+    expect(mixer.pull(out)==0&&out[0]==0x5a,"empty mixer");
+    expect(mixer.push(1,positive)==I::accepted&&mixer.push(2,positive)==I::accepted&&
+        mixer.push(3,negative)==I::accepted,"three senders");
+    expect(mixer.push(4,positive)==I::capacity&&mixer.size()==3,"bounded senders");
+    expect(mixer.pull(out)==4&&std::equal(positive.begin(),positive.end(),out.begin())&&out[4]==0x5a,
+        "sum before clipping");
+    expect(mixer.push(1,positive)==I::accepted&&mixer.push(2,positive)==I::accepted&&
+        mixer.pull(out)==4&&out[0]==0xff&&out[1]==0x7f&&out[2]==0&&out[3]==0x80,"saturate both signs");
+    expect(mixer.push(1,positive)==I::accepted&&mixer.push(1,negative)==I::accepted&&
+        mixer.push(1,positive)==I::full,"whole frame backpressure");
+    expect(mixer.pull(std::span{out}.first(4))==4&&std::equal(positive.begin(),positive.end(),out.begin())&&
+        mixer.push(1,positive)==I::accepted,"ring reuse");
+    expect(!mixer.pull(std::span{out}.first(3))&&mixer.pull(out)==8&&
+        std::equal(negative.begin(),negative.end(),out.begin())&&
+        std::equal(positive.begin(),positive.end(),out.begin()+4),"wrap and atomic invalid pull");
+    expect(mixer.push(1,std::span{positive}.first(3))==I::invalid&&mixer.remove(1)&&!mixer.remove(1)&&
+        mixer.push(4,positive)==I::accepted,"remove and reuse");
+    mixer.reset();expect(mixer.size()==0&&mixer.pull(out)==0,"reset");
+}
+
 void parallel_cases()
 {
     std::array<bool, 8> results{};
@@ -74,6 +104,7 @@ int main()
         expect(mssv_pcm_abi_version() == MSSV_PCM_ABI_VERSION, "PCM ABI");
         volume_cases();
         stereo_cases();
+        mixer_cases();
         parallel_cases();
         std::cout << "mssv PCM ABI tests: ok\n";
         return 0;

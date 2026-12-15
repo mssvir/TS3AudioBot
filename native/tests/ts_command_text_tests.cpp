@@ -559,6 +559,23 @@ void channel_routing_cache()
     expect(tiny.apply(1,extra)==R::capacity&&tiny.size()==1&&tiny.incomplete(),"no silent eviction");
 }
 
+
+void channel_batch_cache()
+{
+    using R=ChannelCacheResult;
+    ChannelCache<3> cache;
+    std::array<ChannelEventView,3> events{};
+    expect(cache.begin(1)&&
+        parse_channel_events("channellist cpid=0 cid=1 channel_order=0|cid=2 channel_order=1",events)==2&&
+        cache.apply_batch(1,std::span{events}.first(2))==R::inserted&&cache.size()==2,"atomic list batch");
+    expect(parse_channel_events("channellistfinished",events)==1&&
+        cache.apply_batch(1,std::span{events}.first(1))==R::finished&&cache.ready(),"batch completion");
+    expect(parse_channel_events("notifychannelsubscribed cid=1|cid=9",events)==2&&
+        cache.apply_batch(2,std::span{events}.first(2))==R::stale_epoch&&cache.ready()&&
+        cache.apply_batch(1,std::span{events}.first(2))==R::missing&&!cache.ready()&&
+        !cache.find(1)->subscribed&&cache.size()==2,"atomic rollback and sticky resync");
+}
+
 void response_lane()
 {
     using P=ResponsePhase;using R=ResponseInput;
@@ -631,5 +648,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_channel_events();channel_routing_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -84,6 +84,27 @@ public:
         }
         return fail(R::invalid);
     }
+
+    // Apply one parsed notification batch atomically. Use a staged
+    // fixed-size snapshot: no heap, but O(Capacity) temporary storage.
+    // On any failure preserve previous entries and mark resync required.
+    [[nodiscard]] ChannelCacheResult apply_batch(std::uint64_t epoch,
+        std::span<const ChannelEventView> events) noexcept
+    {
+        using R=ChannelCacheResult;
+        if(!active_||epoch!=epoch_)return R::stale_epoch;
+        if(incomplete_)return R::invalid;
+        if(events.empty()||events.size()>command_row_limit)return fail(R::invalid);
+        auto staged=*this;
+        R result=R::unchanged;
+        for(const auto& event:events){
+            const auto status=staged.apply(epoch,event);
+            if(status==R::invalid||status==R::capacity||status==R::missing||status==R::stale_epoch)
+                return fail(status);
+            if(status!=R::unchanged)result=status;
+        }
+        *this=staged;return result;
+    }
 private:
     [[nodiscard]] ChannelCacheResult fail(ChannelCacheResult reason) noexcept
     {incomplete_=true;return reason;}
