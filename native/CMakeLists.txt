@@ -84,7 +84,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
-    add_library(mssv_process_session SHARED src/process_session.cpp)
+    add_library(mssv_process_session SHARED src/process_session.cpp src/pcm_processing.cpp)
     target_link_libraries(mssv_process_session PRIVATE mssv_process_supervision)
     target_include_directories(mssv_process_session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     set_target_properties(mssv_process_session PROPERTIES
@@ -101,7 +101,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
     add_executable(mssv_process_session_tests tests/process_session_tests.cpp)
     target_link_libraries(mssv_process_session_tests PRIVATE mssv_process_session)
-    list(APPEND MSSV_TEST_TARGETS mssv_process_session_tests)
+    add_executable(mssv_pcm_processing_tests tests/pcm_processing_tests.cpp)
+    target_link_libraries(mssv_pcm_processing_tests PRIVATE mssv_process_session Threads::Threads)
+    list(APPEND MSSV_TEST_TARGETS mssv_process_session_tests mssv_pcm_processing_tests)
 
     add_executable(mssv_process_tree_fixture
         tests/process_tree_fixture.cpp
@@ -148,6 +150,7 @@ add_test(NAME mssv_process_supervision_metrics_tests COMMAND mssv_process_superv
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME mssv_process_session_tests COMMAND mssv_process_session_tests)
+    add_test(NAME mssv_pcm_processing_tests COMMAND mssv_pcm_processing_tests)
     add_test(
         NAME mssv_linux_process_backend_integration_tests
         COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture>

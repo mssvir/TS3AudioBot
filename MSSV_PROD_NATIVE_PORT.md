@@ -50,3 +50,12 @@ Runner gates (only the authorized self-hosted runner, no hosted CI):
 5. Before any production decision, independently validate immutable deployment staging, dependency resolution, actual loader compatibility, runner cleanup and all resource evidence.
 
 The new loader and its 16 parameterized/unit cases are not compiled or executed by this follow-up. The current connector exposes no GitHub Actions runs for this development branch; the external runner's outcomes remain unverified. No production or customer settings changed.
+
+
+## Independent PCM processing tranche (source-only)
+
+Added an experimental versioned C ABI (`mssv_pcm_abi_version=1`) to the pinned native session library. It implements allocation-free in-place signed 16-bit little-endian gain adjustment (binary32 multiply, saturation, truncation) and mono-to-stereo expansion. No runtime .NET dependency exists inside these kernels. The existing managed player, VolumePipe, AudioTools and Opus pipeline remain unchanged. The new ABI refuses odd lengths, negative/nonfinite gain, insufficient capacity and oversized buffers (1 MiB maximum); these invalid-input semantics intentionally differ from the legacy helpers, which are only compared on valid inputs. Calls on independent buffers share no mutable state.
+
+The native CTest target covers known PCM vectors, clipping, mute, large gains, rejection without mutation and parallel independent buffers. The opt-in `NativePcmParityTests` uses the independently pinned library and compares all 65,536 possible signed-16-bit sample values for each of 12 gain factors, plus three mono-to-stereo lengths, including trailing canaries. These are new tests, not passing results. Rebuild the native image and record its new digest before running existing integration and these parity tests on the authorized self-hosted runner. Neither the previous PCM parity evidence nor the new source work proves end-to-end equivalence of the eventual full native audio engine. No production integration, deployment, benchmark gain or merge is claimed.
+
+Next: validate the new code on the exact runtime and runner, then implement bounded PCM frame accumulation and Opus encoding. Review existing `OpusEncoder.Encode`: it currently passes the input PCM byte count as libopus's output-capacity argument, even though the destination span can be smaller. The native implementation must pass the actual output capacity; any separate managed compatibility fix should be verified before deployment.
