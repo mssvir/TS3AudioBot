@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_session_receive.h"
 #include "mssv/ts_command_receive.h"
+#include "mssv/ts_client_session_gate.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -166,6 +167,48 @@ void command_receive_pipeline()
     expect(!receiver.initialize(alpha,beta,shared),"no implicit reset");
     receiver.reset();expect(!receiver.ready(),"teardown");
 }
+
+void client_session_confirmation()
+{
+    using O=SessionGateOutput;using P=ClientPhase;using S=ReceiveStatus;
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{},wrong{};
+    wrong[0]=1;
+    CryptoMaterial server,impostor;ClientSessionGate gate;
+    expect(server.initialize(alpha,beta,shared)&&impostor.initialize(alpha,beta,wrong),"gate keys");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    const auto packet=[&](const CryptoMaterial& key,std::uint16_t id,std::string_view command){
+        const auto bytes=std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(command.data()),command.size());
+        const auto n=seal_encrypted_packet(key,Direction::server_to_client,
+            Header{id,0,Type::command,0},Sequence{id,0},bytes,raw);
+        expect(n.has_value(),"gate fixture seal");return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    expect(gate.begin(ClientHandshakeMode::modern,1,100)==1&&
+        gate.prepare_trusted(1,2,alpha,beta,shared)&&!gate.clientinit_committed(1,3),"modern sequence");
+    auto wire=packet(server,0,"channellistfinished");
+    expect(gate.receive(1,4,wire,scratch).status==S::rejected&&!gate.application_ready(),"pre-clientinit blocked");
+    expect(gate.clientek_committed(1,5)&&gate.clientinit_committed(1,6),"clientinit committed");
+    expect(gate.receive(1,7,wire,scratch).status==S::admitted&&
+        gate.take(1,7,Type::command,assembled,text).status==O::pre_confirmation&&!gate.application_ready(),
+        "bootstrap message not application");
+    wire=packet(impostor,1,"initserver aclid=42");
+    expect(gate.receive(1,8,wire,scratch).status==S::rejected&&
+        gate.take(1,8,Type::command,assembled,text).status==O::wait,"wrong key cannot confirm");
+    wire=packet(server,1,"initserver aclid=42");
+    expect(gate.receive(1,9,wire,scratch).status==S::admitted&&
+        gate.take(1,9,Type::command,assembled,text).status==O::confirmed&&gate.application_ready()&&
+        gate.client_id()==42,"valid EAX initserver confirms pending key");
+    expect(gate.receive(1,10,wire,scratch).status==S::authenticated_duplicate&&
+        gate.take(1,10,Type::command,assembled,text).status==O::wait,"no duplicate dispatch");
+    wire=packet(server,2,"notifytextmessage msg=hi");
+    expect(gate.receive(1,101,wire,scratch).status==S::admitted&&
+        gate.take(1,101,Type::command,assembled,text).status==O::application,"normal app after confirmation");
+    expect(gate.close(1)&&gate.begin(ClientHandshakeMode::legacy,102,110)==2&&
+        !gate.check_time(1,103)&&!gate.check_time(2,110)&&gate.phase()==P::disconnected,
+        "stale epoch and terminal handshake deadline");
 }
-int main(){try{exercise();bounded_candidates();command_receive_pipeline();std::cout<<"mssv session receive tests: ok\n";return 0;}
+}
+int main(){try{exercise();bounded_candidates();command_receive_pipeline();client_session_confirmation();std::cout<<"mssv session receive tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
