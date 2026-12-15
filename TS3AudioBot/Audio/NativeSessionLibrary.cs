@@ -85,7 +85,9 @@ namespace TS3AudioBot.Audio
 
 			// Refuse a final-component symlink; nonblocking open prevents
 			// a FIFO from hanging validation before its type is checked.
-			int fd = OpenFile(path, OpenCloexec | OpenNofollow | OpenNonblock);
+			int nofollow = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+				? OpenNofollowArm64 : OpenNofollowX64;
+			int fd = OpenFile(path, OpenCloexec | nofollow | OpenNonblock | OpenNoctty);
 			if (fd < 0)
 				throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot open pinned native library");
 			if (fd == 0)
@@ -161,7 +163,10 @@ namespace TS3AudioBot.Audio
 		}
 
 		private const int OpenCloexec = 0x80000;
-		private const int OpenNofollow = 0x20000;
+		// arm64 retains the AArch32-compatible O_NOFOLLOW value.
+		private const int OpenNofollowX64 = 0x20000;
+		private const int OpenNofollowArm64 = 0x8000;
+		private const int OpenNoctty = 0x100;
 		private const int OpenNonblock = 0x800;
 
 		[DllImport("libc", EntryPoint = "open", SetLastError = true)]
