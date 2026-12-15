@@ -3,6 +3,7 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
@@ -31,6 +32,65 @@ void utf8()
     }
     std::array<char,command_text_limit+1> large{};
     expect(!valid_command_utf8(std::string_view(large.data(),large.size())),"UTF-8 length cap");
+}
+void parsing()
+{
+    ParsedCommandText parsed{};
+    const auto named=CommandTextKind::named,response=CommandTextKind::response;
+    expect(parse_command_text(R"(notifytextmessage invokerid=12 msg=a\sb\pc| invokerid=13 msg= -details)",named,parsed),
+        "named multi-row with option");
+    expect(parsed.name=="notifytextmessage"&&parsed.row_count==2&&parsed.field_count==4&&
+        parsed.rows[0].first==0&&parsed.rows[0].count==2&&parsed.rows[1].first==2&&
+        parsed.rows[1].count==2&&parsed.fields[3].value.empty()&&parsed.option_count==1&&
+        parsed.options[0]=="details","borrowed rows and explicit empty");
+    std::array<char,32> decoded{};
+    const auto n=unescape_command_value(parsed.fields[1].value,decoded);
+    expect(n&&std::string_view(decoded.data(),*n)=="a b|c","decode borrowed value");
+    expect(parse_command_text(" clid=1 omega=abc== | clid=2 ",response,parsed)&&
+        parsed.name.empty()&&parsed.row_count==2&&parsed.fields[1].value=="abc=="&&
+        parsed.rows[1].count==1,"response first equals and no expansion");
+    expect(parse_command_text("whoami",named,parsed)&&parsed.row_count==0&&
+        parsed.name=="whoami","name only");
+    expect(parse_command_text("clientlist -uid -away",named,parsed)&&
+        parsed.row_count==0&&parsed.option_count==2,"option only");
+    expect(parse_command_text("",response,parsed)&&parsed.row_count==0,"empty response");
+    const std::array<CommandField,2> fields{{{"msg","a b|c"},{"omega","A/B=="}}};
+    std::array<char,128> wire{};
+    const auto length=build_command_text("cmd",fields,wire);
+    expect(length&&parse_command_text(std::string_view(wire.data(),*length),named,parsed)&&
+        parsed.field_count==2&&parsed.fields[1].value==R"(A\/B==)","serializer parser roundtrip");
+    const std::array<std::string_view,13> bad{
+        "", "cmd | a=b", "cmd a=b||c=d", "cmd a=b| ", "cmd a=b a=c",
+        "cmd bare", "cmd =value", "cmd a=\x01", "cmd a=bad\\q",
+        "cmd a=bad\\", "cmd -uid a=b", "cmd -uid -uid", "cmd -uid|a=b"};
+    for(const auto input:bad){
+        expect(parse_command_text("cmd a=b",named,parsed),"seed previous parse");
+        expect(!parse_command_text(input,named,parsed)&&parsed.name.empty()&&
+            parsed.field_count==0&&parsed.row_count==0&&parsed.option_count==0,"invalid clears output");
+    }
+    expect(!parse_command_text("a=b -uid",response,parsed),"response options rejected");
+    expect(!parse_command_text("a=\xed\xa0\x80",response,parsed),"response invalid UTF-8");
+    expect(!parse_command_text("a=b",static_cast<CommandTextKind>(99),parsed),"invalid kind");
+    // All keys unique within each row; reuse across rows is allowed.
+    std::string large;
+    for(std::size_t i=0;i<command_row_limit;++i){
+        if(i)large+='|';
+        large+="a=b";
+    }
+    expect(parse_command_text(large,response,parsed)&&parsed.row_count==command_row_limit,"row limit");
+    large+="|a=b";
+    expect(!parse_command_text(large,response,parsed),"row overflow");
+    large.clear();
+    for(std::size_t i=0;i<command_field_limit;++i){
+        if(i)large+=' ';
+        large+="k"+std::to_string(i)+"=v";
+    }
+    expect(parse_command_text(large,response,parsed)&&parsed.field_count==command_field_limit,"field limit");
+    expect(!parse_command_text(large+" extra=v",response,parsed),"row field overflow");
+    const auto row=large;
+    for(std::size_t i=1;i<command_total_field_limit/command_field_limit;++i)large+="|"+row;
+    expect(parse_command_text(large,response,parsed)&&parsed.field_count==command_total_field_limit,"total field limit");
+    expect(!parse_command_text(large+"|a=b",response,parsed),"total field overflow");
 }
 void exercise()
 {
@@ -72,5 +132,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

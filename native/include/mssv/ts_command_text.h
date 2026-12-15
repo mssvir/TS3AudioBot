@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_COMMAND_TEXT_H
 #define MSSV_TS_COMMAND_TEXT_H
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 #include <span>
@@ -156,6 +157,105 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
         cursor+=command_detail::write_escaped(field.value,out.subspan(cursor));
     }
     return cursor;
+}
+// Borrowed lexical representation, not a notification classifier.
+// The owner chooses named (command/notification) or response (key=value)
+// using its protocol phase and routing table. Never guess from a bare token.
+enum class CommandTextKind { named, response };
+inline constexpr std::size_t command_row_limit=64;
+inline constexpr std::size_t command_total_field_limit=256;
+struct ParsedCommandRow {std::size_t first=0,count=0;};
+struct ParsedCommandText {
+    std::string_view name{};
+    std::array<CommandField,command_total_field_limit> fields{};
+    std::array<ParsedCommandRow,command_row_limit> rows{};
+    std::array<std::string_view,command_field_limit> options{};
+    std::size_t field_count=0,row_count=0,option_count=0;
+};
+namespace command_detail {
+inline void skip_spaces(std::string_view& text) noexcept
+{
+    while(!text.empty()&&text.front()==' ')text.remove_prefix(1);
+}
+inline bool escaped_value(std::string_view value) noexcept
+{
+    for(std::size_t i=0;i<value.size();++i){
+        if(value[i]=='\\'){
+            if(++i==value.size()||!decode_code(value[i]))return false;
+        }else if(!raw_byte_allowed(value[i])||value[i]==' '||value[i]=='|')return false;
+    }
+    return true;
+}
+}
+// Bounded, allocation-free parsing. Values remain escaped borrowed views;
+// use unescape_command_value for individual values. Preserve row/field
+// order and explicit empties; no implicit first-row field propagation.
+// Spaces around rows are accepted; empty rows, duplicate keys within a
+// row, malformed escapes and bare parameters are rejected. Named options
+// are accepted only at the end of the last row, not in responses.
+// A name-only command or empty response has zero rows. On failure out is
+// cleared; the original input must remain alive and unchanged on success.
+[[nodiscard]] inline bool parse_command_text(std::string_view text,
+    CommandTextKind kind,ParsedCommandText& out) noexcept
+{
+    out={};
+    if((kind!=CommandTextKind::named&&kind!=CommandTextKind::response)||
+        !valid_command_utf8(text))return false;
+    ParsedCommandText parsed{};
+    command_detail::skip_spaces(text);
+    if(kind==CommandTextKind::named){
+        const auto end=text.find(' ');
+        parsed.name=text.substr(0,end);
+        if(!command_detail::name(parsed.name))return false;
+        text=end==std::string_view::npos?std::string_view{}:text.substr(end+1);
+        command_detail::skip_spaces(text);
+    }
+    while(!text.empty()){
+        if(parsed.row_count==parsed.rows.size())return false;
+        const auto pipe=text.find('|');
+        auto row=text.substr(0,pipe);
+        command_detail::skip_spaces(row);
+        const auto first=parsed.field_count;
+        bool has_option=false;
+        while(!row.empty()){
+            const auto space=row.find(' ');
+            const auto token=row.substr(0,space);
+            row=space==std::string_view::npos?std::string_view{}:row.substr(space+1);
+            command_detail::skip_spaces(row);
+            if(token.front()=='-'){
+                if(kind!=CommandTextKind::named||pipe!=std::string_view::npos||
+                    parsed.option_count==parsed.options.size())return false;
+                const auto option=token.substr(1);
+                if(!command_detail::name(option))return false;
+                for(std::size_t i=0;i<parsed.option_count;++i)
+                    if(parsed.options[i]==option)return false;
+                parsed.options[parsed.option_count++]=option;
+                has_option=true;
+                continue;
+            }
+            if(has_option||parsed.field_count==parsed.fields.size()||
+                parsed.field_count-first==command_field_limit)return false;
+            const auto equal=token.find('=');
+            if(equal==std::string_view::npos)return false;
+            const auto key=token.substr(0,equal);
+            const auto value=token.substr(equal+1);
+            if(!command_detail::name(key)||!command_detail::escaped_value(value))return false;
+            for(std::size_t i=first;i<parsed.field_count;++i)
+                if(parsed.fields[i].key==key)return false;
+            parsed.fields[parsed.field_count++]={key,value};
+        }
+        const auto count=parsed.field_count-first;
+        if(count==0){
+            // An option-only command is legal; an empty data row is not.
+            if(!has_option||parsed.row_count!=0||pipe!=std::string_view::npos)return false;
+        }else parsed.rows[parsed.row_count++]={first,count};
+        if(pipe==std::string_view::npos)break;
+        text.remove_prefix(pipe+1);
+        command_detail::skip_spaces(text);
+        if(text.empty())return false;
+    }
+    out=parsed;
+    return true;
 }
 } // namespace mssv::ts
 #endif
