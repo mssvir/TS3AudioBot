@@ -1,4 +1,5 @@
 #include "mssv/ts_rtt.h"
+#include "mssv/ts_reconnect_schedule.h"
 #include <iostream>
 #include <stdexcept>
 namespace {
@@ -51,6 +52,47 @@ void ping_probe(){
     probe.reset();
     expect(!probe.pending()&&probe.record_sent({0,0},0),"new session reset");
 }
+
+void reconnect_schedule(){
+    using P=ReconnectPhase;using R=ReconnectReason;
+    struct Seen {R reason=R::none;std::uint32_t index=0;unsigned calls=0;bool exhausted=false;};
+    Seen seen;
+    const auto delay=[](void* context,R reason,std::uint32_t index) noexcept
+        ->std::optional<std::uint64_t>{
+        auto& s=*static_cast<Seen*>(context);s.reason=reason;s.index=index;++s.calls;
+        if(s.exhausted)return std::nullopt;
+        return index==0?0u:100u;
+    };
+    ReconnectSchedule schedule;
+    expect(!schedule.start(0,0)&&schedule.start(1,10)&&!schedule.start(2,10),"initial attempt");
+    expect(schedule.connected(1,20)&&schedule.failed(1,R::server_shutdown,30,delay,&seen)&&
+        seen.index==0&&seen.reason==R::server_shutdown&&schedule.deadline()==31,
+        "shutdown and minimum delay");
+    expect(!schedule.claim(2,30)&&!schedule.failed(1,R::error,30,delay,&seen)&&
+        schedule.claim(2,31)&&!schedule.claim(3,31),"single due claim");
+    expect(!schedule.connected(1,31)&&!schedule.failed(1,R::timeout,31,delay,&seen)&&
+        schedule.failed(2,R::timeout,32,delay,&seen)&&seen.reason==R::server_shutdown&&
+        seen.index==1&&schedule.deadline()==132,"shutdown preserved on timeout");
+    expect(schedule.claim(3,132)&&schedule.failed(3,R::kick,133,delay,&seen)&&
+        seen.reason==R::kick&&seen.index==0,"reason change resets index");
+    expect(schedule.claim(4,134)&&schedule.connected(4,140)&&
+        schedule.failed(4,R::kick,141,delay,&seen)&&seen.index==0,"success resets strategy");
+    expect(!schedule.claim(5,140)&&schedule.stop(4)&&!schedule.deadline()&&
+        !schedule.claim(5,200)&&!schedule.start(4,200),"cancel and stale epoch");
+    expect(schedule.start(5,200),"new explicit start");
+    seen.exhausted=true;
+    expect(schedule.failed(5,R::ban,201,delay,&seen)&&schedule.phase()==P::stopped&&
+        !schedule.deadline(),"disabled or exhausted strategy");
+    expect(schedule.start(6,202)&&schedule.failed(6,R::none,203,delay,&seen)&&
+        schedule.phase()==P::stopped,"no retry for none");
+    seen.exhausted=false;
+    const auto huge=[](void*,R,std::uint32_t) noexcept ->std::optional<std::uint64_t>{
+        return std::numeric_limits<std::uint64_t>::max();
+    };
+    expect(schedule.start(7,204)&&schedule.failed(7,R::error,205,huge,nullptr)&&
+        schedule.phase()==P::stopped&&!schedule.deadline(),"overflow fails closed");
+}
+
 void keepalive(){
     ConnectionClock c;using A=ConnectionClock::Action;
     expect(c.poll(0,false).action==A::invalid_time&&c.reset(100),"initialize");
@@ -65,5 +107,5 @@ void keepalive(){
     expect(c.poll(32000,true).action==A::timeout&&!c.ping_sent(32000),"idle timeout");
 }
 }
-int main(){try{estimator();ping_probe();keepalive();std::cout<<"mssv RTT tests: ok\n";return 0;}
+int main(){try{estimator();ping_probe();keepalive();reconnect_schedule();std::cout<<"mssv RTT tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
