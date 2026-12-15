@@ -64,6 +64,28 @@ namespace TS3ABotUnitTests
         }
 
         [Test]
+        public void ManagedLicenseDerivationMatchesPublicEdwardsReference()
+        {
+            // Synthetic point fixture, not a production or trusted license.
+            var wire = new byte[43];
+            wire[0] = 1;
+            var point = Convert.FromHexString("5866666666666666666666666666666666666666666666666666666666666666");
+            point.CopyTo(wire, 2);
+            wire[34] = 32;
+            wire[38] = 1;
+            wire[42] = 2;
+            var parsed = Licenses.Parse(wire);
+            Assert.That(parsed.Ok, Is.True);
+            Assert.That(parsed.Value.Blocks.Count, Is.EqualTo(1));
+            CollectionAssert.AreEqual(Convert.FromHexString(
+                "a2fe8a1664b9eca281e29b0afbcbefee3f6192733c2747b09acfaaa4abcb671a"),
+                parsed.Value.Blocks[0].Hash);
+            CollectionAssert.AreEqual(Convert.FromHexString(
+                "d0a3405aee95adf0dd09a802f578a650fb4a9cb12e77573336c0001e8b5fc5f5"),
+                parsed.Value.DeriveKey());
+        }
+
+        [Test]
         public void ManagedEmptyLicenseAndInvalidVersionReference()
         {
             var empty = Licenses.Parse(new byte[] {1});
