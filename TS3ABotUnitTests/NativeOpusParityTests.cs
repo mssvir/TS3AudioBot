@@ -1,6 +1,10 @@
 using NUnit.Framework;
 using System;
 using System.Runtime.InteropServices;
+using System.Reflection;
+using System.IO;
+using System.Globalization;
+using System.Security.Cryptography;
 using TS3AudioBot.Audio;
 using TSLib.Audio.Opus;
 
@@ -11,6 +15,8 @@ namespace TS3ABotUnitTests
 	{
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		private delegate uint Version();
+		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+		private delegate IntPtr CodecVersionString();
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		private delegate int Create(uint channels, int bitrate, out IntPtr stream);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -31,9 +37,42 @@ namespace TS3ABotUnitTests
 				Assert.Ignore("Explicit pinned native Opus integration run required");
 			Assert.IsTrue(BitConverter.IsLittleEndian);
 			Assert.AreEqual(1u, Export<Version>("mssv_opus_abi_version")());
-			// Runner must independently verify both implementations use the
-			// same trusted libopus binary, not merely the same version string.
+			// Call the actual managed P/Invoke (not a second library lookup),
+			// then compare the borrowed address returned through the native wrapper.
+			// Both calls must refer to the same live read-only version string.
+			var import = typeof(NativeMethods).GetMethod("opus_get_version_string", BindingFlags.NonPublic | BindingFlags.Static);
+			Assert.IsNotNull(import, "Managed codec import");
+			var managedAddress = (IntPtr)import.Invoke(null, null);
+			var nativeAddress = Export<CodecVersionString>("mssv_opus_codec_version_string")();
+			Assert.AreNotEqual(IntPtr.Zero, managedAddress);
+			Assert.AreEqual(managedAddress, nativeAddress, "Both wrappers must resolve the same loaded codec version address");
 			TestContext.WriteLine("Managed libopus: " + NativeMethods.Info);
+			TestContext.WriteLine("MSSV_OPUS_CODEC_IMAGE_SHA256=" + MappedCodecDigest(nativeAddress));
+		}
+
+		// The runner must protect the codec inode and dependency resolution.
+		// Hash the actual mapped file, not a second candidate from a search path.
+		private static string MappedCodecDigest(IntPtr address)
+		{
+			ulong target = unchecked((ulong)address.ToInt64());
+			foreach (string line in File.ReadLines("/proc/self/maps"))
+			{
+				var fields = line.Split(new[] { ' ' }, 6, StringSplitOptions.RemoveEmptyEntries);
+				if (fields.Length != 6) continue;
+				var range = fields[0].Split('-');
+				if (range.Length != 2 || !ulong.TryParse(range[0], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong start)
+					|| !ulong.TryParse(range[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ulong end)
+					|| target < start || target >= end) continue;
+				string path = fields[5].TrimStart();
+				Assert.IsTrue(fields[1].StartsWith("r-") && fields[4] != "0" && Path.IsPathRooted(path)
+					&& !path.EndsWith(" (deleted)", StringComparison.Ordinal), "Codec version must reside in a live read-only file mapping");
+				Assert.IsTrue(Path.GetFileName(path).StartsWith("libopus.so", StringComparison.Ordinal), "Expected mapped libopus image");
+				using var file = File.OpenRead(path);
+				using var hash = SHA256.Create();
+				return Convert.ToHexString(hash.ComputeHash(file)).ToLowerInvariant();
+			}
+			Assert.Fail("No file mapping for codec version address");
+			return string.Empty;
 		}
 
 		[TestCase(1, 16384)]

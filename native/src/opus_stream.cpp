@@ -24,6 +24,7 @@ bool valid_bitrate(int32_t bitrate) noexcept { return bitrate >= 1000 && bitrate
 }
 
 uint32_t mssv_opus_abi_version(void) { return MSSV_OPUS_ABI_VERSION; }
+const char* mssv_opus_codec_version_string(void) { return opus_get_version_string(); }
 
 int32_t mssv_opus_create(uint32_t channels, int32_t bitrate, mssv_opus_stream** out)
 {

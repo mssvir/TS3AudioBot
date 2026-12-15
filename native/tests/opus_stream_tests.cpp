@@ -89,6 +89,8 @@ int main()
 {
     try {
         expect(mssv_opus_abi_version() == MSSV_OPUS_ABI_VERSION, "ABI");
+        expect(mssv_opus_codec_version_string() != nullptr &&
+            mssv_opus_codec_version_string() == opus_get_version_string(), "same loaded codec version address");
         mssv_opus_stream* raw = nullptr;
         expect(mssv_opus_create(3, 32000, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid channels");
         expect(mssv_opus_create(2, 0, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid bitrate");

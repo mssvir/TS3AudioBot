@@ -29,6 +29,9 @@ enum mssv_opus_status {
 };
 
 MSSV_OPUS_API uint32_t mssv_opus_abi_version(void);
+/* Diagnostic only: borrowed immutable string from the linked libopus.
+ * Compare within one process; never free or persist the pointer. */
+MSSV_OPUS_API const char* mssv_opus_codec_version_string(void);
 
 /* 48 kHz, 20 ms; mono voice or stereo music, bitrate 1000..255000.
  * out is initialized to null on failure. Independent streams may be used
