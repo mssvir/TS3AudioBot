@@ -89,5 +89,32 @@ inline bool fits(VoiceCodec codec,std::span<const std::uint8_t> audio,
     std::copy(audio.begin(),audio.end(),out.begin()+13);
     return 13+audio.size();
 }
+
+inline constexpr std::size_t inbound_voice_payload_limit =
+    receive_buffer_limit - mac_size - header_size(Direction::server_to_client);
+struct IncomingVoiceView {
+    std::uint16_t voice_id;
+    std::uint16_t sender_id;
+    VoiceCodec codec;
+    bool whisper;
+    std::span<const std::uint8_t> audio;
+};
+// S2C layout from AudioPacketReader.Write: ID, sender, codec, data.
+// Borrowed view, no authentication, sequence admission, jitter handling
+// or decoding. The caller must enforce endpoint/session/cleartext policy.
+// Like the actual managed reader, ignore frames without audio; a single
+// audio byte is still delivered. Reject unsupported wire codecs.
+[[nodiscard]] inline std::optional<IncomingVoiceView> parse_incoming_voice(
+    Type type, std::span<const std::uint8_t> payload) noexcept
+{
+    if ((type != Type::voice && type != Type::voice_whisper) ||
+        payload.size() < 6 || payload.size() > inbound_voice_payload_limit)
+        return std::nullopt;
+    const auto codec = static_cast<VoiceCodec>(payload[4]);
+    if (!voice_detail::valid_codec(codec)) return std::nullopt;
+    return IncomingVoiceView{read_be16(payload.data()),
+        read_be16(payload.data()+2), codec, type == Type::voice_whisper,
+        payload.subspan(5)};
+}
 } // namespace mssv::ts
 #endif

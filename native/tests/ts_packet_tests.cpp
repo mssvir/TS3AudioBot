@@ -111,6 +111,32 @@ void voice_payloads()
     expect(build_voice_payload(0,VoiceCodec::opus_voice,audio,out)==5&&out[0]==0&&out[1]==0,
         "wire ID after rollover");
 }
+
+void inbound_voice_payloads()
+{
+    const std::array<std::uint8_t,7> wire{0xff,0xff,0x12,0x34,4,0xab,0xcd};
+    const auto normal = parse_incoming_voice(Type::voice,wire);
+    expect(normal && normal->voice_id==0xffff && normal->sender_id==0x1234 &&
+        normal->codec==VoiceCodec::opus_voice && !normal->whisper &&
+        normal->audio.size()==2 && normal->audio.data()==wire.data()+5,
+        "S2C borrowed voice fields");
+    const auto whisper = parse_incoming_voice(Type::voice_whisper,std::span{wire}.first(6));
+    expect(whisper && whisper->whisper && whisper->audio.size()==1,
+        "managed one-byte audio behavior");
+    for(std::size_t n=0;n<6;++n)
+        expect(!parse_incoming_voice(Type::voice,std::span{wire}.first(n)), "short S2C audio");
+    expect(!parse_incoming_voice(Type::command,wire), "not voice");
+    auto invalid=wire;invalid[4]=127;
+    expect(!parse_incoming_voice(Type::voice,invalid), "internal codec not on wire");
+    std::array<std::uint8_t,inbound_voice_payload_limit+1> large{};
+    for(unsigned c=0;c<=5;++c){
+        large[4]=static_cast<std::uint8_t>(c);
+        expect(parse_incoming_voice(Type::voice,std::span{large}.first(inbound_voice_payload_limit)).has_value(),
+            "valid codec at receive bound");
+    }
+    expect(!parse_incoming_voice(Type::voice_whisper,large), "oversize S2C voice");
+}
+
 void outgoing_sequences()
 {
     OutgoingSequences seq;
@@ -135,6 +161,7 @@ int main()
         reject_and_roundtrip();
         outgoing_sequences();
         voice_payloads();
+        inbound_voice_payloads();
         std::cout << "mssv TeamSpeak packet layout tests: ok\n";
         return 0;
     } catch (const std::exception& e) {
