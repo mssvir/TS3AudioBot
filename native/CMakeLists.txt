@@ -186,6 +186,11 @@ add_executable(mssv_ts_retransmit_tests tests/ts_retransmit_tests.cpp)
 target_include_directories(mssv_ts_retransmit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND MSSV_TEST_TARGETS mssv_ts_retransmit_tests)
 
+add_executable(mssv_ts_command_text_tests tests/ts_command_text_tests.cpp)
+target_include_directories(mssv_ts_command_text_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_command_text_tests)
+add_test(NAME mssv_ts_command_text_tests COMMAND mssv_ts_command_text_tests)
+
 add_executable(mssv_ts_command_assembly_tests tests/ts_command_assembly_tests.cpp)
 target_include_directories(mssv_ts_command_assembly_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND MSSV_TEST_TARGETS mssv_ts_command_assembly_tests)
