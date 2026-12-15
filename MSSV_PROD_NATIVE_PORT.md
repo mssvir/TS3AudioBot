@@ -152,3 +152,8 @@ Added the complementary level-1 encoder using caller-owned buffers and a conserv
 ## Managed/native QuickLZ cross-implementation gate (source only)
 
 Added an additive native validation ABI and an NUnit parity test requiring the pinned native shared library. It compares exact encoded bytes and cross-decodes both implementations across 68 deterministic corpus cases (four input patterns, 17 lengths, including header/control and packet boundaries). No protocol integration or ABI version change. The test must actually execute rather than be skipped on the authorized runner; the existing managed source remains unchanged. Not yet validated.
+
+
+## RTT/RTO estimator and connection clock (source only)
+
+Added the managed SRTT/RTTVAR formula (alpha 1/8, beta 1/4, 100 ms clock floor, 1 s initial RTO and legacy retry cap) in bounded integer microseconds; not bit-exact to managed float/tick arithmetic. Added an authenticated-activity idle clock with 30 s timeout and 1 s post-crypto ping, transport-acceptance tracking and no catch-up burst. Exact deadline comparisons and no catch-up policy are deliberate deviations. Unit vectors cover initialization, smoothing, backoff, timeout and clock regression. These primitives are not yet wired into retransmission/UDP or handshake. Not yet compiled or executed.
