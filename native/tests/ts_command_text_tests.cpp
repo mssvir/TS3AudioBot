@@ -10,6 +10,7 @@
 #include "mssv/ts_text_message.h"
 #include "mssv/ts_client_event.h"
 #include "mssv/ts_client_cache.h"
+#include "mssv/ts_channel_event.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -481,6 +482,44 @@ void visible_client_cache()
     expect(old&&cache.apply(1,*old)==R::stale_epoch&&cache.size()==0,"stale notification");
 }
 
+
+void typed_channel_events()
+{
+    using K=ChannelEventKind;
+    std::array<ChannelEventView,3> out{};
+    expect(parse_channel_events(R"(channellist cpid=0 cid=1 channel_order=0 channel_name=Main\sRoom|cid=2 channel_order=1 channel_name=Second)",out)==2&&
+        out[0].kind==K::listed&&out[0].channel_id==1&&out[0].parent_id==0&&out[0].order==0&&
+        out[0].name==R"(Main\sRoom)"&&out[1].channel_id==2&&out[1].parent_id==0&&out[1].order==1,
+        "channel list shared parent and borrowed name");
+    expect(parse_channel_events("notifychannelmoved cid=2 cpid=3 order=0",out)==1&&
+        out[0].kind==K::moved&&out[0].parent_id==3&&out[0].order==0,"move uses order key");
+    expect(parse_channel_events("notifychanneledited cid=2 channel_name=New",out)==1&&
+        out[0].kind==K::edited&&out[0].name=="New"&&!out[0].parent_id&&!out[0].order,"partial edit");
+    expect(parse_channel_events("notifychannelcreated cid=18446744073709551615 cpid=0 channel_order=0",out)==1&&
+        out[0].kind==K::created&&out[0].channel_id==std::numeric_limits<std::uint64_t>::max(),"full channel ID");
+    expect(parse_channel_events("notifychannelsubscribed cid=3",out)==1&&out[0].kind==K::subscribed&&
+        parse_channel_events("notifychannelunsubscribed cid=3",out)==1&&out[0].kind==K::unsubscribed&&
+        parse_channel_events("notifychanneldeleted cid=3",out)==1&&out[0].kind==K::deleted,"simple events");
+    expect(parse_channel_events("channellistfinished",out)==1&&out[0].kind==K::list_finished&&
+        out[0].channel_id==0,"list completion");
+    for(const auto wire:{
+        "channellist cid=1 cpid=0 channel_order=0|cid=0 cpid=0 channel_order=1",
+        "channellist cid=1 cpid=0 channel_order=0|cid=1 cpid=0 channel_order=0",
+        "notifychannelmoved cid=2 cpid=3 channel_order=0",
+        "notifychannelmoved cid=2 cpid=2 order=0",
+        "notifychannelmoved cid=2 cpid=0 order=2",
+        "notifychanneldeleted cid=18446744073709551616",
+        "notifychanneldeleted cid=1x",
+        "notifychanneldeleted cid=1 -foo",
+        "channellistfinished cid=1",
+        "notifyclientmoved clid=1 ctid=2"}){
+        expect(!parse_channel_events(wire,out)&&out[0].kind==K::list_finished&&out[0].channel_id==0,
+            "invalid event leaves output unchanged");
+    }
+    expect(!parse_channel_events("notifychanneldeleted cid=1|cid=2",std::span{out}.first(1)),
+        "insufficient output capacity");
+}
+
 void response_lane()
 {
     using P=ResponsePhase;using R=ResponseInput;
@@ -553,5 +592,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_channel_events();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
