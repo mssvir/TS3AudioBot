@@ -89,9 +89,51 @@ void proof()
     expect(!verify_license_proof(std::span{der}.first(*n),wire,sig),"malformed signature");
     expect(!verify_license_proof({},wire,sig),"missing key");
 }
+void pinned_proof()
+{
+    Identity signer,other;
+    expect(signer.generate()&&other.generate(),"synthetic pinned identities");
+    PublicPoint pin{},wrong_pin{};
+    PublicKeyDer der{},wrong_der{};
+    const auto n=signer.public_der(der);const auto m=other.public_der(wrong_der);
+    expect(n&&m&&signer.public_point(pin)&&other.public_point(wrong_pin),"pin fixtures");
+    std::vector<std::uint8_t> wire{1};
+    auto first=block(0);first[41]=4;
+    auto last=block(32);last[37]=2;last[41]=3;
+    wire.insert(wire.end(),first.begin(),first.end());
+    wire.insert(wire.end(),last.begin(),last.end());
+    std::array<std::uint8_t,72> signature{},other_sig{};
+    const auto length=signer.sign(wire,signature);
+    const auto other_length=other.sign(wire,other_sig);
+    expect(length&&other_length,"signed time fixture");
+    const auto key=std::span{der}.first(*n);
+    const auto sig=std::span{signature}.first(*length);
+    UnverifiedLicenseChain chain{};
+    const auto check=[&](std::uint64_t now){return verify_pinned_license(pin,key,wire,sig,now,chain);};
+    expect(check(license_epoch+2)&&chain.count==2,"inclusive intersection start");
+    expect(check(license_epoch+3)&&chain.count==2,"inclusive intersection end");
+    expect(!check(license_epoch+1)&&chain.count==0,"future child clears result");
+    expect(check(license_epoch+2),"restore valid result");
+    expect(!check(license_epoch+4)&&chain.count==0,"expired child clears result");
+    expect(!check(0)&&!check(UINT64_MAX),"extreme timestamps");
+    expect(!verify_pinned_license(wrong_pin,key,wire,sig,license_epoch+2,chain)&&chain.count==0,
+        "valid signature under unpinned identity");
+    expect(!verify_pinned_license(pin,std::span{wrong_der}.first(*m),wire,
+        std::span{other_sig}.first(*other_length),license_epoch+2,chain)&&chain.count==0,
+        "self-consistent replacement key and proof rejected");
+    expect(!verify_pinned_license(pin,key,wire,{},license_epoch+2,chain),"missing proof");
+    wire.back()^=1;
+    expect(!check(license_epoch+2),"changed signed bytes");
+    wire.back()^=1;
+    const std::array<std::uint8_t,1> empty{1};
+    const auto empty_length=signer.sign(empty,signature);
+    expect(empty_length&&!verify_pinned_license(pin,key,empty,
+        std::span{signature}.first(*empty_length),license_epoch+2,chain)&&chain.count==0,
+        "signed empty chain rejected");
+}
 }
 int main()
 {
-    try{parsing();proof();std::cout<<"mssv license structure tests: ok\n";return 0;}
+    try{parsing();proof();pinned_proof();std::cout<<"mssv license structure tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

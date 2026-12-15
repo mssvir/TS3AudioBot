@@ -36,5 +36,16 @@ struct UnverifiedLicenseChain {
 // P-256 public DER key. This alone does NOT establish server identity/trust.
 [[nodiscard]] bool verify_license_proof(std::span<const std::uint8_t> public_der,
     std::span<const std::uint8_t> license,std::span<const std::uint8_t> proof) noexcept;
+// Require a P-256 point provisioned independently for this endpoint, not
+// a pin learned from the untrusted handshake. Verify the exact signed bytes
+// and every block's inclusive validity interval at caller-supplied Unix time.
+// No clock acquisition, TOFU, point-chain derivation or session activation.
+// Success is only a pinned proof/time gate; the returned chain is still
+// unverified with respect to Edwards points and possession of their secret.
+// On failure the output is cleared. Caller must enforce a trusted wall clock.
+[[nodiscard]] bool verify_pinned_license(std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> proof,std::uint64_t unix_seconds,
+    UnverifiedLicenseChain& out) noexcept;
 } // namespace mssv::ts
 #endif

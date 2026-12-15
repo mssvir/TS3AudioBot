@@ -70,4 +70,24 @@ bool verify_license_proof(std::span<const std::uint8_t> public_der,
     PublicPoint point{};
     return Identity::parse_public_der(public_der,point)&&Identity::verify(point,license,proof);
 }
+bool verify_pinned_license(std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> proof,std::uint64_t unix_seconds,
+    UnverifiedLicenseChain& out) noexcept
+{
+    out={};
+    if(license.empty()||license.size()>max_license_size||proof.empty()||proof.size()>72)
+        return false;
+    PublicPoint point{};
+    if(!Identity::parse_public_der(presented_der,point)||
+        !std::equal(point.begin(),point.end(),pinned_point.begin()))return false;
+    UnverifiedLicenseChain parsed{};
+    if(!parse_license(license,parsed)||parsed.count==0)return false;
+    for(std::size_t i=0;i<parsed.count;++i){
+        const auto& b=parsed.blocks[i];
+        if(unix_seconds<b.not_before||unix_seconds>b.not_after)return false;
+    }
+    if(!Identity::verify(point,license,proof))return false;
+    out=parsed;return true;
+}
 } // namespace mssv::ts
