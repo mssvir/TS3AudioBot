@@ -12,7 +12,7 @@ using Microsoft.Win32.SafeHandles;
 namespace TS3AudioBot.Audio
 {
 	// Experimental interop only. No production factory calls this class yet.
-	// The eventual canary must validate the exact trusted library before loading it.
+	// The explicit validation path requires a pinned native library image.
 	internal sealed class NativeFfmpegSession : IDisposable
 	{
 		private const int MaxArguments = 256;
@@ -27,6 +27,7 @@ namespace TS3AudioBot.Audio
 			ValidateArguments(executable, arguments);
 			if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
 				throw new PlatformNotSupportedException("Native FFmpeg sessions require Linux");
+			NativeMethods.EnsureLoaded();
 			if (NativeMethods.Version() != 1)
 				throw new NotSupportedException("Unsupported native FFmpeg session ABI");
 
@@ -180,7 +181,18 @@ namespace TS3AudioBot.Audio
 
 		private static class NativeMethods
 		{
-			private const string Library = "libmssv_process_session.so.1";
+			private const string Library = NativeSessionLibrary.ImportName;
+
+			static NativeMethods()
+			{
+				// Use a private import name; never fall back to a search-path
+				// copy of libmssv_process_session.so.1. Other imports keep
+				// their ordinary resolution behavior.
+				NativeLibrary.SetDllImportResolver(typeof(NativeFfmpegSession).Assembly,
+					(name, _, __) => name == Library ? NativeSessionLibrary.GetHandle() : IntPtr.Zero);
+			}
+
+			internal static void EnsureLoaded() => NativeSessionLibrary.GetHandle();
 
 			[DllImport(Library, EntryPoint = "mssv_session_abi_version", CallingConvention = CallingConvention.Cdecl)]
 			internal static extern uint Version();
