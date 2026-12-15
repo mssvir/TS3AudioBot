@@ -4,6 +4,8 @@
 #include "mssv/ts_command_error.h"
 #include "mssv/ts_notification.h"
 #include "mssv/ts_command_requests.h"
+#include "mssv/ts_client_lifecycle.h"
+#include "mssv/ts_notification_dispatch.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -323,6 +325,60 @@ void request_tracking()
     const std::array<CommandField,1> duplicate{{{"return_code","9"}}};
     expect(!build_tracked_command("whoami",duplicate,1,out)&&out==canary,"duplicate code atomic");
 }
+void client_lifecycle()
+{
+    using P=ClientPhase;using M=ClientHandshakeMode;
+    const auto init=parse_initserver(R"(initserver aclid=65535 pv=123 virtualserver_version=3.13.7 virtualserver_platform=Linux future=x)");
+    expect(init&&init->client_id==65535&&init->protocol_version==123&&
+        init->server_platform=="Linux","initserver identity fields");
+    for(const std::string_view bad:{"initserver","initserver aclid=0","initserver aclid=65536",
+        "initserver aclid=1x","initserver aclid=1|aclid=2","initserver aclid=1 pv=-1"})
+        expect(!parse_initserver(bad),"invalid initserver");
+    ClientLifecycle state;
+    const auto first=state.begin(M::modern);
+    expect(first&&state.phase()==P::handshake&&!state.application_ready(),"modern start");
+    expect(!state.begin(M::legacy)&&!state.authenticated_initserver(*first,*init),"no premature activation");
+    expect(state.trusted_keys_prepared(*first)&&!state.clientinit_committed(*first),"clientek required");
+    expect(state.clientek_committed(*first)&&!state.clientek_committed(*first)&&
+        state.clientinit_committed(*first)&&!state.application_ready(),"pending clientinit");
+    expect(!state.authenticated_initserver(*first+1,*init)&&
+        state.authenticated_initserver(*first,*init)&&state.application_ready()&&
+        state.client_id()==65535,"confirmed initserver transition");
+    expect(state.disconnect_committed(*first)&&!state.application_ready()&&state.close(*first)&&
+        state.client_id()==0,"disconnect and clear");
+    const auto second=state.begin(M::legacy);
+    expect(second&&*second!=*first&&!state.close(*first)&&state.trusted_keys_prepared(*second)&&
+        !state.clientek_committed(*second)&&state.clientinit_committed(*second),"legacy and stale callback");
+    expect(state.close(*second)&&state.phase()==P::disconnected,"close pending attempt");
+}
+void notification_dispatch()
+{
+    using N=NotificationKind;using D=DispatchResult;
+    NotificationDispatcher dispatcher;
+    unsigned calls=0;
+    const auto handler=[](void* context,N kind,const ParsedCommandText& parsed) noexcept{
+        if(kind!=N::TextMessage||parsed.row_count!=1||parsed.field_count!=1||
+            parsed.fields[0].key!="msg")return false;
+        ++*static_cast<unsigned*>(context);return true;
+    };
+    expect(!dispatcher.bind(N::Unknown,handler,&calls)&&
+        !dispatcher.bind(N::CommandError,handler,&calls)&&
+        !dispatcher.bind(N::TextMessage,nullptr,&calls),"invalid bindings");
+    expect(dispatcher.dispatch("notifytextmessage msg=hi")==D::unhandled&&
+        dispatcher.bind(N::TextMessage,handler,&calls)&&
+        !dispatcher.bind(N::TextMessage,handler,&calls),"single handler");
+    expect(dispatcher.dispatch("notifytextmessage msg=hi")==D::handled&&calls==1,"dispatch");
+    expect(dispatcher.dispatch("notifytextmessage clid=1")==D::rejected&&calls==1,"schema rejection");
+    expect(dispatcher.dispatch("notifyfuture msg=hi")==D::unknown&&
+        dispatcher.dispatch("error id=0 msg=ok")==D::not_notification&&
+        dispatcher.dispatch("a=b")==D::not_notification&&
+        dispatcher.dispatch("notifytextmessage msg=bad\\q")==D::invalid&&calls==1,"separate lanes");
+    expect(dispatcher.unbind(N::TextMessage)&&!dispatcher.unbind(N::TextMessage)&&
+        dispatcher.dispatch("notifytextmessage msg=hi")==D::unhandled,"unbind");
+    expect(dispatcher.bind(N::TextMessage,handler,&calls),"rebind");
+    dispatcher.clear();
+    expect(dispatcher.dispatch("notifytextmessage msg=hi")==D::unhandled,"clear");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -363,5 +419,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
