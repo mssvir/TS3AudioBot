@@ -85,7 +85,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         POSITION_INDEPENDENT_CODE ON
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN ON)
-    add_library(mssv_process_session SHARED src/process_session.cpp src/pcm_processing.cpp)
+    add_library(mssv_process_session SHARED src/process_session.cpp src/pcm_processing.cpp src/ts_quicklz_abi.cpp)
     target_link_libraries(mssv_process_session PRIVATE mssv_process_supervision)
     target_include_directories(mssv_process_session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
     set_target_properties(mssv_process_session PROPERTIES

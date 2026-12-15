@@ -147,3 +147,8 @@ Ported the managed level-1 decoder to caller-owned nonoverlapping buffers with 4
 ## QuickLZ level-1 encoding (source only)
 
 Added the complementary level-1 encoder using caller-owned buffers and a conservative worst-case capacity function. Preserves managed header threshold, control words, hash/cache replacement, match length limits, uncompressed fallback and actual six-zero fast-path predicate. Tests exercise exact short literal bytes and roundtrips for zero, repeated and deterministic pseudo-random data across header and control-word boundaries up to 65536 bytes. Roundtrip is not cross-implementation parity; a managed/native shared corpus is still needed. Input is strictly below 1 MiB. No integration into outgoing fragmentation or authenticated protocol path yet; not compiled/tested.
+
+
+## Managed/native QuickLZ cross-implementation gate (source only)
+
+Added an additive native validation ABI and an NUnit parity test requiring the pinned native shared library. It compares exact encoded bytes and cross-decodes both implementations across 68 deterministic corpus cases (four input patterns, 17 lengths, including header/control and packet boundaries). No protocol integration or ABI version change. The test must actually execute rather than be skipped on the authorized runner; the existing managed source remains unchanged. Not yet validated.
