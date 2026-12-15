@@ -1,5 +1,6 @@
 #include "mssv/ts_rtt.h"
 #include "mssv/ts_reconnect_schedule.h"
+#include "mssv/ts_reconnect_config.h"
 #include <iostream>
 #include <stdexcept>
 namespace {
@@ -93,6 +94,32 @@ void reconnect_schedule(){
         schedule.phase()==P::stopped&&!schedule.deadline(),"overflow fails closed");
 }
 
+
+void reconnect_config(){
+    using R=ReconnectReason;
+    expect(parse_reconnect_delay("1d2h3m4s5ms")==93784005&&
+        parse_reconnect_delay("0ms")==0&&parse_reconnect_delay("30d")==reconnect_delay_limit_ms,
+        "duration units and bound");
+    for(const auto invalid:{"","31d","1s1m","1m2m","1.5s","-1s","1","1 s","18446744073709551616ms"})
+        expect(!parse_reconnect_delay(invalid),"strict duration rejection");
+    ReconnectConfig config;
+    expect(config.delay(R::timeout,0)==1000&&config.delay(R::timeout,6)==300000&&
+        config.delay(R::timeout,99)==300000&&config.delay(R::server_shutdown,99)==300000&&
+        config.delay(R::error,0)==30000&&!config.delay(R::ban,0)&&!config.delay(R::kick,0),
+        "actual managed defaults and final repeat");
+    const std::array<std::string_view,2> custom{"5ms","2s"},bad{"1s","bad"};
+    const std::array<std::string_view,1> repeat{"repeat"};
+    expect(config.set(R::timeout,custom)&&config.delay(R::timeout,100)==2000&&
+        !config.set(R::timeout,bad)&&!config.set(R::timeout,repeat)&&
+        config.delay(R::timeout,0)==5,"atomic config update");
+    ReconnectSchedule schedule;
+    expect(schedule.start(1,10)&&schedule.failed(1,R::timeout,10,ReconnectConfig::lookup,&config)&&
+        schedule.deadline()==15&&schedule.claim(2,15)&&
+        schedule.failed(2,R::timeout,15,ReconnectConfig::lookup,&config)&&schedule.deadline()==2015,
+        "configuration drives schedule");
+    expect(config.set(R::timeout,{})&&!config.delay(R::timeout,0),"empty disables retry");
+}
+
 void keepalive(){
     ConnectionClock c;using A=ConnectionClock::Action;
     expect(c.poll(0,false).action==A::invalid_time&&c.reset(100),"initialize");
@@ -115,5 +142,5 @@ void keepalive(){
         c.poll(140001,false).action==A::timeout,"send path also latches expiry");
 }
 }
-int main(){try{estimator();ping_probe();keepalive();reconnect_schedule();std::cout<<"mssv RTT tests: ok\n";return 0;}
+int main(){try{estimator();ping_probe();keepalive();reconnect_schedule();reconnect_config();std::cout<<"mssv RTT tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
