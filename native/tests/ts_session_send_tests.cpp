@@ -6,6 +6,40 @@
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void voice_staging()
+{
+    SessionSender sender;CryptoMaterial receiver;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const std::array<std::uint8_t,2> audio{0xaa,0xbb};
+    const std::array<std::uint16_t,1> clients{42};
+    const auto dir=Direction::client_to_server;
+    expect(!sender.stage_voice(7,VoiceCodec::opus_music,audio),"inactive voice");
+    expect(sender.initialize(dir,SendStart::modern_client,alpha,beta,shared)&&
+        receiver.initialize(alpha,beta,shared),"voice init");
+    expect(!sender.stage_voice(7,static_cast<VoiceCodec>(127),audio),"invalid before counter");
+    expect(sender.stage_voice(7,VoiceCodec::opus_music,audio),"voice stage");
+    const auto first=sender.pending();
+    expect(first&&first->sequence.id==0&&first->header.has(Flag::unencrypted),"voice id zero");
+    const auto v=open_plain_packet(receiver,dir,first->wire);
+    expect(v&&v->payload.size()==5&&read_be16(v->payload.data())==v->header.packet_id&&
+        v->payload[2]==5&&v->payload[3]==0xaa,"voice wire");
+    expect(!sender.stage_whisper(7,VoiceCodec::opus_voice,{},clients,audio)&&
+        sender.pending()->sequence.id==0,"pending retained");
+    expect(sender.mark_sent()&&sender.stage_voice(7,VoiceCodec::opus_music,audio)&&
+        sender.pending()->sequence.id==1&&sender.mark_sent(),"next voice");
+    expect(sender.stage_whisper(7,VoiceCodec::opus_voice,{},clients,audio)&&
+        sender.pending()->sequence.id==0&&sender.mark_sent(),"separate whisper lane");
+    expect(sender.stage_group_whisper(7,VoiceCodec::opus_music,WhisperGroupType::all_clients,
+        WhisperGroupTarget::all_channels,0,audio),"group whisper");
+    const auto group=sender.pending();
+    expect(group&&group->sequence.id==1&&group->header.has(Flag::new_protocol)&&
+        group->header.has(Flag::unencrypted),"group flags and shared whisper lane");
+    const auto g=open_plain_packet(receiver,dir,group->wire);
+    expect(g&&read_be16(g->payload.data())==1&&g->payload[3]==3,"group wire");
+    expect(sender.mark_sent()&&sender.stage(Type::command,0x20,7,audio)&&
+        sender.pending()->sequence.id==2,"command lane unchanged");
+}
 void exercise()
 {
     SessionSender sender;CryptoMaterial receiver;
@@ -43,5 +77,5 @@ void exercise()
     sender.reset();expect(!sender.ready()&&!sender.pending(),"teardown");
 }
 }
-int main(){try{exercise();std::cout<<"mssv session send tests: ok\n";return 0;}
+int main(){try{voice_staging();exercise();std::cout<<"mssv session send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

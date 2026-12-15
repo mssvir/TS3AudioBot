@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_SESSION_SEND_H
 #define MSSV_TS_SESSION_SEND_H
 #include "mssv/ts_crypto.h"
+#include "mssv/ts_voice_payload.h"
 
 namespace mssv::ts {
 // Explicit starting command counter for the negotiated handshake.
@@ -32,9 +33,23 @@ public:
     // invalidates the session to avoid gaps or nonce reuse.
     [[nodiscard]] bool stage(Type type,std::uint8_t flags,std::uint16_t client_id,
         std::span<const std::uint8_t> payload) noexcept;
+    // Explicit C2S legacy cleartext audio path; never used as a fallback
+    // for encrypted commands. Owner must enforce confirmed session and
+    // negotiated voice policy. The same counter supplies header and audio ID.
+    [[nodiscard]] bool stage_voice(std::uint16_t client_id,VoiceCodec codec,
+        std::span<const std::uint8_t> audio) noexcept;
+    [[nodiscard]] bool stage_whisper(std::uint16_t client_id,VoiceCodec codec,
+        std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
+        std::span<const std::uint8_t> audio) noexcept;
+    [[nodiscard]] bool stage_group_whisper(std::uint16_t client_id,VoiceCodec codec,
+        WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
+        std::span<const std::uint8_t> audio) noexcept;
     [[nodiscard]] std::optional<StagedPacket> pending() const noexcept;
     [[nodiscard]] bool mark_sent() noexcept;
 private:
+    [[nodiscard]] bool can_stage_voice() const noexcept;
+    [[nodiscard]] bool stage_voice_bytes(Type type,std::uint8_t flags,std::uint16_t client_id,
+        std::span<std::uint8_t> payload) noexcept;
     void clear_pending() noexcept;
     CryptoMaterial material_;
     OutgoingSequences sequences_;

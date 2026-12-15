@@ -3,6 +3,7 @@
 #include "mssv/ts_client_commands.h"
 #include "mssv/ts_command_error.h"
 #include "mssv/ts_notification.h"
+#include "mssv/ts_command_requests.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -287,6 +288,41 @@ void notification_classification()
             parsed.field_count==0&&parsed.option_count==0,"invalid incoming clears output");
     }
 }
+void request_tracking()
+{
+    CommandRequests<2> requests;
+    using K=RequestCompletionKind;
+    const auto a=requests.reserve(100,10,50),b=requests.reserve(200,10,100);
+    expect(a&&b&&a->code==1&&b->code==2&&requests.size()==2,"bounded requests");
+    expect(!requests.reserve(300,10,50)&&!requests.reset_new_session(),"full and active reset");
+    std::array<char,128> out{};
+    const auto n=build_tracked_command("whoami",{},b->code,out);
+    expect(n&&std::string_view(out.data(),*n)=="whoami return_code=2","tracked wire");
+    const auto err=parse_command_error("error id=0 msg=ok return_code=2");
+    expect(err.has_value(),"error parse");
+    const auto result=requests.complete(*err,20);
+    expect(result.kind==K::completed&&result.request&&result.request->token==200,"out of order code");
+    expect(requests.complete(*err,21).kind==K::unmatched,"duplicate completion");
+    expect(!requests.reserve(100,21,50),"duplicate token");
+    const auto noncanonical=parse_command_error("error id=0 msg=ok return_code=01");
+    expect(noncanonical&&requests.complete(*noncanonical,30).kind==K::invalid_code&&requests.size()==1,
+        "noncanonical echo rejected");
+    const auto no_code=parse_command_error("error id=1 msg=failed");
+    expect(no_code&&requests.complete(*no_code,30).kind==K::unsolicited,"unsolicited error");
+    expect(!requests.expire_one(59)&&requests.expire_one(60)->token==100,"deadline");
+    const auto c=requests.reserve(300,61,1);
+    expect(c&&c->code==3&&requests.cancel(3)->token==300,"cancel and no reuse");
+    const auto e=requests.reserve(400,62,1);
+    const auto late=parse_command_error("error id=0 msg=ok return_code=4");
+    expect(e&&late&&requests.complete(*late,63).kind==K::expired,"late completion");
+    expect(!requests.reserve(500,0,0)&&
+        !requests.reserve(500,std::numeric_limits<std::uint64_t>::max(),1),"invalid deadlines");
+    expect(requests.reserve(500,64,5).has_value()&&requests.drain_one()->token==500&&
+        requests.reset_new_session()&&requests.reserve(600,0,1)->code==1,"new session drain");
+    out.fill('x');const auto canary=out;
+    const std::array<CommandField,1> duplicate{{{"return_code","9"}}};
+    expect(!build_tracked_command("whoami",duplicate,1,out)&&out==canary,"duplicate code atomic");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -327,5 +363,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
