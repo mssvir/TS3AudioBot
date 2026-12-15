@@ -24,6 +24,11 @@ public:
     [[nodiscard]] bool generate() noexcept;
     // Unsigned fixed-width big-endian scalar. Caller owns and wipes input.
     [[nodiscard]] bool import_scalar(std::span<const std::uint8_t,32> scalar) noexcept;
+    // Strict DER for the TSLib private-only or libtomcrypt combined format.
+    // Caller owns and wipes private DER input/output; no filesystem access.
+    [[nodiscard]] bool import_private_der(std::span<const std::uint8_t> der) noexcept;
+    [[nodiscard]] std::optional<std::size_t> private_der(std::span<std::uint8_t> out) const noexcept;
+    [[nodiscard]] static bool parse_public_der(std::span<const std::uint8_t> der,PublicPoint& out) noexcept;
     [[nodiscard]] bool public_point(PublicPoint& out) const noexcept;
     [[nodiscard]] std::optional<std::size_t> public_der(std::span<std::uint8_t> out) const noexcept;
     [[nodiscard]] bool uid(ClientUid& out) const noexcept;

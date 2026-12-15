@@ -25,6 +25,25 @@ void exercise()
     const auto n=a.public_der(der);
     expect(n&&*n==77&&der[0]==0x30&&der[1]==75&&der[2]==3&&der[4]==7&&der[8]==32&&
         der[9]==2&&der[10]==32&&std::equal(pa.begin()+1,pa.begin()+33,der.begin()+11),"DER fixture");
+    PublicPoint parsed{};
+    expect(Identity::parse_public_der(std::span{der}.first(*n),parsed)&&parsed==pa,"public import");
+    std::array<std::uint8_t,44> priv{};
+    const auto pn=a.private_der(priv);
+    const std::array<std::uint8_t,12> expected_private{0x30,10,3,2,6,0xc0,2,1,32,2,1,1};
+    expect(pn&&*pn==expected_private.size()&&std::equal(expected_private.begin(),expected_private.end(),priv.begin()),
+        "exact private DER");
+    Identity imported;
+    expect(imported.import_private_der(std::span{priv}.first(*pn))&&imported.public_point(parsed)&&parsed==pa,
+        "private import");
+    std::array<std::uint8_t,80> combined=der;
+    combined[1]=78;combined[5]=0x80;combined[77]=2;combined[78]=1;combined[79]=1;
+    expect(imported.import_private_der(combined)&&imported.public_point(parsed)&&parsed==pa,"combined import");
+    combined[79]=2;
+    expect(!imported.import_private_der(combined)&&!imported.ready(),"mismatched combined key");
+    auto malformed=priv;malformed[1]=11;
+    expect(!imported.import_private_der(std::span{malformed}.first(*pn)),"wrong length");
+    expect(!imported.import_private_der(std::span{der}.first(*n)),"public not private");
+    expect(!Identity::parse_public_der(std::span{priv}.first(*pn),parsed),"private not public");
     ClientUid uid1{},uid2{};
     expect(a.uid(uid1)&&a.uid(uid2)&&uid1==uid2&&uid1.back()=='=',"stable UID");
     expect(b.generate()&&b.public_point(pb)&&pb!=pa,"generated identity");

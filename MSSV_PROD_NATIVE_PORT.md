@@ -177,3 +177,8 @@ Composed EAX and key derivation with the existing wire header: MAC prefix, assoc
 ## Native P-256 identity primitives (source only)
 
 Added OpenSSL 3 provider-backed identity generation, validated 32-byte private scalar import with derived public point, public key DER layout matching TSLib and SHA1/base64 client UID, legacy P-256 ECDH with SHA1 of the padded X coordinate, and ECDSA SHA256 sign/verify. Private scalar is stored by OpenSSL, secure BIGNUM scratch is cleared; caller must protect and wipe input. The public key is validated before ECDH or verification. Tests cover scalar 1 generator, invalid scalar/point, public DER, stable UID, two-party ECDH and signature tampering. No persisted identity import/export, obfuscated official identity format, security level search, Ed25519 license-chain crypto or live handshake yet. Legacy ECDH does not authenticate a peer by itself. Uncompiled/untested until authorized runner validation.
+
+
+## Strict TSLib identity DER compatibility (source only)
+
+Added bounded canonical short-form DER parsing for the TSLib private-only, public and libtomcrypt combined key forms, private-only export, and public point validation. Combined public/private input is rejected if the public point does not match the derived scalar; malformed, nonminimal, negative, oversized or trailing ASN.1 data is rejected. Temporary scalar and private DER scratch are cleansed; callers own and must wipe their buffers. Fixture tests use scalar one and exact legacy DER bytes, roundtrip, combined mismatch and malformed cases. Official client's obfuscated base64 identity strings, offsets/security-level search and persistent config import remain separate. No live connection or execution yet.

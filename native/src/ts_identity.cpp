@@ -54,6 +54,64 @@ std::size_t integer(std::span<const std::uint8_t,32> v,std::uint8_t* out) noexce
     std::copy(v.begin()+start,v.end(),out+2+(pad?1:0));
     return 2+out[1];
 }
+// All supported identity sequences fit a single-byte DER length.
+class DerReader {
+public:
+    explicit DerReader(std::span<const std::uint8_t> data) noexcept : data_(data) {}
+    [[nodiscard]] std::optional<std::span<const std::uint8_t>> field(std::uint8_t tag) noexcept
+    {
+        if(data_.size()<2 || data_[0]!=tag || data_[1]>=128 || data_[1]>data_.size()-2)
+            return std::nullopt;
+        const auto n=static_cast<std::size_t>(data_[1]);
+        const auto result=data_.subspan(2,n);
+        data_=data_.subspan(n+2);
+        return result;
+    }
+    [[nodiscard]] bool empty() const noexcept {return data_.empty();}
+    [[nodiscard]] bool integer32(std::span<std::uint8_t,32> out) noexcept
+    {
+        auto f=field(2);
+        if(!f || f->empty() || (f->front()&0x80u)!=0 || f->size()>33)return false;
+        if(f->size()>1 && f->front()==0){
+            if(((*f)[1]&0x80u)==0)return false; // nonminimal
+            *f=f->subspan(1);
+        }
+        if(f->size()>out.size())return false;
+        std::fill(out.begin(),out.end(),0);
+        std::copy(f->begin(),f->end(),out.end()-f->size());
+        return true;
+    }
+private:
+    std::span<const std::uint8_t> data_;
+};
+struct ParsedIdentity {
+    std::uint8_t kind=0;
+    PublicPoint point{};
+    std::array<std::uint8_t,32> scalar{};
+    ~ParsedIdentity(){OPENSSL_cleanse(scalar.data(),scalar.size());}
+};
+bool parse_der(std::span<const std::uint8_t> der,ParsedIdentity& out) noexcept
+{
+    if(der.size()>127)return false;
+    DerReader outer(der);
+    const auto seq=outer.field(0x30);
+    if(!seq || !outer.empty())return false;
+    DerReader body(*seq);
+    const auto bits=body.field(3);
+    const auto size=body.field(2);
+    if(!bits || bits->size()!=2 || !size || size->size()!=1 || size->front()!=32)return false;
+    out.kind=(*bits)[1];
+    if(out.kind==0xc0){
+        if((*bits)[0]!=6 || !body.integer32(out.scalar))return false;
+    }else if(out.kind==0 || out.kind==0x80){
+        if((*bits)[0]!=7)return false;
+        out.point[0]=4;
+        if(!body.integer32(std::span<std::uint8_t,32>(out.point.data()+1,32)) ||
+            !body.integer32(std::span<std::uint8_t,32>(out.point.data()+33,32)))return false;
+        if(out.kind==0x80 && !body.integer32(out.scalar))return false;
+    }else return false;
+    return body.empty();
+}
 }
 Identity::~Identity() noexcept {reset();}
 void Identity::reset() noexcept {EVP_PKEY_free(key_);key_=nullptr;}
@@ -80,6 +138,42 @@ bool Identity::import_scalar(std::span<const std::uint8_t,32> scalar) noexcept
     auto key=from_point(bytes,d.get());
     key_=key.release();
     return key_!=nullptr;
+}
+bool Identity::import_private_der(std::span<const std::uint8_t> der) noexcept
+{
+    reset();ParsedIdentity parsed;
+    if(!parse_der(der,parsed) || parsed.kind==0 || !import_scalar(parsed.scalar))return false;
+    if(parsed.kind==0x80){
+        PublicPoint actual{};
+        if(!public_point(actual) || actual!=parsed.point){reset();return false;}
+    }
+    return true;
+}
+bool Identity::parse_public_der(std::span<const std::uint8_t> der,PublicPoint& out) noexcept
+{
+    out.fill(0);ParsedIdentity parsed;
+    if(!parse_der(der,parsed) || parsed.kind!=0 || !from_point(parsed.point))return false;
+    out=parsed.point;return true;
+}
+std::optional<std::size_t> Identity::private_der(std::span<std::uint8_t> out) const noexcept
+{
+    if(!key_)return std::nullopt;
+    BIGNUM* raw=nullptr;
+    const auto ok=EVP_PKEY_get_bn_param(key_,OSSL_PKEY_PARAM_PRIV_KEY,&raw);
+    Owner<BIGNUM,BN_clear_free> d(raw,BN_clear_free);
+    if(ok!=1 || !d)return std::nullopt;
+    struct Scratch {
+        std::array<std::uint8_t,32> scalar{};
+        std::array<std::uint8_t,44> der{};
+        ~Scratch(){OPENSSL_cleanse(scalar.data(),scalar.size());OPENSSL_cleanse(der.data(),der.size());}
+    } scratch;
+    if(BN_bn2binpad(d.get(),scratch.scalar.data(),32)!=32)return std::nullopt;
+    auto& der=scratch.der;
+    der[0]=0x30;der[2]=3;der[3]=2;der[4]=6;der[5]=0xc0;der[6]=2;der[7]=1;der[8]=32;
+    const auto n=9+integer(scratch.scalar,der.data()+9);
+    der[1]=static_cast<std::uint8_t>(n-2);
+    if(out.size()<n)return std::nullopt;
+    std::copy_n(der.begin(),n,out.begin());return n;
 }
 bool Identity::public_point(PublicPoint& out) const noexcept
 {
