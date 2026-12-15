@@ -3,6 +3,7 @@
 #include "mssv/ts_modern_key.h"
 #include "mssv/ts_crypto.h"
 #include "mssv/ts_identity.h"
+#include "mssv/ts_command_text.h"
 #include <sodium.h>
 #include <algorithm>
 
@@ -108,6 +109,21 @@ bool TemporaryKey::shared_secret(const LicenseKey& peer,ModernSharedSecret& out)
         out.fill(0);return false;
     }
     return true;
+}
+std::optional<std::size_t> build_clientek_command(const ClientEkProof& client_ek,
+    std::span<char> out) noexcept
+{
+    if(client_ek.proof_size==0||client_ek.proof_size>client_ek.proof.size())return std::nullopt;
+    // sodium_base64_ENCODED_LEN includes the terminating NUL.
+    std::array<char,sodium_base64_ENCODED_LEN(32,sodium_base64_VARIANT_ORIGINAL)> ek{};
+    std::array<char,sodium_base64_ENCODED_LEN(72,sodium_base64_VARIANT_ORIGINAL)> proof{};
+    if(sodium_init()<0)return std::nullopt;
+    if(!sodium_bin2base64(ek.data(),ek.size(),client_ek.public_key.data(),
+        client_ek.public_key.size(),sodium_base64_VARIANT_ORIGINAL)||
+        !sodium_bin2base64(proof.data(),proof.size(),client_ek.proof.data(),
+        client_ek.proof_size,sodium_base64_VARIANT_ORIGINAL))return std::nullopt;
+    const std::array<CommandField,2> fields{{{"ek",ek.data()},{"proof",proof.data()}}};
+    return build_command_text("clientek",fields,out);
 }
 bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
     std::span<const std::uint8_t,65> pinned_point,

@@ -293,3 +293,7 @@ The opt-in Edwards backend now composes the pinned P-256 license proof/time gate
 ## Strict command UTF-8 validation (source-only)
 
 The header-only command text codec now rejects malformed UTF-8 before escaping, unescaping or building a row. It validates scalar boundaries, continuation bytes, overlong encodings, surrogates, truncation and the existing length bound; ASCII control-byte policy remains separate. Valid UTF-8 stays byte-identical. Invalid text leaves output untouched. This intentionally rejects malformed byte input rather than relying on managed replacement decoding. Existing standalone command CTest gains boundary and atomic-rejection fixtures, with no crypto or additional dependency. No build/test execution or production change.
+
+## Clientek command serialization (source-only)
+
+The optional modern backend now encodes the raw temporary public key and bounded proof using libsodium's original padded base64 variant and the existing escaped single-row command builder. The wire fields and order follow the managed `ClientEk` implementation: `clientek ek=... proof=...`. The caller retains transport phase and proof validity responsibility; no packet is sent. The existing optional CTest adds a synthetic slash/plus/padding vector, short-buffer atomicity and empty/oversized/maximal proof cases. No dependency added, build/test execution or production change.

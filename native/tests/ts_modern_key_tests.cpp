@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <string>
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
@@ -17,6 +18,28 @@ template<std::size_t N> std::array<std::uint8_t,N> hex(std::string_view text)
     for(std::size_t i=0;i<N;++i)bytes[i]=static_cast<std::uint8_t>(
         (nibble(text[i*2])<<4)|nibble(text[i*2+1]));
     return bytes;
+}
+void serialization()
+{
+    ClientEkProof ek{};
+    ek.public_key.fill(0xff);
+    ek.proof[0]=0xfb;ek.proof[1]=0xff;ek.proof_size=2;
+    std::array<char,320> out{};
+    // 32 bytes of 0xff => 42 '/' characters, then '8='.
+    // 0xfb,0xff => '+/8='; only '/' needs TeamSpeak escaping.
+    std::string expected="clientek ek=";
+    for(unsigned i=0;i<42;++i)expected+=R"(\/)";
+    expected+=R"(8= proof=+\/8=)";
+    const auto n=build_clientek_command(ek,out);
+    expect(n&&std::string_view(out.data(),*n)==expected,"canonical escaped clientek bytes");
+    out.fill('x');const auto canary=out;
+    expect(!build_clientek_command(ek,std::span{out}.first(*n-1))&&out==canary,"atomic short output");
+    ek.proof_size=0;
+    expect(!build_clientek_command(ek,out)&&out==canary,"empty proof");
+    ek.proof_size=ek.proof.size()+1;
+    expect(!build_clientek_command(ek,out)&&out==canary,"oversized proof");
+    ek.proof_size=ek.proof.size();ek.proof.fill(0xff);
+    expect(build_clientek_command(ek,out).has_value(),"maximum escaped proof");
 }
 void exercise()
 {
@@ -114,5 +137,5 @@ void exercise()
     expect(!prepare(license_epoch+1,beta)&&!pending.ready(),"consumed key cannot retry");
 }
 }
-int main(){try{exercise();std::cout<<"mssv modern key tests: ok\n";return 0;}
+int main(){try{serialization();exercise();std::cout<<"mssv modern key tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_MODERN_KEY_H
 #define MSSV_TS_MODERN_KEY_H
 #include "mssv/ts_license.h"
+#include <optional>
 
 namespace mssv::ts {
 using ModernSharedSecret=std::array<std::uint8_t,64>;
@@ -38,6 +39,11 @@ struct ClientEkProof {
     std::array<std::uint8_t,72> proof{};
     std::size_t proof_size=0;
 };
+// Encode the raw proof fields as canonical padded base64 and TeamSpeak
+// command escapes. Output untouched on rejection, no trailing NUL.
+// This is serialization only; no signature validation or packet admission.
+[[nodiscard]] std::optional<std::size_t> build_clientek_command(
+    const ClientEkProof& client_ek,std::span<char> out) noexcept;
 // Prepare, but do NOT activate, modern session material and raw clientek.
 // Alpha must belong to this Init1 exchange; beta is exactly 54 bytes.
 // The caller provisions the pin independently and supplies trusted time.
