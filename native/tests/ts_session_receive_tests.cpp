@@ -74,6 +74,53 @@ void exercise()
     expect(receiver.initialize(direction,alpha,beta,shared)&&!receiver.highest(Type::command),
         "distinct new key starts empty");
 }
+
+void bounded_candidates()
+{
+    using S=ReceiveStatus;
+    const auto first=bounded_receive_candidate({},127,127,127);
+    expect(first&&first->id==127&&first->generation==0&&
+        !bounded_receive_candidate({},128,127,127),"initial bound");
+    const auto next=bounded_receive_candidate(Sequence{65535,0},0,127,127);
+    const auto old=bounded_receive_candidate(Sequence{0,1},65535,127,127);
+    expect(next&&next->generation==1&&next->id==0&&old&&old->generation==0&&old->id==65535,
+        "both directions across rollover");
+    expect(!bounded_receive_candidate(Sequence{0,0},65535,127,127)&&
+        !bounded_receive_candidate(Sequence{65535,0xffffffffu},0,127,127)&&
+        !bounded_receive_candidate(Sequence{0,0},32768,32768,0),"underflow overflow ambiguous bound");
+    constexpr auto direction=Direction::server_to_client;
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    CryptoMaterial sender;SessionReceiver receiver;
+    expect(sender.initialize(alpha,beta,shared)&&receiver.initialize(direction,alpha,beta,shared),"bounded init");
+    std::array<std::uint8_t,32> raw{},scratch{};
+    const std::array<std::uint8_t,2> payload{1,2};
+    Admission gate;gate.allow=true;
+    const auto build=[&](Sequence seq){
+        const auto n=seal_encrypted_packet(sender,direction,
+            Header{seq.id,0,Type::command,0},seq,payload,raw);
+        expect(n.has_value(),"bounded fixture seal");return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    const auto bounded=[&](std::span<const std::uint8_t> wire){
+        return receiver.receive_bounded(wire,scratch,127,127,Admission::invoke,&gate);
+    };
+    expect(bounded(build({128,0})).status==S::rejected&&gate.calls==0&&!receiver.highest(Type::command),
+        "far initial packet rejected");
+    expect(bounded(build({0,0})).status==S::admitted,"bounded first");
+    auto wire=build({1,0});raw[0]^=1;
+    expect(bounded(wire).status==S::rejected&&receiver.highest(Type::command)->id==0,"forged candidate");
+    raw[0]^=1;gate.allow=false;
+    expect(bounded(wire).status==S::not_admitted&&receiver.highest(Type::command)->id==0,"no state on backpressure");
+    gate.allow=true;
+    expect(bounded(wire).status==S::admitted&&bounded(wire).status==S::authenticated_duplicate,"retry and duplicate");
+    // Explicit low-level seed to reach rollover without 65534 EAX calls.
+    wire=build({65535,0});
+    expect(receiver.receive(0,wire,scratch,Admission::invoke,&gate).status==S::admitted,"seed rollover");
+    expect(bounded(build({0,1})).status==S::admitted&&receiver.highest(Type::command)->generation==1,
+        "new generation admitted");
+    expect(bounded(build({65535,0})).status==S::authenticated_duplicate,"previous generation duplicate");
+    expect(bounded(build({128,1})).status==S::rejected,"far forward rejected");
 }
-int main(){try{exercise();std::cout<<"mssv session receive tests: ok\n";return 0;}
+}
+int main(){try{exercise();bounded_candidates();std::cout<<"mssv session receive tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

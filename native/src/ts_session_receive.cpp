@@ -49,4 +49,18 @@ SessionReceiveResult SessionReceiver::receive(std::uint32_t candidate_generation
         return {ReceiveStatus::rejected,{}};
     return {ReceiveStatus::admitted,packet};
 }
+
+SessionReceiveResult SessionReceiver::receive_bounded(
+    std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
+    std::uint16_t forward_limit,std::uint16_t backward_limit,
+    ReceiveAdmission admit,void* context) noexcept
+{
+    if(!ready()||!admit)return {};
+    const auto view=parse_datagram(direction_,raw);
+    if(!view||view->header.type==Type::init1||view->header.has(Flag::unencrypted))return {};
+    const auto candidate=bounded_receive_candidate(highest(view->header.type),
+        view->header.packet_id,forward_limit,backward_limit);
+    if(!candidate)return {};
+    return receive(candidate->generation,raw,scratch,admit,context);
+}
 } // namespace mssv::ts

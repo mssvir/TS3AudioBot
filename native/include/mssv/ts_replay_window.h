@@ -58,5 +58,33 @@ private:
     std::uint64_t highest_=0;
     std::bitset<Width> seen_{};
 };
+
+// Select a single candidate relative to the last ADMITTED authenticated
+// sequence. Bounds below half the 16-bit modulus remove ambiguity; this
+// is a provisional receive policy, not the managed GenerationWindow.
+// Untrusted packet IDs cannot mutate state or select arbitrary generations.
+// First packet must be near generation-zero start. No wrap at uint32 max.
+[[nodiscard]] inline constexpr std::optional<Sequence> bounded_receive_candidate(
+    std::optional<Sequence> highest,std::uint16_t wire_id,
+    std::uint16_t forward_limit,std::uint16_t backward_limit) noexcept
+{
+    if(forward_limit>32767||backward_limit>32767)return std::nullopt;
+    if(!highest)return wire_id<=forward_limit?
+        std::optional<Sequence>{Sequence{wire_id,0}}:std::nullopt;
+    constexpr std::uint64_t maximum=(std::uint64_t{1}<<48)-1;
+    const auto absolute=(static_cast<std::uint64_t>(highest->generation)<<16)|highest->id;
+    const auto forward=static_cast<std::uint16_t>(wire_id-highest->id);
+    std::uint64_t candidate=absolute;
+    if(forward<=forward_limit){
+        if(forward>maximum-absolute)return std::nullopt;
+        candidate+=forward;
+    }else{
+        const auto backward=static_cast<std::uint16_t>(highest->id-wire_id);
+        if(backward>backward_limit||backward>absolute)return std::nullopt;
+        candidate-=backward;
+    }
+    return Sequence{static_cast<std::uint16_t>(candidate&0xffffu),
+        static_cast<std::uint32_t>(candidate>>16)};
+}
 } // namespace mssv::ts
 #endif

@@ -36,6 +36,13 @@ public:
     [[nodiscard]] SessionReceiveResult receive(std::uint32_t candidate_generation,
         std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
         ReceiveAdmission admit,void* context) noexcept;
+    // Optional bounded generation selection from this lane's admitted
+    // high-water mark. Caller still enforces peer/phase and command
+    // reorder policy. One EAX attempt; no generation search or fallback.
+    [[nodiscard]] SessionReceiveResult receive_bounded(
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        std::uint16_t forward_limit,std::uint16_t backward_limit,
+        ReceiveAdmission admit,void* context) noexcept;
     [[nodiscard]] std::optional<Sequence> highest(Type type) const noexcept;
 private:
     Direction direction_=Direction::server_to_client;
