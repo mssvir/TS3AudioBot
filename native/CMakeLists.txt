@@ -168,6 +168,10 @@ add_executable(mssv_ts_packet_tests tests/ts_packet_tests.cpp)
 target_include_directories(mssv_ts_packet_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND MSSV_TEST_TARGETS mssv_ts_packet_tests)
 
+add_executable(mssv_ts_receive_window_tests tests/ts_receive_window_tests.cpp)
+target_include_directories(mssv_ts_receive_window_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_receive_window_tests)
+
 foreach(test_target IN LISTS MSSV_TEST_TARGETS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -179,6 +183,7 @@ foreach(test_target IN LISTS MSSV_TEST_TARGETS)
     endif()
 endforeach()
 
+add_test(NAME mssv_ts_receive_window_tests COMMAND mssv_ts_receive_window_tests)
 add_test(NAME mssv_ts_packet_tests COMMAND mssv_ts_packet_tests)
 add_test(NAME mssv_audio_packet_scheduler_tests COMMAND mssv_audio_packet_scheduler_tests)
 add_test(NAME mssv_process_supervision_tests COMMAND mssv_process_supervision_tests)
