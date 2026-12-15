@@ -14,17 +14,18 @@ namespace mssv::ts {
 // fragments whose generation has been independently verified by the caller.
 // The first and last fragments carry Fragmented; middle fragments do not.
 // The first packet's flags/header survive reassembly as in managed TSLib.
+struct CommandFragment {
+    Header header{};
+    std::uint32_t generation = 0;
+    std::size_t size = 0;
+    std::array<std::uint8_t, normal_outgoing_limit - mac_size - 3> data{};
+};
 class CommandAssembly final {
 public:
     static constexpr std::size_t window_size = 128;
     static constexpr std::size_t fragment_capacity = normal_outgoing_limit - mac_size - 3;
     static constexpr std::size_t message_capacity = window_size * fragment_capacity;
-    struct Fragment {
-        Header header{};
-        std::uint32_t generation = 0;
-        std::size_t size = 0;
-        std::array<std::uint8_t, fragment_capacity> data{};
-    };
+    using Fragment = CommandFragment;
     using Queue = CommandReceiveQueue<Fragment, window_size>;
     enum class Input { accepted, duplicate, old, outside, invalid, exhausted };
     struct Received { Input state; bool ack; };
@@ -100,7 +101,8 @@ public:
         Fragment fragment{};
         for (std::size_t i = 0; i < count; ++i) {
             if (!queue_.pop(fragment)) return {Output::failed};
-            std::copy_n(fragment.data.begin(), fragment.size, output.begin() + offset);
+            if (fragment.size != 0)
+                std::copy_n(fragment.data.begin(), fragment.size, output.begin() + offset);
             offset += fragment.size;
         }
         return {Output::ready, first_header, generation, total, compressed};
