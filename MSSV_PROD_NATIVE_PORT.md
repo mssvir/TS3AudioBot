@@ -162,3 +162,8 @@ Added the managed SRTT/RTTVAR formula (alpha 1/8, beta 1/4, 100 ms clock floor, 
 ## Optional adaptive retransmission (source only)
 
 Wired the RTT estimator into an explicit adaptive mode of the command retransmission queue, preserving fixed-interval default behavior. Timestamped authenticated ACKs update RTT only for packets never retransmitted (Karn ambiguity avoidance, intentional difference from managed last-send RTT). Retry deadlines are derived from the connection-wide estimator; successful retransmission applies legacy capped backoff. Tests cover adaptive deadline, ACK sampling, ambiguous ACK suppression and reset. Not yet compiled or validated; no live protocol activation.
+
+
+## Native cryptographic primitives (source only)
+
+Added optional OpenSSL 3 Crypto component implementing AES-128 EAX with an 8-byte tag using library CMAC and CTR, checking tag in constant time before decrypting; no handwritten AES implementation. Session material follows managed alpha/beta/shared-secret XOR, SHA-1 fake signature and SHA-256 direction/type/generation derivation with packet-ID XOR. No caching yet, deliberately avoiding the managed cache-index collision; strict alpha length and explicit reset on invalid inputs. Known EAX vectors plus tamper/short-buffer and derivation separation fixtures added. This is not a secure channel: no packet integration, dummy handshake, server proof, identity, replay handling or negotiated keys yet. OpenSSL may allocate internally. No installed dependency changes allowed; optional CMake flag defaults off and must be explicitly enabled by authorized validation. Not yet compiled or tested.
