@@ -155,10 +155,10 @@ void test_exit_result()
     int32_t kind = -1, value = -1;
     expect(mssv_session_exit_result(nullptr, &kind, &value) == -1 &&
         kind == MSSV_SESSION_EXIT_UNKNOWN && value == 0, "null exit result");
-    const auto exercise = [](const char* command, int32_t expected_kind, int32_t expected_value) {
+    const auto exercise = [](const char* executable, const char* const* args, uint32_t count,
+                             int32_t expected_kind, int32_t expected_value) {
         mssv_process_session* raw = nullptr;
-        const char* args[] = {"-c", command};
-        expect(mssv_session_open("/bin/sh", args, 2, &raw, nullptr, nullptr)
+        expect(mssv_session_open(executable, args, count, &raw, nullptr, nullptr)
             == MSSV_SESSION_STARTED, "exit fixture starts");
         Session session(raw, mssv_session_destroy);
         int32_t k = -1, v = -1;
@@ -168,15 +168,24 @@ void test_exit_result()
         while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds{5});
         expect(mssv_session_poll_exit(raw) == 1, "exit fixture finalized");
-        expect(mssv_session_exit_result(raw, &k, &v) == 1 && k == expected_kind &&
-            v == expected_value, "actual exit status");
+        const auto known = mssv_session_exit_result(raw, &k, &v);
+        if (known != 1 || k != expected_kind || v != expected_value) {
+            std::cerr << "exit fixture: known=" << known << " kind=" << k << " value=" << v
+                << " expected_kind=" << expected_kind << " expected_value=" << expected_value << '\n';
+            throw std::runtime_error("actual exit status");
+        }
         expect(mssv_session_stop(raw, 0, 0) == 0 &&
             mssv_session_exit_result(raw, &k, &v) == 1 && k == expected_kind &&
             v == expected_value, "natural result survives idempotent stop");
     };
-    exercise("exit 0", MSSV_SESSION_EXIT_CODE, 0);
-    exercise("exit 7", MSSV_SESSION_EXIT_CODE, 7);
-    exercise("kill -TERM $", MSSV_SESSION_EXIT_SIGNAL, SIGTERM);
+    const char* zero[] = {"-c", "exit 0"};
+    const char* nonzero[] = {"-c", "exit 7"};
+    const char* signaled[] = {"--signal-fixture"};
+    exercise("/bin/sh", zero, 2, MSSV_SESSION_EXIT_CODE, 0);
+    exercise("/bin/sh", nonzero, 2, MSSV_SESSION_EXIT_CODE, 7);
+    // Use this test binary directly, not shell PID expansion or inherited
+    // catchable signal dispositions. SIGKILL cannot be blocked or ignored.
+    exercise("/proc/self/exe", signaled, 1, MSSV_SESSION_EXIT_SIGNAL, SIGKILL);
 }
 
 void test_stop()
@@ -245,8 +254,12 @@ void test_session_quota()
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--signal-fixture") {
+        (void)raise(SIGKILL);
+        return 125; // If signaling unexpectedly fails, never report success.
+    }
     try {
         expect(mssv_session_abi_version() == MSSV_SESSION_ABI_VERSION, "ABI version");
         test_invalid_and_missing();
