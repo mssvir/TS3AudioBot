@@ -8,6 +8,7 @@
 #include "mssv/ts_notification_dispatch.h"
 #include "mssv/ts_command_response.h"
 #include "mssv/ts_text_message.h"
+#include "mssv/ts_client_event.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -411,6 +412,38 @@ void typed_text_messages()
         expect(!parse_text_message(wire),"invalid typed text message");
 }
 
+
+void typed_client_events()
+{
+    using K=ClientEventKind;
+    const auto enter=parse_client_event(R"(notifycliententerview cfid=0 ctid=18446744073709551615 clid=42 reasonid=0 client_nickname=New\sUser client_unique_identifier=abc=)");
+    expect(enter&&enter->kind==K::enter&&enter->client_id==42&&enter->source_channel==0&&
+        enter->target_channel==std::numeric_limits<std::uint64_t>::max()&&enter->reason==0&&
+        enter->nickname==R"(New\sUser)"&&enter->uid=="abc=","typed enter event");
+    const auto move=parse_client_event("notifyclientmoved clid=65535 ctid=42 reasonid=1 invokerid=17 invokername=x");
+    expect(move&&move->kind==K::move&&move->client_id==65535&&move->target_channel==42&&
+        !move->source_channel&&move->invoker_id==17&&move->invoker_name=="x","typed move event");
+    const auto leave=parse_client_event(R"(notifyclientleftview clid=1 cfid=42 ctid=0 reasonid=8 reasonmsg=bye\snow)");
+    expect(leave&&leave->kind==K::leave&&leave->target_channel==0&&leave->reason_message==R"(bye\snow)",
+        "typed leave event with zero target");
+    const auto minimal=parse_client_event("notifyclientleftview clid=2");
+    expect(minimal&&!minimal->target_channel&&!minimal->reason,"optional leave metadata");
+    for(const auto wire:{
+        "notifyclientmoved clid=0 ctid=1",
+        "notifyclientmoved clid=65536 ctid=1",
+        "notifyclientmoved clid=1",
+        "notifycliententerview clid=1",
+        "notifyclientmoved clid=1 ctid=18446744073709551616",
+        "notifyclientmoved clid=1 ctid=-1",
+        "notifyclientmoved clid=1 ctid=2x",
+        "notifyclientmoved clid=1 ctid=2 reasonid=2147483648",
+        "notifyclientmoved clid=1 ctid=2 invokerid=65536",
+        "notifyclientleftview clid=1|clid=2",
+        "notifyclientleftview clid=1 -foo",
+        "notifyclientupdated clid=1 ctid=2"})
+        expect(!parse_client_event(wire),"invalid typed client event");
+}
+
 void response_lane()
 {
     using P=ResponsePhase;using R=ResponseInput;
@@ -483,5 +516,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
