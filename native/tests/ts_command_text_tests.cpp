@@ -1,5 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_command_text.h"
+#include "mssv/ts_client_commands.h"
+#include <limits>
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -138,6 +140,48 @@ void multi_serialization()
     const std::array<CommandColumn,1> big_column{{{"msg",big_values}}};
     expect(!build_multi_command_text("cmd",{},big_column,{},out)&&out==canary,"text cap");
 }
+void client_commands()
+{
+    ClientInitFields init{};
+    init.nickname="Radio Bot";init.version="3.5.6";init.platform="Linux";
+    init.output_hardware=false;init.default_channel="/Music";
+    init.server_password_hash="AA+/=";init.version_sign="AB/C=";
+    init.key_offset=std::numeric_limits<std::uint64_t>::max();init.hwid="uid==";
+    std::array<char,1024> out{};
+    out.fill('x');
+    const auto n=build_clientinit_command(init,out);
+    const std::string_view expected=
+        R"(clientinit client_nickname=Radio\sBot client_version=3.5.6 client_platform=Linux)"
+        R"( client_input_hardware=1 client_output_hardware=0 client_default_channel=\/Music)"
+        R"( client_default_channel_password= client_server_password=AA+\/= client_meta_data=)"
+        R"( client_version_sign=AB\/C= client_key_offset=18446744073709551615)"
+        R"( client_nickname_phonetic= client_default_token= hwid=uid==)";
+    expect(n==expected.size()&&std::string_view(out.data(),*n)==expected&&out[*n]=='x',
+        "clientinit managed field order and unsigned offset");
+    ParsedCommandText parsed{};
+    expect(parse_command_text(std::string_view(out.data(),*n),CommandTextKind::named,parsed)&&
+        parsed.name=="clientinit"&&parsed.row_count==1&&parsed.field_count==14&&
+        parsed.fields[6].value.empty(),"clientinit lexical roundtrip");
+    out.fill('x');const auto canary=out;
+    expect(!build_clientinit_command(init,std::span{out}.first(*n-1))&&out==canary,"short init atomic");
+    init.nickname=std::string_view("a\0b",3);
+    expect(!build_clientinit_command(init,out)&&out==canary,"invalid nickname atomic");
+    init.nickname="bot";init.key_offset=0;
+    const auto zero=build_clientinit_command(init,out);
+    expect(zero&&std::string_view(out.data(),*zero).find(" client_key_offset=0 ")!=std::string_view::npos,
+        "zero key offset");
+    const auto quit=build_clientdisconnect_command(DisconnectReason::left_server,"Bye | all",out);
+    expect(quit&&std::string_view(out.data(),*quit)==R"(clientdisconnect reasonid=8 reasonmsg=Bye\s\p\sall)",
+        "managed voluntary disconnect");
+    const auto empty=build_clientdisconnect_command(DisconnectReason::socket_error,"",out);
+    expect(empty&&std::string_view(out.data(),*empty)=="clientdisconnect reasonid=1000 reasonmsg=",
+        "known reason and empty message");
+    out.fill('x');
+    expect(!build_clientdisconnect_command(static_cast<DisconnectReason>(12),"bye",out)&&out==canary,
+        "unknown reason atomic");
+    expect(!build_clientdisconnect_command(DisconnectReason::left_server,"bye",std::span{out}.first(1))&&
+        out==canary,"short disconnect atomic");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -178,5 +222,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
