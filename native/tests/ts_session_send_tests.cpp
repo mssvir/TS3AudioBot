@@ -40,6 +40,36 @@ void voice_staging()
     expect(sender.mark_sent()&&sender.stage(Type::command,0x20,7,audio)&&
         sender.pending()->sequence.id==2,"command lane unchanged");
 }
+void control_staging()
+{
+    SessionSender sender;CryptoMaterial receiver;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const auto dir=Direction::client_to_server;
+    expect(!sender.stage_ping(7),"inactive control");
+    expect(sender.initialize(dir,SendStart::modern_client,alpha,beta,shared)&&
+        receiver.initialize(alpha,beta,shared),"control init");
+    expect(sender.stage_ping(7),"ping stage");
+    const auto p=sender.pending();
+    const auto decoded=open_plain_packet(receiver,dir,p->wire);
+    expect(decoded&&decoded->header.type==Type::ping&&decoded->payload.empty()&&
+        p->sequence.id==0&&!sender.stage_ack_low(7,42),"ping immutable pending");
+    expect(sender.mark_sent(),"ping committed");
+    DatagramView incoming{{42,0,Type::ping,static_cast<std::uint8_t>(Flag::unencrypted)},{},{},{}};
+    incoming.header.flags=0;
+    expect(!sender.stage_pong(7,incoming),"invalid ping flags");
+    incoming.header.flags=static_cast<std::uint8_t>(Flag::unencrypted);
+    expect(sender.stage_pong(7,incoming),"pong stage");
+    const auto pong=sender.pending();
+    const auto echo=open_plain_packet(receiver,dir,pong->wire);
+    expect(echo&&echo->header.type==Type::pong&&echo->payload.size()==2&&
+        read_be16(echo->payload.data())==42&&pong->sequence.id==0,"pong wire");
+    expect(sender.mark_sent()&&sender.stage_ack_low(7,0xabcd),"ack-low stage");
+    const auto ack=open_plain_packet(receiver,dir,sender.pending()->wire);
+    expect(ack&&ack->header.type==Type::ack_low&&ack->payload.size()==2&&
+        read_be16(ack->payload.data())==0xabcd,"ack-low wire");
+    expect(sender.mark_sent()&&sender.stage_ping(7)&&sender.pending()->sequence.id==1,"ping lane");
+}
 void exercise()
 {
     SessionSender sender;CryptoMaterial receiver;
@@ -77,5 +107,5 @@ void exercise()
     sender.reset();expect(!sender.ready()&&!sender.pending(),"teardown");
 }
 }
-int main(){try{voice_staging();exercise();std::cout<<"mssv session send tests: ok\n";return 0;}
+int main(){try{voice_staging();control_staging();exercise();std::cout<<"mssv session send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

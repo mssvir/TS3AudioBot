@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_session_send.h"
+#include "mssv/ts_rtt.h"
 #include <openssl/crypto.h>
 
 namespace mssv::ts {
@@ -84,6 +85,29 @@ bool SessionSender::stage_group_whisper(std::uint16_t client_id,VoiceCodec codec
     const auto size=build_group_whisper_payload(0,codec,type,target,target_id,audio,payload);
     return size&&stage_voice_bytes(Type::voice_whisper,static_cast<std::uint8_t>(Flag::new_protocol),
         client_id,std::span{payload}.first(*size));
+}
+bool SessionSender::stage_control(Type type,std::uint16_t client_id,
+    std::span<const std::uint8_t> payload) noexcept
+{
+    if(!ready()||size_||(direction_==Direction::server_to_client&&client_id!=0))return false;
+    const auto seq=sequences_.take(type);
+    if(!seq){reset();return false;}
+    const Header header{seq->id,client_id,type,static_cast<std::uint8_t>(Flag::unencrypted)};
+    const auto size=seal_plain_packet(material_,direction_,header,payload,wire_);
+    if(!size){reset();return false;}
+    size_=*size;header_=header;sequence_=*seq;return true;
+}
+bool SessionSender::stage_ping(std::uint16_t client_id) noexcept
+{return stage_control(Type::ping,client_id,{});}
+bool SessionSender::stage_pong(std::uint16_t client_id,const DatagramView& ping) noexcept
+{
+    const auto payload=make_pong_payload(ping);
+    return payload&&stage_control(Type::pong,client_id,*payload);
+}
+bool SessionSender::stage_ack_low(std::uint16_t client_id,std::uint16_t acknowledged_id) noexcept
+{
+    const auto payload=encode_ack(acknowledged_id);
+    return stage_control(Type::ack_low,client_id,payload);
 }
 std::optional<StagedPacket> SessionSender::pending() const noexcept
 {

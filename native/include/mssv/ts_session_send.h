@@ -44,12 +44,19 @@ public:
     [[nodiscard]] bool stage_group_whisper(std::uint16_t client_id,VoiceCodec codec,
         WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
         std::span<const std::uint8_t> audio) noexcept;
+    // Explicit cleartext control packets. Owner enforces active session,
+    // endpoint, rate/phase checks and records ping time after send.
+    [[nodiscard]] bool stage_ping(std::uint16_t client_id) noexcept;
+    [[nodiscard]] bool stage_pong(std::uint16_t client_id,const DatagramView& ping) noexcept;
+    [[nodiscard]] bool stage_ack_low(std::uint16_t client_id,std::uint16_t acknowledged_id) noexcept;
     [[nodiscard]] std::optional<StagedPacket> pending() const noexcept;
     [[nodiscard]] bool mark_sent() noexcept;
 private:
     [[nodiscard]] bool can_stage_voice() const noexcept;
     [[nodiscard]] bool stage_voice_bytes(Type type,std::uint8_t flags,std::uint16_t client_id,
         std::span<std::uint8_t> payload) noexcept;
+    [[nodiscard]] bool stage_control(Type type,std::uint16_t client_id,
+        std::span<const std::uint8_t> payload) noexcept;
     void clear_pending() noexcept;
     CryptoMaterial material_;
     OutgoingSequences sequences_;

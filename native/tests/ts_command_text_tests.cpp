@@ -6,6 +6,7 @@
 #include "mssv/ts_command_requests.h"
 #include "mssv/ts_client_lifecycle.h"
 #include "mssv/ts_notification_dispatch.h"
+#include "mssv/ts_command_response.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -379,6 +380,38 @@ void notification_dispatch()
     dispatcher.clear();
     expect(dispatcher.dispatch("notifytextmessage msg=hi")==D::unhandled,"clear");
 }
+void response_lane()
+{
+    using P=ResponsePhase;using R=ResponseInput;
+    std::array<char,64> body{},wire{};
+    CommandResponse lane(body);
+    const auto request=lane.prepare("whoami",{},10,0,100,wire);
+    expect(request&&request->request.code==1&&lane.phase()==P::reserved&&
+        !lane.prepare("whoami",{},11,0,100,wire),"exclusive response lane");
+    expect(lane.mark_admitted()&&!lane.cancel_unsent(),"admitted cannot cancel");
+    expect(lane.receive("clid=42",10).kind==R::body&&
+        lane.receive("notifytextmessage msg=hi",11).kind==R::unrelated,"body and notification");
+    const auto done=lane.receive("error id=0 msg=ok return_code=1",12);
+    expect(done.kind==R::completed&&done.request&&done.request->token==10&&done.body=="clid=42"&&
+        done.error&&done.error->ok()&&lane.phase()==P::idle,"correlated body");
+    const auto second=lane.prepare("whoami",{},20,13,10,wire);
+    expect(second&&second->request.code==2&&lane.mark_admitted(),"next request");
+    expect(lane.receive("error id=1 msg=fail",14).kind==R::unsolicited,"unsolicited error");
+    expect(lane.expire(23)->token==20&&lane.phase()==P::desynchronized&&
+        !lane.prepare("whoami",{},30,24,10,wire),"timeout isolates late body");
+    expect(lane.receive("clid=old",24).kind==R::desynchronized,"late response refused");
+    (void)lane.reset_disconnected();
+    expect(lane.prepare("whoami",{},30,0,10,wire).has_value()&&
+        lane.cancel_unsent()->token==30,"cancel unsent");
+    expect(lane.prepare("whoami",{},40,0,10,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive("x=1",1).kind==R::body&&lane.receive("x=2",2).kind==R::desynchronized,
+        "multiple body records fail closed");
+    (void)lane.reset_disconnected();
+    expect(lane.prepare("whoami",{},50,0,10,wire).has_value()&&lane.mark_admitted(),"reset");
+    const auto mismatch=lane.receive("error id=0 msg=ok return_code=9",1);
+    expect(mismatch.kind==R::desynchronized&&mismatch.request&&mismatch.request->token==50,
+        "wrong terminal code cannot complete another request");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -419,5 +452,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
