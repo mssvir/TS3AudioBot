@@ -2,6 +2,7 @@
 #include "mssv/ts_command_text.h"
 #include "mssv/ts_client_commands.h"
 #include "mssv/ts_command_error.h"
+#include "mssv/ts_notification.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -252,6 +253,40 @@ void shared_rows()
     expect(parse_command_text(wire,kind,parsed)&&shared_command_prefix(parsed)==1&&
         !expand_shared_command_row(parsed,1,row)&&unchanged(),"expanded field cap atomic");
 }
+void notification_classification()
+{
+    using K=IncomingCommandKind;using N=NotificationKind;
+    ParsedCommandText parsed{};
+    for(const auto& entry:notification_names){
+        expect(notification_kind(entry.wire)==entry.kind,"managed table lookup");
+        const auto result=classify_incoming_command(entry.wire,parsed);
+        expect(result.notification==entry.kind&&parsed.name==entry.wire&&
+            result.kind==(entry.kind==N::CommandError?K::command_error:K::notification),
+            "all known names classified");
+    }
+    auto result=classify_incoming_command("notifytextmessage invokerid=12 msg=hi",parsed);
+    expect(result.kind==K::notification&&result.notification==N::TextMessage&&
+        parsed.field_count==2,"notification payload");
+    result=classify_incoming_command("initivexpand2 beta=abc",parsed);
+    expect(result.kind==K::notification&&result.notification==N::InitIvExpand2,"handshake type");
+    result=classify_incoming_command("error id=0 msg=ok return_code=7",parsed);
+    expect(result.kind==K::command_error&&result.notification==N::CommandError,"error routing class");
+    result=classify_incoming_command("clid=1|clid=2",parsed);
+    expect(result.kind==K::response&&parsed.row_count==2&&parsed.name.empty(),"response without spaces");
+    result=classify_incoming_command(" ",parsed);
+    expect(result.kind==K::response&&parsed.row_count==0,"empty response");
+    result=classify_incoming_command("notifyfuture field=value",parsed);
+    expect(result.kind==K::unknown_notification&&result.notification==N::Unknown&&
+        parsed.name=="notifyfuture","unknown is not response");
+    const std::array<std::string_view,7> bad{
+        "Notifytextmessage msg=hi","notifytextmessage -uid","error id=0 msg=bad\\q",
+        "clid=1||clid=2","|a=b","notifyclientmoved clid=1 clid=2","a=\xed\xa0\x80"};
+    for(const auto wire:bad){
+        const auto invalid=classify_incoming_command(wire,parsed);
+        expect(invalid.kind==K::invalid&&parsed.name.empty()&&parsed.row_count==0&&
+            parsed.field_count==0&&parsed.option_count==0,"invalid incoming clears output");
+    }
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -292,5 +327,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
