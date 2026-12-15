@@ -34,9 +34,22 @@ void exercise()
     expect(q.insert({Type::voice,0},bytes,0) == Q::Insert::invalid, "not reliable voice");
     expect(q.insert(a,{},0) == Q::Insert::invalid, "empty");
 }
+void adaptive(){
+    Q q(true);
+    const Q::Key a{Type::command,7};
+    const std::array<std::uint8_t,1> data{1};
+    expect(q.insert(a,data,0)==Q::Insert::accepted && q.acknowledge(Type::ack,7,200),"first RTT");
+    expect(q.current_retry_ms()==1600,"adaptive interval");
+    expect(q.insert(a,data,200)==Q::Insert::accepted && q.poll(1799).action==Q::Action::wait,"adaptive wait");
+    expect(q.poll(1800).action==Q::Action::resend && q.mark_sent(a,1800),"adaptive retry");
+    expect(q.current_retry_ms()==1000,"legacy capped backoff");
+    expect(q.acknowledge(Type::ack,7,1900) && q.current_retry_ms()==1000,"ambiguous ACK not sampled");
+    q.reset();
+    expect(q.current_retry_ms()==1000 && q.count()==0,"adaptive reset");
+}
 }
 int main()
 {
-    try { exercise(); std::cout << "mssv TeamSpeak retransmission tests: ok\n"; return 0; }
+    try { exercise(); adaptive(); std::cout << "mssv TeamSpeak retransmission tests: ok\n"; return 0; }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

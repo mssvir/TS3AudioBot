@@ -157,3 +157,8 @@ Added an additive native validation ABI and an NUnit parity test requiring the p
 ## RTT/RTO estimator and connection clock (source only)
 
 Added the managed SRTT/RTTVAR formula (alpha 1/8, beta 1/4, 100 ms clock floor, 1 s initial RTO and legacy retry cap) in bounded integer microseconds; not bit-exact to managed float/tick arithmetic. Added an authenticated-activity idle clock with 30 s timeout and 1 s post-crypto ping, transport-acceptance tracking and no catch-up burst. Exact deadline comparisons and no catch-up policy are deliberate deviations. Unit vectors cover initialization, smoothing, backoff, timeout and clock regression. These primitives are not yet wired into retransmission/UDP or handshake. Not yet compiled or executed.
+
+
+## Optional adaptive retransmission (source only)
+
+Wired the RTT estimator into an explicit adaptive mode of the command retransmission queue, preserving fixed-interval default behavior. Timestamped authenticated ACKs update RTT only for packets never retransmitted (Karn ambiguity avoidance, intentional difference from managed last-send RTT). Retry deadlines are derived from the connection-wide estimator; successful retransmission applies legacy capped backoff. Tests cover adaptive deadline, ACK sampling, ambiguous ACK suppression and reset. Not yet compiled or validated; no live protocol activation.

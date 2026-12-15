@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_RETRANSMIT_H
 #define MSSV_TS_RETRANSMIT_H
 #include "mssv/ts_packet.h"
+#include "mssv/ts_rtt.h"
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -30,7 +31,14 @@ public:
         std::span<const std::uint8_t> bytes{};
         std::optional<std::uint64_t> deadline_ms;
     };
+    // Fixed interval remains the default until live compatibility is proven.
+    // Adaptive mode uses the connection-wide managed estimator and backoff.
+    explicit RetransmitQueue(bool adaptive = false) noexcept : adaptive_(adaptive) {}
     [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] std::uint64_t current_retry_ms() const noexcept
+    {
+        return adaptive_ ? (rtt_.timeout_us()+999)/1000 : retry_ms;
+    }
     // Register only after the initial send was accepted by transport.
     [[nodiscard]] Insert insert(Key key, std::span<const std::uint8_t> sealed,
                                 std::uint64_t now_ms) noexcept
@@ -44,6 +52,7 @@ public:
             s.used = true; s.key = key; s.size = sealed.size();
             std::copy(sealed.begin(), sealed.end(), s.bytes.begin());
             s.first = s.last = now_ms;
+            s.retried = false;
             ++count_;
             return Insert::accepted;
         }
@@ -55,6 +64,18 @@ public:
         auto* s = find({ack_type == Type::ack ? Type::command : Type::command_low, id});
         if (!s) return false;
         s->used = false; s->size = 0; --count_;
+        return true;
+    }
+    // Timestamped ACK updates RTT only when the original send was not
+    // retransmitted (Karn ambiguity avoidance). Legacy ACK without a time
+    // still removes the entry but cannot contribute an RTT sample.
+    [[nodiscard]] bool acknowledge(Type ack_type, std::uint16_t id, std::uint64_t now_ms) noexcept
+    {
+        if (!valid_time(now_ms) || (ack_type != Type::ack && ack_type != Type::ack_low)) return false;
+        auto* s = find({ack_type == Type::ack ? Type::command : Type::command_low, id});
+        if (!s || now_ms - s->first >= timeout_ms) return false;
+        if (adaptive_ && !s->retried) (void)rtt_.sample((now_ms-s->first)*1000);
+        s->used=false; s->size=0; --count_;
         return true;
     }
     // Inspect only. A blocked send does not move its retry deadline.
@@ -71,7 +92,7 @@ public:
         for (std::size_t n = 0; n < Capacity; ++n) {
             const auto& s = slots_[(cursor_ + n) % Capacity];
             if (!s.used) continue;
-            const auto due = std::min(s.last + retry_ms, s.first + timeout_ms);
+            const auto due = s.last + std::min(current_retry_ms(), timeout_ms - (s.last-s.first));
             if (now_ms >= due)
                 return {Action::resend, s.key, {s.bytes.data(), s.size}, due};
             if (!deadline || due < *deadline) deadline = due;
@@ -83,15 +104,18 @@ public:
     {
         if (!valid_time(now_ms)) return false;
         auto* s = find(key);
-        if (!s || now_ms - s->last < retry_ms || now_ms - s->first >= timeout_ms) return false;
+        if (!s || now_ms - s->last < current_retry_ms() || now_ms - s->first >= timeout_ms) return false;
         s->last = now_ms;
+        s->retried = true;
+        if (adaptive_) rtt_.backoff();
         cursor_ = (static_cast<std::size_t>(s - slots_.data()) + 1) % Capacity;
         return true;
     }
-    void reset() noexcept { slots_ = {}; count_ = cursor_ = 0; seen_ = false; last_now_ = 0; }
+    void reset() noexcept { slots_ = {}; count_ = cursor_ = 0; seen_ = false; last_now_ = 0; rtt_.reset(); }
 private:
     struct Slot {
         bool used = false;
+        bool retried = false;
         Key key{Type::command,0};
         std::array<std::uint8_t, normal_outgoing_limit> bytes{};
         std::size_t size = 0;
@@ -111,6 +135,8 @@ private:
         return true;
     }
     std::array<Slot,Capacity> slots_{};
+    RttEstimator rtt_;
+    bool adaptive_ = false;
     std::size_t count_ = 0, cursor_ = 0;
     bool seen_ = false;
     std::uint64_t last_now_ = 0;
