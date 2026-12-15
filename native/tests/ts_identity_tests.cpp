@@ -129,6 +129,41 @@ void exercise()
     std::array<char,513> oversized{};oversized.fill('A');
     expect(!imported.import_identity_string(std::string_view(oversized.data(),oversized.size()),offsets),
         "oversized identity rejected");
+    // Independent SHA1(public base64 + decimal offset) known answers.
+    expect(a.security_level(0)==4&&a.security_level(1)==1&&a.security_level(2)==0&&
+        a.security_level(9)==5&&a.security_level(184)==9&&a.security_level(UINT64_MAX)==1,
+        "security level exact LSB-first vectors");
+    using Search=SecuritySearchStatus;
+    IdentityOffsets search{};
+    auto result=a.improve_security(search,4,0);
+    expect(result.status==Search::reached&&result.level==4&&result.attempts==0,
+        "already sufficient security");
+    result=a.improve_security(search,5,0);
+    expect(result.status==Search::budget_exhausted&&result.attempts==0&&search.last_checked==0,
+        "zero budget");
+    result=a.improve_security(search,5,4);
+    expect(result.status==Search::budget_exhausted&&result.level==4&&result.attempts==4&&
+        search.valid==0&&search.last_checked==4,"bounded partial search");
+    std::stop_source cancellation;cancellation.request_stop();
+    result=a.improve_security(search,5,6,cancellation.get_token());
+    expect(result.status==Search::cancelled&&result.attempts==0&&search.last_checked==4&&search.valid==0,
+        "pre-cancelled search preserves cursor");
+    result=a.improve_security(search,5,6);
+    expect(result.status==Search::reached&&result.level==5&&result.attempts==6&&
+        search.valid==9&&search.last_checked==10,"resume reaches exact next offset");
+    result=a.improve_security(search,9,175);
+    expect(result.status==Search::reached&&result.level==9&&result.attempts==175&&
+        search.valid==184&&search.last_checked==185,"higher target deterministic improvement");
+    expect(a.improve_security(search,161,0).status==Search::invalid&&
+        a.improve_security(search,9,Identity::max_security_attempts+1).status==Search::invalid,
+        "invalid target or budget rejected");
+    IdentityOffsets final_offset{UINT64_MAX,UINT64_MAX};
+    result=a.improve_security(final_offset,2,2);
+    expect(result.status==Search::offset_exhausted&&result.attempts==1&&
+        final_offset.last_checked==UINT64_MAX,"offset exhaustion does not wrap");
+    Identity empty;
+    expect(!empty.security_level(0)&&empty.improve_security(search,1,1).status==Search::invalid,
+        "no key cannot score or improve");
     expect(b.generate()&&b.public_point(pb)&&pb!=pa,"generated identity");
     SharedSecret ab{},ba{};
     expect(a.legacy_shared_secret(pb,ab)&&b.legacy_shared_secret(pa,ba)&&ab==ba,"ECDH agreement");

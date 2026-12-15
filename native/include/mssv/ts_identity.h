@@ -6,6 +6,7 @@
 #include <span>
 #include <optional>
 #include <string_view>
+#include <stop_token>
 #include <openssl/types.h>
 
 namespace mssv::ts {
@@ -16,6 +17,12 @@ using ClientUid = std::array<char,28>;
 struct IdentityOffsets {
     std::uint64_t valid=0;
     std::uint64_t last_checked=0;
+};
+enum class SecuritySearchStatus { reached, budget_exhausted, cancelled, offset_exhausted, invalid, crypto_error };
+struct SecuritySearchResult {
+    SecuritySearchStatus status=SecuritySearchStatus::invalid;
+    unsigned level=0;
+    std::size_t attempts=0;
 };
 
 class Identity final {
@@ -41,6 +48,16 @@ public:
     // Failed imports clear the identity and offsets. Protect/wipe caller-owned secrets.
     [[nodiscard]] bool import_identity_string(std::string_view encoded,IdentityOffsets& offsets,
         std::uint64_t valid=0,std::uint64_t last_checked=0) noexcept;
+    // Legacy score: SHA1(public base64 + unsigned decimal offset), zero bits
+    // counted least-significant-bit first within each byte.
+    [[nodiscard]] std::optional<unsigned> security_level(std::uint64_t offset) const noexcept;
+    // Serialized owner only, outside the shared event loop. At most 4096
+    // candidate hashes (+ one initial score) per call; stop checked each step.
+    // last_checked is the next candidate, saturated on uint64 exhaustion.
+    // Do not resume after offset_exhausted. Offsets must belong to this key.
+    static constexpr std::size_t max_security_attempts=4096;
+    [[nodiscard]] SecuritySearchResult improve_security(IdentityOffsets& offsets,
+        unsigned target,std::size_t max_attempts,std::stop_token stop={}) const noexcept;
     [[nodiscard]] bool public_point(PublicPoint& out) const noexcept;
     [[nodiscard]] std::optional<std::size_t> public_der(std::span<std::uint8_t> out) const noexcept;
     [[nodiscard]] bool uid(ClientUid& out) const noexcept;

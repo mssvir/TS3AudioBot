@@ -10,6 +10,8 @@
 #include <openssl/params.h>
 #include <algorithm>
 #include <charconv>
+#include <bit>
+#include <limits>
 #include <memory>
 
 namespace mssv::ts {
@@ -99,6 +101,24 @@ std::optional<std::size_t> encode_base64(std::span<const std::uint8_t> input,
 }
 constexpr std::string_view identity_obfuscation_key=
     "b9dfaa7bee6ac57ac7b65f1094a1c155e747327bc2fe5d51c512023fe54a280201004e90ad1daaae1075d53b7d571c30e063b5a62a4a017bb394833aa0983e6e";
+// Reuse a public-key prefix; decimal offsets use at most 20 ASCII digits.
+using SecurityBuffer=std::array<char,128>;
+std::optional<unsigned> score_security(SecurityBuffer& input,std::size_t prefix,
+    std::uint64_t offset) noexcept
+{
+    const auto number=std::to_chars(input.data()+prefix,input.data()+input.size(),offset);
+    if(number.ec!=std::errc{})return std::nullopt;
+    const auto size=static_cast<std::size_t>(number.ptr-input.data());
+    SharedSecret digest{};
+    if(!hash1(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(input.data()),size),digest))return std::nullopt;
+    unsigned level=0;
+    for(const auto byte:digest){
+        if(byte==0){level+=8;continue;}
+        return level+static_cast<unsigned>(std::countr_zero(static_cast<unsigned>(byte)));
+    }
+    return level;
+}
 // P-256 coordinates fit short-form DER integers. Positive and minimal.
 std::size_t integer(std::span<const std::uint8_t,32> v,std::uint8_t* out) noexcept
 {
@@ -285,6 +305,40 @@ bool Identity::import_identity_string(std::string_view encoded,IdentityOffsets& 
     if(!decoded||!import_private_der(std::span{der.bytes}.first(*decoded)))return false;
     offsets={valid,std::max(valid,last_checked)};
     return true;
+}
+std::optional<unsigned> Identity::security_level(std::uint64_t offset) const noexcept
+{
+    SecurityBuffer input{};
+    const auto n=public_base64(std::span{input}.first(108));
+    if(!n)return std::nullopt;
+    return score_security(input,*n,offset);
+}
+SecuritySearchResult Identity::improve_security(IdentityOffsets& offsets,unsigned target,
+    std::size_t max_attempts,std::stop_token stop) const noexcept
+{
+    using Status=SecuritySearchStatus;
+    if(!ready()||target>160||max_attempts>max_security_attempts)return {Status::invalid,0,0};
+    if(stop.stop_requested())return {Status::cancelled,0,0};
+    SecurityBuffer input{};
+    const auto n=public_base64(std::span{input}.first(108));
+    if(!n)return {Status::crypto_error,0,0};
+    const auto initial=score_security(input,*n,offsets.valid);
+    if(!initial)return {Status::crypto_error,0,0};
+    auto best=*initial;
+    offsets.last_checked=std::max(offsets.valid,offsets.last_checked);
+    if(best>=target)return {Status::reached,best,0};
+    for(std::size_t attempts=0;attempts<max_attempts;++attempts){
+        if(stop.stop_requested())return {Status::cancelled,best,attempts};
+        const auto candidate=offsets.last_checked;
+        const auto level=score_security(input,*n,candidate);
+        if(!level)return {Status::crypto_error,best,attempts};
+        if(*level>best){best=*level;offsets.valid=candidate;}
+        const bool exhausted=candidate==std::numeric_limits<std::uint64_t>::max();
+        if(!exhausted)++offsets.last_checked;
+        if(best>=target)return {Status::reached,best,attempts+1};
+        if(exhausted)return {Status::offset_exhausted,best,attempts+1};
+    }
+    return {Status::budget_exhausted,best,max_attempts};
 }
 bool Identity::public_point(PublicPoint& out) const noexcept
 {
