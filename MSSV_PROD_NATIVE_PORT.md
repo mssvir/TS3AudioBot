@@ -127,3 +127,8 @@ Ported the managed GenerationWindow and RingQueue mapping for 16-bit packet IDs,
 ## Bounded reliable command retransmission (source only)
 
 Added storage for up to 128 already sealed outgoing command datagrams, preserving exact ciphertext across retries. The caller must authenticate ACKs and report actual transport acceptance. Normal and low command lanes use independent keys; this intentionally differs from the managed single dictionary and ignored incoming AckLow branch, pending live compatibility verification. Retry is a provisional fixed 1000 ms, absolute timeout 30 s; adaptive RTT/RTO, handshake retries and connection ping are not yet ported. Blocked writes do not advance retry deadlines; expired packets are reported to the owner rather than automatically removed. Tests cover capacity, lane separation, duplicate ACKs, exact bytes, fairness, retry and timeout. No network activity or compiled evidence yet.
+
+
+## Native UDP client transport (source only)
+
+Added Linux connected UDP socket ownership with IPv4/IPv6 endpoint support, nonblocking and close-on-exec flags, whole-datagram send, bounded receive and truncation detection. It filters other endpoints using the kernel's connected UDP behavior, not cryptographic authentication. DNS and peer selection remain external; no socket activity is performed until an explicit open. A loopback-only IPv4 fixture exercises exact payload, readiness, endpoint filtering, oversized input and cleanup. IPv6 behavior is not yet exercised; no real TeamSpeak server connection, protocol handshake or encryption. Not compiled/tested yet.

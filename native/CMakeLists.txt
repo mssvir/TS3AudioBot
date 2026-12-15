@@ -133,6 +133,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests mssv_native_audio_pipeline_tests mssv_ffmpeg_audio_pipeline_tests mssv_native_playback_session_tests mssv_playback_reactor_tests mssv_playback_poll_driver_tests)
     endif()
 
+    add_executable(mssv_ts_udp_socket_tests tests/ts_udp_socket_tests.cpp)
+    target_include_directories(mssv_ts_udp_socket_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_udp_socket_tests)
+
     add_executable(mssv_process_tree_fixture
         tests/process_tree_fixture.cpp
     )
@@ -197,6 +201,7 @@ add_test(NAME mssv_process_supervisor_failure_injection_tests COMMAND mssv_proce
 add_test(NAME mssv_process_supervision_metrics_tests COMMAND mssv_process_supervision_metrics_tests)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME mssv_ts_udp_socket_tests COMMAND mssv_ts_udp_socket_tests)
     add_test(NAME mssv_process_session_tests COMMAND mssv_process_session_tests)
     add_test(NAME mssv_pcm_processing_tests COMMAND mssv_pcm_processing_tests)
     add_test(NAME mssv_pcm_frame_tests COMMAND mssv_pcm_frame_tests)
