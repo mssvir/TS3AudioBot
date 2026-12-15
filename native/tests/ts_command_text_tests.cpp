@@ -92,6 +92,52 @@ void parsing()
     expect(parse_command_text(large,response,parsed)&&parsed.field_count==command_total_field_limit,"total field limit");
     expect(!parse_command_text(large+"|a=b",response,parsed),"total field overflow");
 }
+void multi_serialization()
+{
+    const std::array<CommandField,1> shared{{{"cid","42"}}};
+    const std::array<std::string_view,2> ids{"1","2"},values{"a b|c",""};
+    const std::array<CommandColumn,2> columns{{{"clid",ids},{"msg",values}}};
+    const std::array<std::string_view,2> options{"uid","away"};
+    std::array<char,256> out{};
+    out.fill('x');
+    const auto size=build_multi_command_text("cmd",shared,columns,options,out);
+    const std::string_view expected=R"(cmd cid=42 clid=1 msg=a\sb\pc| clid=2 msg= -uid -away)";
+    expect(size==expected.size()&&std::string_view(out.data(),*size)==expected&&out[*size]=='x',
+        "managed shared/column/option wire order");
+    ParsedCommandText parsed{};
+    expect(parse_command_text(std::string_view(out.data(),*size),CommandTextKind::named,parsed)&&
+        parsed.row_count==2&&parsed.rows[0].count==3&&parsed.rows[1].count==2&&
+        parsed.option_count==2&&parsed.fields[4].value.empty(),"multi serializer parser roundtrip");
+    const auto plain=build_command_text("cmd",shared,out);
+    std::array<char,256> second{};
+    expect(plain&&build_multi_command_text("cmd",shared,{},{},second)==plain&&
+        std::equal(out.begin(),out.begin()+*plain,second.begin()),"single row parity");
+    const auto only=build_multi_command_text("clientlist",{},{},options,out);
+    expect(only&&std::string_view(out.data(),*only)=="clientlist -uid -away","options only");
+    out.fill('x');const auto canary=out;
+    expect(!build_multi_command_text("cmd",shared,columns,options,std::span{out}.first(*size-1))&&
+        out==canary,"short output atomic");
+    const std::array<CommandColumn,2> mismatch{{{"clid",ids},{"msg",std::span{values}.first(1)}}};
+    const std::array<CommandColumn,1> empty{{{"clid",{}}}},collision{{{"cid",ids}}};
+    const std::array<CommandColumn,2> duplicate{{{"clid",ids},{"clid",values}}};
+    const std::array<std::string_view,2> duplicate_options{"uid","uid"},bad_options{"uid","-away"};
+    expect(!build_multi_command_text("cmd",shared,mismatch,options,out)&&out==canary,"unequal columns");
+    expect(!build_multi_command_text("cmd",shared,empty,options,out)&&out==canary,"empty column");
+    expect(!build_multi_command_text("cmd",shared,collision,options,out)&&out==canary,"shared key collision");
+    expect(!build_multi_command_text("cmd",shared,duplicate,options,out)&&out==canary,"duplicate columns");
+    expect(!build_multi_command_text("cmd",shared,columns,duplicate_options,out)&&out==canary,"duplicate option");
+    expect(!build_multi_command_text("cmd",shared,columns,bad_options,out)&&out==canary,"invalid option");
+    const std::array<std::string_view,1> invalid{"\xed\xa0\x80"};
+    const std::array<CommandColumn,1> invalid_column{{{"msg",invalid}}};
+    expect(!build_multi_command_text("cmd",{},invalid_column,{},out)&&out==canary,"invalid UTF-8 atomic");
+    std::array<std::string_view,command_row_limit+1> many{};
+    const std::array<CommandColumn,1> too_many_rows{{{"id",many}}};
+    expect(!build_multi_command_text("cmd",{},too_many_rows,{},out)&&out==canary,"row cap");
+    const std::string big(command_text_limit,'a');
+    const std::array<std::string_view,1> big_values{big};
+    const std::array<CommandColumn,1> big_column{{{"msg",big_values}}};
+    expect(!build_multi_command_text("cmd",{},big_column,{},out)&&out==canary,"text cap");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -132,5 +178,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

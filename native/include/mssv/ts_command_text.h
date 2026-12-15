@@ -130,8 +130,8 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
 }
 // Single-row commands with named parameters, no raw command interpolation.
 // Strict lowercase ASCII names; reject duplicate keys, bound count and
-// size, preserve caller's parameter order. Multi-row/options are not
-// implemented. No allocation, no partial write, disjoint inputs/output.
+// size, preserve caller's parameter order. For multi-row/options see
+// build_multi_command_text. No allocation, no partial write, disjoint inputs/output.
 [[nodiscard]] inline std::optional<std::size_t> build_command_text(
     std::string_view command,std::span<const CommandField> fields,std::span<char> out) noexcept
 {
@@ -164,6 +164,70 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
 enum class CommandTextKind { named, response };
 inline constexpr std::size_t command_row_limit=64;
 inline constexpr std::size_t command_total_field_limit=256;
+// Column-oriented multi-parameters match managed TsCommand.BuildToString:
+// shared fields once, then equal-length columns interleaved by row, then
+// trailing options. Inputs contain unescaped values; option names omit '-'.
+// Reject empty columns, unequal lengths, duplicate keys/options, and limits
+// shared with the lexical parser. No allocation, no partial writes, no NUL.
+// All inputs must remain stable and disjoint from output.
+struct CommandColumn {std::string_view key;std::span<const std::string_view> values;};
+[[nodiscard]] inline std::optional<std::size_t> build_multi_command_text(
+    std::string_view command,std::span<const CommandField> shared,
+    std::span<const CommandColumn> columns,std::span<const std::string_view> options,
+    std::span<char> out) noexcept
+{
+    if(!command_detail::name(command)||shared.size()>command_field_limit||
+        columns.size()>command_field_limit-shared.size()||
+        options.size()>command_field_limit)return std::nullopt;
+    const auto rows=columns.empty()?std::size_t{0}:columns.front().values.size();
+    if(!columns.empty()&&(rows==0||rows>command_row_limit))return std::nullopt;
+    if(shared.size()+rows*columns.size()>command_total_field_limit)return std::nullopt;
+    std::size_t total=command.size();
+    const auto add=[&](std::size_t n){
+        if(n>command_text_limit-total)return false;
+        total+=n;return true;
+    };
+    const auto field_size=[&](std::string_view key,std::string_view value){
+        const auto n=command_detail::escaped_size(value);
+        return n.has_value()&&add(2+key.size()+*n);
+    };
+    for(std::size_t i=0;i<shared.size();++i){
+        const auto& f=shared[i];
+        if(!command_detail::name(f.key))return std::nullopt;
+        for(std::size_t j=0;j<i;++j)if(shared[j].key==f.key)return std::nullopt;
+        if(!field_size(f.key,f.value))return std::nullopt;
+    }
+    for(std::size_t i=0;i<columns.size();++i){
+        const auto& col=columns[i];
+        if(!command_detail::name(col.key)||col.values.size()!=rows)return std::nullopt;
+        for(const auto& f:shared)if(f.key==col.key)return std::nullopt;
+        for(std::size_t j=0;j<i;++j)if(columns[j].key==col.key)return std::nullopt;
+        for(const auto value:col.values)if(!field_size(col.key,value))return std::nullopt;
+    }
+    if(rows&&!add(rows-1))return std::nullopt;
+    for(std::size_t i=0;i<options.size();++i){
+        if(!command_detail::name(options[i]))return std::nullopt;
+        for(std::size_t j=0;j<i;++j)if(options[i]==options[j])return std::nullopt;
+        if(!add(2+options[i].size()))return std::nullopt;
+    }
+    if(out.size()<total)return std::nullopt;
+    std::size_t cursor=0;
+    const auto append=[&](std::string_view value){
+        std::copy(value.begin(),value.end(),out.begin()+cursor);cursor+=value.size();
+    };
+    const auto write_field=[&](std::string_view key,std::string_view value){
+        out[cursor++]=' ';append(key);out[cursor++]='=';
+        cursor+=command_detail::write_escaped(value,out.subspan(cursor));
+    };
+    append(command);
+    for(const auto& f:shared)write_field(f.key,f.value);
+    for(std::size_t row=0;row<rows;++row){
+        if(row)out[cursor++]='|';
+        for(const auto& col:columns)write_field(col.key,col.values[row]);
+    }
+    for(const auto option:options){out[cursor++]=' ';out[cursor++]='-';append(option);}
+    return cursor;
+}
 struct ParsedCommandRow {std::size_t first=0,count=0;};
 struct ParsedCommandText {
     std::string_view name{};
