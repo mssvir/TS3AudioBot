@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_session_receive.h"
+#include "mssv/ts_command_receive.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -121,6 +122,50 @@ void bounded_candidates()
     expect(bounded(build({65535,0})).status==S::authenticated_duplicate,"previous generation duplicate");
     expect(bounded(build({128,1})).status==S::rejected,"far forward rejected");
 }
+
+void command_receive_pipeline()
+{
+    using O=CommandReceiveOutput;
+    using S=ReceiveStatus;
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    CryptoMaterial sender;CommandReceiver receiver;
+    expect(sender.initialize(alpha,beta,shared)&&receiver.initialize(alpha,beta,shared),"command receiver init");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    const auto packet=[&](Type type,std::uint16_t id,std::uint8_t flags,std::span<const std::uint8_t> payload){
+        const auto n=seal_encrypted_packet(sender,Direction::server_to_client,
+            Header{id,0,type,flags},Sequence{id,0},payload,raw);
+        expect(n.has_value(),"pipeline fixture seal");return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    const auto fragment=static_cast<std::uint8_t>(Flag::fragmented);
+    const std::array<std::uint8_t,2> first{'a','='},last{'1','2'};
+    auto wire=packet(Type::command,1,fragment,last);
+    auto result=receiver.receive(wire,scratch);
+    expect(result.status==S::admitted&&result.ack_type==Type::ack&&result.ack_id==1&&
+        receiver.take(Type::command,assembled,text).status==O::wait,"out-of-order fragment");
+    raw[0]^=1;expect(!receiver.receive(wire,scratch).ack_type,"forged duplicate no ACK");
+    raw[0]^=1;expect(receiver.receive(wire,scratch).status==S::authenticated_duplicate,"auth duplicate");
+    wire=packet(Type::command,0,fragment,first);
+    expect(receiver.receive(wire,scratch).ack_id==0&&
+        receiver.take(Type::command,assembled,std::span{text}.first(1)).status==O::invalid,
+        "short caller storage does not consume");
+    const auto message=receiver.take(Type::command,assembled,text);
+    expect(message.status==O::ready&&message.size==4&&text[0]=='a'&&text[3]=='2',"ordered plaintext");
+    const std::array<std::uint8_t,6> compressed{0x44,6,3,'b','=','2'};
+    wire=packet(Type::command_low,0,static_cast<std::uint8_t>(Flag::compressed),compressed);
+    expect(receiver.receive(wire,scratch).ack_type==Type::ack_low,"independent low lane");
+    const auto decoded=receiver.take(Type::command_low,assembled,text);
+    expect(decoded.status==O::ready&&decoded.size==3&&text[0]=='b'&&text[2]=='2',"QuickLZ decode");
+    const std::array<std::uint8_t,1> invalid{0};
+    wire=packet(Type::command,2,static_cast<std::uint8_t>(Flag::compressed),invalid);
+    expect(receiver.receive(wire,scratch).status==S::admitted&&
+        receiver.take(Type::command,assembled,text).status==O::failed&&!receiver.ready(),
+        "malformed compression latches failure");
+    expect(!receiver.initialize(alpha,beta,shared),"no implicit reset");
+    receiver.reset();expect(!receiver.ready(),"teardown");
 }
-int main(){try{exercise();bounded_candidates();std::cout<<"mssv session receive tests: ok\n";return 0;}
+}
+int main(){try{exercise();bounded_candidates();command_receive_pipeline();std::cout<<"mssv session receive tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
