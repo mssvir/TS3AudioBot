@@ -7,6 +7,7 @@
 #include "mssv/ts_client_lifecycle.h"
 #include "mssv/ts_notification_dispatch.h"
 #include "mssv/ts_command_response.h"
+#include "mssv/ts_text_message.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -380,6 +381,36 @@ void notification_dispatch()
     dispatcher.clear();
     expect(dispatcher.dispatch("notifytextmessage msg=hi")==D::unhandled,"clear");
 }
+
+void typed_text_messages()
+{
+    using T=TextMessageTarget;
+    const auto direct=parse_text_message(R"(notifytextmessage targetmode=1 msg=hi\sthere target=42 invokerid=17 invokername=A\sB invokeruid=abc= return_code=)");
+    expect(direct&&direct->target_mode==T::private_client&&direct->invoker_id==17&&
+        direct->target_client_id==42&&direct->invoker_name==R"(A\sB)"&&
+        direct->message==R"(hi\sthere)"&&direct->invoker_uid=="abc="&&
+        direct->return_code&&direct->return_code->empty(),"typed private message");
+    const auto channel=parse_text_message("notifytextmessage invokerid=65535 invokername=x msg= targetmode=2");
+    expect(channel&&channel->target_mode==T::channel&&channel->message.empty()&&
+        !channel->target_client_id&&!channel->invoker_uid,"empty message and optional fields");
+    const auto server=parse_text_message("notifytextmessage invokerid=1 invokername=x msg=y targetmode=3 future=value");
+    expect(server&&server->target_mode==T::server,"server message and unknown field");
+    for(const auto wire:{
+        "notifytextmessage invokerid=0 invokername=x msg=y targetmode=1",
+        "notifytextmessage invokerid=65536 invokername=x msg=y targetmode=1",
+        "notifytextmessage invokerid=1 invokername=x msg=y targetmode=4",
+        "notifytextmessage invokerid=1 invokername=x msg=y targetmode=1 target=65536",
+        "notifytextmessage invokerid=1 invokername=x msg=y targetmode=1 target=2x",
+        "notifytextmessage invokerid=1 msg=y targetmode=1",
+        "notifytextmessage invokerid=1 invokername=x targetmode=1",
+        "notifytextmessage invokerid=1 invokername=x msg=y",
+        "notifytextmessage invokerid=1 invokername=x msg=y targetmode=1|msg=z",
+        "notifytextmessage invokerid=1 invokername=x msg=y targetmode=1 -foo",
+        "notifytextmessage invokerid=1 invokername=x msg=y targetmode=1 msg=z",
+        "notifyplugincmd invokerid=1 invokername=x msg=y targetmode=1"})
+        expect(!parse_text_message(wire),"invalid typed text message");
+}
+
 void response_lane()
 {
     using P=ResponsePhase;using R=ResponseInput;
@@ -452,5 +483,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
