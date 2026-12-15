@@ -39,8 +39,8 @@ namespace TS3AudioBot.Audio
 
 		private static LoadedImage Load()
 		{
-			var file = OpenVerified(Environment.GetEnvironmentVariable(PathVariable),
-				Environment.GetEnvironmentVariable(DigestVariable));
+			var file = OpenVerified(System.Environment.GetEnvironmentVariable(PathVariable),
+				System.Environment.GetEnvironmentVariable(DigestVariable));
 			IntPtr handle = IntPtr.Zero;
 			try
 			{
