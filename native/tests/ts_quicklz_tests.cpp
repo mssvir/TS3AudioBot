@@ -3,6 +3,7 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <vector>
 namespace {
 using D=mssv::ts::QuickLzDecoder;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
@@ -37,9 +38,37 @@ void vectors()
     const std::array<std::uint8_t,9> excessive{0x47,9,0,0,0,0,0,16,0};
     expect(D::decode(excessive,output).status==D::Status::invalid,"decompression limit");
 }
+void encoder_roundtrips()
+{
+    using E=mssv::ts::QuickLzEncoder;
+    std::array<std::uint8_t,40> encoded{};
+    const std::array<std::uint8_t,3> abc{'a','b','c'};
+    const std::array<std::uint8_t,10> expected{0x45,10,3,0,0,0,0x80,'a','b','c'};
+    const auto r=E::encode(abc,encoded);
+    expect(r.status==D::Status::ok && r.size==expected.size() &&
+        std::equal(expected.begin(),expected.end(),encoded.begin()),"literal exact wire");
+    expect(E::encode(abc,std::span{encoded}.first(1)).status==D::Status::insufficient_space,"encoder capacity");
+    for(std::size_t n: {0u,1u,10u,11u,30u,31u,32u,215u,216u,217u,1024u,65536u}){
+        for(unsigned mode=0;mode<3;++mode){
+            std::vector<std::uint8_t> input(n), result(n);
+            std::uint32_t random=0x12345678u;
+            for(std::size_t i=0;i<n;++i){
+                random^=random<<13;random^=random>>17;random^=random<<5;
+                input[i]=mode==0?0:mode==1?static_cast<std::uint8_t>("abc"[i%3]):
+                    static_cast<std::uint8_t>(random);
+            }
+            std::vector<std::uint8_t> packed(E::capacity_for(n));
+            const auto e=E::encode(input,packed);
+            expect(e.status==D::Status::ok && e.size<=packed.size(),"encode bounded");
+            const auto d=D::decode(std::span{packed}.first(e.size),result);
+            expect(d.status==D::Status::ok && d.size==n && result==input,"roundtrip corpus");
+        }
+    }
+    expect(E::capacity_for(D::max_decompressed)==0,"max input");
+}
 }
 int main()
 {
-    try{vectors();std::cout<<"mssv QuickLZ decoder tests: ok\n";return 0;}
+    try{vectors();encoder_roundtrips();std::cout<<"mssv QuickLZ decoder tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

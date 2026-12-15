@@ -142,3 +142,8 @@ Added bounded one-lane assembly of already authenticated command fragments, usin
 ## Bounded QuickLZ level-1 decoding (source only)
 
 Ported the managed level-1 decoder to caller-owned nonoverlapping buffers with 4096-entry local hash scratch and a strict decompressed size below 1 MiB. Supports short/long headers, uncompressed blocks, control words, literal bytes and overlapping references; checks input/output bounds and rejects incomplete, unsupported or malformed input. Invalid compressed input may modify the output, which must be discarded. Declared compressed size must equal input length and control sentinels must be present, stricter than managed parsing. Native hand-constructed vectors cover raw, literal, match, tail and malformed lengths; managed-generated parity corpus, fuzzing, encoder and command integration remain. The command-fragment value type was moved outside its enclosing class to avoid incomplete nested type trait instantiation; zero-length copies are guarded. No build/test execution yet.
+
+
+## QuickLZ level-1 encoding (source only)
+
+Added the complementary level-1 encoder using caller-owned buffers and a conservative worst-case capacity function. Preserves managed header threshold, control words, hash/cache replacement, match length limits, uncompressed fallback and actual six-zero fast-path predicate. Tests exercise exact short literal bytes and roundtrips for zero, repeated and deterministic pseudo-random data across header and control-word boundaries up to 65536 bytes. Roundtrip is not cross-implementation parity; a managed/native shared corpus is still needed. Input is strictly below 1 MiB. No integration into outgoing fragmentation or authenticated protocol path yet; not compiled/tested.
