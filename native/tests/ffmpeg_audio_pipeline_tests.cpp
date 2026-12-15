@@ -57,6 +57,46 @@ void pump_pipe()
     expect(invalid.pump(pipeline).state == Pump::State::failed, "invalid fd");
 }
 
+void deterministic_backpressure()
+{
+    int fds[2]{-1,-1};
+    expect(pipe2(fds, O_CLOEXEC) == 0, "backpressure pipe");
+    struct Writer {
+        int fd;
+        ~Writer() { if (fd >= 0) (void)close(fd); }
+        void finish() { (void)close(fd); fd = -1; }
+    } writer{fds[1]};
+    Pump pump(fds[0]);
+    Pipeline pipeline(1, 32000);
+    std::array<std::uint8_t, 4096> input{};
+    auto feed = [&](std::size_t n) {
+        expect(write(writer.fd, input.data(), n) == static_cast<ssize_t>(n), "bounded test write");
+        return pump.pump(pipeline);
+    };
+    expect(feed(3840).consumed == 3840 && pipeline.queued() == 2, "first two frames");
+    expect(feed(1920).consumed == 1920 && pipeline.queued() == 3, "third frame");
+    auto step = feed(4096);
+    expect(step.state == Pump::State::backpressure && step.consumed == 1920
+        && pipeline.queued() == 4, "suffix retained at capacity");
+    expect(pump.pump(pipeline).consumed == 0, "no consumption at capacity");
+    pipeline.resume();
+    Pipeline::Packet packet;
+    expect(pipeline.poll(0, packet).schedule.action == Scheduler::Action::packet, "free slot");
+    step = pump.pump(pipeline);
+    expect(step.state == Pump::State::backpressure && step.consumed == 1920, "retry retained suffix");
+    expect(pipeline.poll(Scheduler::period_ns, packet).schedule.action == Scheduler::Action::packet, "free second slot");
+    step = pump.pump(pipeline);
+    expect(step.state == Pump::State::progress && step.consumed == 256, "remaining suffix consumed once");
+    writer.finish();
+    step = pump.pump(pipeline);
+    expect(step.state == Pump::State::end && step.discarded_tail == 256, "tail reported once");
+    for (std::uint64_t frame = 2; frame < 5; ++frame)
+        expect(pipeline.poll(frame * Scheduler::period_ns, packet).schedule.action == Scheduler::Action::packet,
+            "remaining queued frames");
+    expect(pipeline.poll(5 * Scheduler::period_ns, packet).status == Pipeline::Output::drained,
+        "five complete frames drained");
+}
+
 void synthetic_ffmpeg(const char* executable)
 {
     const char* args[] = {"-hide_banner", "-nostdin", "-loglevel", "error",
@@ -81,7 +121,7 @@ void synthetic_ffmpeg(const char* executable)
     const auto epoch = Clock::now();
     const auto wall_deadline = epoch + std::chrono::seconds{10};
     std::size_t packets = 0, consumed = 0;
-    bool ended = false, drained = false, saw_backpressure = false;
+    bool ended = false, drained = false;
     std::uint64_t prior_deadline = 0;
     pipeline.resume();
 
@@ -110,7 +150,6 @@ void synthetic_ffmpeg(const char* executable)
                 ended = true;
                 continue;
             }
-            if (step.state == Pump::State::backpressure) saw_backpressure = true;
             if (step.state == Pump::State::backpressure && step.consumed != 0) continue;
             if (step.state == Pump::State::wait_readable) {
                 int wait_ms = 25;
@@ -129,8 +168,8 @@ void synthetic_ffmpeg(const char* executable)
         else
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    expect(ended && drained && saw_backpressure && packets == 20 && consumed == 76800,
-        "exact full stream and backpressure");
+    expect(ended && drained && packets == 20 && consumed == 76800,
+        "exact full stream");
     const auto reap_deadline = Clock::now() + std::chrono::seconds{2};
     while (Clock::now() < reap_deadline && mssv_session_poll_exit(raw) == 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -145,6 +184,7 @@ int main(int argc, char** argv)
     if (argc != 2) return 2;
     try {
         pump_pipe();
+        deterministic_backpressure();
         synthetic_ffmpeg(argv[1]);
         std::cout << "mssv FFmpeg to scheduled Opus integration: ok\n";
         return 0;
