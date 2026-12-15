@@ -90,10 +90,10 @@ std::optional<std::size_t> decode_base64(std::string_view input,std::span<std::u
 std::optional<std::size_t> encode_base64(std::span<const std::uint8_t> input,
     std::span<char> out) noexcept
 {
-    if(input.empty()||input.size()>114)return std::nullopt;
+    if(input.empty()||input.size()>max_der_base64)return std::nullopt;
     const auto length=(input.size()+2)/3*4;
     if(out.size()<length)return std::nullopt;
-    SecretBytes<max_der_base64+1> encoded;
+    SecretBytes<max_outer_base64+1> encoded;
     if(EVP_EncodeBlock(encoded.bytes.data(),input.data(),static_cast<int>(input.size()))!=
         static_cast<int>(length))return std::nullopt;
     std::copy_n(encoded.bytes.begin(),length,out.begin());
@@ -101,6 +101,25 @@ std::optional<std::size_t> encode_base64(std::span<const std::uint8_t> input,
 }
 constexpr std::string_view identity_obfuscation_key=
     "b9dfaa7bee6ac57ac7b65f1094a1c155e747327bc2fe5d51c512023fe54a280201004e90ad1daaae1075d53b7d571c30e063b5a62a4a017bb394833aa0983e6e";
+static_assert(identity_obfuscation_key.size()>=100);
+// Managed HashItInternal treats a zero requested length as the full remaining
+// tail, including when its first byte is zero.
+bool xor_official_prefix(std::span<std::uint8_t> bytes) noexcept
+{
+    if(bytes.size()<20)return false;
+    const auto tail=bytes.subspan(20);
+    const auto zero=std::find(tail.begin(),tail.end(),0);
+    const auto prefix=static_cast<std::size_t>(zero-tail.begin());
+    SecretBytes<20> digest;
+    if(!hash1(tail.first(prefix==0?tail.size():prefix),digest.bytes))return false;
+    for(std::size_t i=0;i<20;++i)bytes[i]^=digest.bytes[i];
+    return true;
+}
+void xor_official_key(std::span<std::uint8_t> bytes) noexcept
+{
+    for(std::size_t i=0;i<std::min<std::size_t>(100,bytes.size());++i)
+        bytes[i]^=static_cast<std::uint8_t>(identity_obfuscation_key[i]);
+}
 // Reuse a public-key prefix; decimal offsets use at most 20 ASCII digits.
 using SecurityBuffer=std::array<char,128>;
 std::optional<unsigned> score_security(SecurityBuffer& input,std::size_t prefix,
@@ -258,6 +277,53 @@ std::optional<std::size_t> Identity::private_base64(std::span<char> out) const n
     if(!n)return std::nullopt;
     return encode_base64(std::span{der.bytes}.first(*n),out);
 }
+std::optional<std::size_t> Identity::combined_der(std::span<std::uint8_t> out) const noexcept
+{
+    SecretBytes<114> combined;
+    SecretBytes<44> private_part;
+    auto& der=combined.bytes;
+    const auto pn=public_der(der);
+    const auto sn=private_der(private_part.bytes);
+    if(!pn||!sn)return std::nullopt;
+    // Both sequences share the same 9-byte prefix. Retain the public
+    // coordinates and append only the private integer TLV.
+    const auto n=*pn+*sn-9;
+    if(n>der.size()||out.size()<n)return std::nullopt;
+    std::copy(private_part.bytes.begin()+9,private_part.bytes.begin()+*sn,der.begin()+*pn);
+    der[1]=static_cast<std::uint8_t>(n-2);
+    der[5]=0x80;
+    std::copy_n(der.begin(),n,out.begin());
+    return n;
+}
+std::optional<std::size_t> Identity::combined_base64(std::span<char> out) const noexcept
+{
+    SecretBytes<114> der;
+    const auto n=combined_der(der.bytes);
+    if(!n)return std::nullopt;
+    return encode_base64(std::span{der.bytes}.first(*n),out);
+}
+std::optional<std::size_t> Identity::official_identity(std::uint64_t offset,std::span<char> out) const noexcept
+{
+    SecretBytes<max_der_base64> inner;
+    const auto n=combined_base64(std::span<char>(
+        reinterpret_cast<char*>(inner.bytes.data()),inner.bytes.size()));
+    if(!n)return std::nullopt;
+    auto bytes=std::span{inner.bytes}.first(*n);
+    // Invert the import operations in reverse order. The prefix hash
+    // does not modify the tail from which it is derived.
+    xor_official_key(bytes);
+    if(!xor_official_prefix(bytes))return std::nullopt;
+    std::array<char,20> decimal{};
+    const auto number=std::to_chars(decimal.data(),decimal.data()+decimal.size(),offset);
+    if(number.ec!=std::errc{})return std::nullopt;
+    const auto prefix=static_cast<std::size_t>(number.ptr-decimal.data());
+    const auto length=(*n+2)/3*4;
+    if(out.size()<prefix+1+length)return std::nullopt;
+    if(!encode_base64(bytes,out.subspan(prefix+1,length)))return std::nullopt;
+    std::copy_n(decimal.begin(),prefix,out.begin());
+    out[prefix]='V';
+    return prefix+1+length;
+}
 std::optional<std::size_t> Identity::public_base64(std::span<char> out) const noexcept
 {
     PublicKeyDer der{};
@@ -285,16 +351,9 @@ bool Identity::import_identity_string(std::string_view encoded,IdentityOffsets& 
         const auto n=decode_base64(encoded.substr(delimiter+1),obfuscated.bytes,max_outer_base64,false);
         if(!n||*n<20)return false;
         auto& b=obfuscated.bytes;
-        const auto tail=std::span{b}.subspan(20,*n-20);
-        const auto zero=std::find(tail.begin(),tail.end(),0);
-        const auto prefix=static_cast<std::size_t>(zero-tail.begin());
-        SecretBytes<20> digest;
-        // TSLib HashItInternal treats a zero requested length as the full
-        // remaining tail, including when its first byte is zero.
-        if(!hash1(tail.first(prefix==0?tail.size():prefix),digest.bytes))return false;
-        for(std::size_t i=0;i<20;++i)b[i]^=digest.bytes[i];
-        for(std::size_t i=0;i<std::min<std::size_t>(100,*n);++i)
-            b[i]^=static_cast<std::uint8_t>(identity_obfuscation_key[i]);
+        auto bytes=std::span{b}.first(*n);
+        if(!xor_official_prefix(bytes))return false;
+        xor_official_key(bytes);
         const auto decoded=decode_base64(
             std::string_view(reinterpret_cast<const char*>(b.data()),*n),der.bytes,max_der_base64,false);
         if(!decoded||!import_private_der(std::span{der.bytes}.first(*decoded)))return false;

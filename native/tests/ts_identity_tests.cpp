@@ -100,7 +100,31 @@ void exercise()
         "ME4DAgeAAgEgAiBrF9Hy4SxCR/i85uVjpEDydwN9gS3rM6D0oTlF2JjClgIgT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCAQE=";
     constexpr std::string_view official_text=
         "18446744073709551615V128v149gXB2FNGRXvtm/aLMPbsIBNUlzaxsICVZEY18VcnBOV0V5WwRhVRd4UnEBDGFddAJ4WSUJUn0GZhN+cQRHBFFSUEx/VE9FLwcgSgB3WUF6KQRXEHoyAnhIVGlxBHRTHFVmVUNBUUU9";
-    std::array<char,108> text{};
+    std::array<char,225> text{};
+    const auto cn=a.combined_der(combined);
+    expect(cn&&*cn==combined.size()&&combined[79]==1,"exact combined DER export");
+    const auto cbn=a.combined_base64(text);
+    expect(cbn&&std::string_view(text.data(),*cbn)==combined_text,"exact combined base64");
+    const auto on=a.official_identity(UINT64_MAX,text);
+    expect(on&&std::string_view(text.data(),*on)==official_text,"exact official export");
+    std::array<char,225> guarded{};guarded.fill('x');
+    const auto guard=guarded;
+    expect(!a.official_identity(UINT64_MAX,std::span{guarded}.first(*on-1))&&guarded==guard,
+        "official short output unchanged");
+    expect(!a.combined_base64(std::span{guarded}.first(*cbn-1))&&guarded==guard,
+        "combined short output unchanged");
+    Identity roundtrip;
+    IdentityOffsets roundtrip_offsets{};
+    const auto zero_length=a.official_identity(0,text);
+    expect(zero_length&&roundtrip.import_identity_string(
+        std::string_view(text.data(),*zero_length),roundtrip_offsets)&&
+        roundtrip_offsets.valid==0&&roundtrip.public_point(parsed)&&parsed==pa,
+        "zero-offset official roundtrip");
+    const auto large_length=a.official_identity(UINT64_MAX,text);
+    expect(large_length&&roundtrip.import_identity_string(
+        std::string_view(text.data(),*large_length),roundtrip_offsets)&&
+        roundtrip_offsets.valid==UINT64_MAX&&roundtrip.public_point(parsed)&&parsed==pa,
+        "maximum-offset official roundtrip");
     const auto private_length=a.private_base64(text);
     expect(private_length&&std::string_view(text.data(),*private_length)==private_text,"private base64 exact");
     const auto public_length=a.public_base64(text);
@@ -165,6 +189,11 @@ void exercise()
     expect(!empty.security_level(0)&&empty.improve_security(search,1,1).status==Search::invalid,
         "no key cannot score or improve");
     expect(b.generate()&&b.public_point(pb)&&pb!=pa,"generated identity");
+    const auto random_length=b.official_identity(1234,text);
+    expect(random_length&&roundtrip.import_identity_string(
+        std::string_view(text.data(),*random_length),roundtrip_offsets)&&
+        roundtrip_offsets.valid==1234&&roundtrip_offsets.last_checked==1234&&
+        roundtrip.public_point(parsed)&&parsed==pb,"generated key official roundtrip");
     SharedSecret ab{},ba{};
     expect(a.legacy_shared_secret(pb,ab)&&b.legacy_shared_secret(pa,ba)&&ab==ba,"ECDH agreement");
     auto invalid=pb;invalid.fill(0);

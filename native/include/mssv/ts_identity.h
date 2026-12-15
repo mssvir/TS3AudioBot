@@ -43,6 +43,13 @@ public:
     [[nodiscard]] static bool parse_public_der(std::span<const std::uint8_t> der,PublicPoint& out) noexcept;
     // Canonical padded base64, caller-owned output without a trailing NUL.
     [[nodiscard]] std::optional<std::size_t> private_base64(std::span<char> out) const noexcept;
+    // Combined libtomcrypt public/private DER (max 114 bytes) and base64 (152).
+    [[nodiscard]] std::optional<std::size_t> combined_der(std::span<std::uint8_t> out) const noexcept;
+    [[nodiscard]] std::optional<std::size_t> combined_base64(std::span<char> out) const noexcept;
+    // Inverse of managed official identity import, NOT secret encryption.
+    // Max 225 chars including offset and delimiter, without a trailing NUL.
+    [[nodiscard]] std::optional<std::size_t> official_identity(std::uint64_t offset,
+        std::span<char> out) const noexcept;
     [[nodiscard]] std::optional<std::size_t> public_base64(std::span<char> out) const noexcept;
     // Plain TSLib/private+public base64 or official decimal-offset V obfuscated identity.
     // Failed imports clear the identity and offsets. Protect/wipe caller-owned secrets.
