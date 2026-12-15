@@ -11,6 +11,7 @@
 #include "mssv/ts_client_event.h"
 #include "mssv/ts_client_cache.h"
 #include "mssv/ts_channel_event.h"
+#include "mssv/ts_channel_cache.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -520,6 +521,44 @@ void typed_channel_events()
         "insufficient output capacity");
 }
 
+
+void channel_routing_cache()
+{
+    using R=ChannelCacheResult;
+    ChannelCache<3> cache;
+    expect(!cache.begin(0)&&cache.begin(1)&&!cache.ready(),"channel epoch");
+    const auto apply=[&](std::string_view wire){
+        std::array<ChannelEventView,1> events{};
+        expect(parse_channel_events(wire,events)==1,"channel cache fixture");
+        return cache.apply(1,events[0]);
+    };
+    expect(apply("channellist cid=2 cpid=1 channel_order=0")==R::inserted&&
+        apply("channellist cid=1 cpid=0 channel_order=0")==R::inserted&&
+        !cache.ready()&&apply("channellistfinished")==R::finished&&cache.ready(),"out-of-order parent list");
+    expect(cache.find(2)->parent==1&&cache.find(1)->parent==0&&!cache.find(0),"routing lookup");
+    expect(apply("notifychannelsubscribed cid=2")==R::updated&&cache.find(2)->subscribed&&
+        apply("notifychannelsubscribed cid=2")==R::unchanged&&
+        apply("notifychannelunsubscribed cid=2")==R::updated&&!cache.find(2)->subscribed,"subscription");
+    expect(apply("notifychannelmoved cid=2 cpid=0 order=1")==R::updated&&cache.find(2)->parent==0&&
+        apply("notifychannelcreated cid=3 cpid=2 channel_order=0")==R::inserted,"live move and create");
+    expect(apply("notifychanneldeleted cid=3")==R::removed&&cache.size()==2,"remove leaf");
+    expect(apply("notifychannelmoved cid=1 cpid=2 order=0")==R::updated&&
+        apply("notifychannelmoved cid=2 cpid=1 order=0")==R::invalid&&
+        !cache.ready()&&cache.incomplete()&&cache.find(2)->parent==0,"cycle rejected and cache invalidated");
+    expect(apply("notifychanneldeleted cid=1")==R::invalid,"sticky resync required");
+    expect(!cache.close(2)&&cache.close(1)&&cache.begin(2)&&!cache.find(2),"new epoch");
+    ChannelEventView old{};old.channel_id=1;old.parent_id=0;
+    expect(cache.apply(1,old)==R::stale_epoch&&cache.size()==0,"stale notification");
+    ChannelEventView orphan{};orphan.channel_id=9;orphan.parent_id=8;
+    expect(cache.apply(2,orphan)==R::inserted,"defer parent check");
+    ChannelEventView done{};done.kind=ChannelEventKind::list_finished;
+    expect(cache.apply(2,done)==R::invalid&&cache.incomplete()&&!cache.ready(),"missing initial parent");
+    ChannelCache<1> tiny;
+    expect(tiny.begin(1)&&tiny.apply(1,old)==R::inserted&&tiny.apply(1,done)==R::finished,"tiny cache ready");
+    ChannelEventView extra{};extra.kind=ChannelEventKind::created;extra.channel_id=2;extra.parent_id=0;
+    expect(tiny.apply(1,extra)==R::capacity&&tiny.size()==1&&tiny.incomplete(),"no silent eviction");
+}
+
 void response_lane()
 {
     using P=ResponsePhase;using R=ResponseInput;
@@ -592,5 +631,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_channel_events();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_channel_events();channel_routing_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
