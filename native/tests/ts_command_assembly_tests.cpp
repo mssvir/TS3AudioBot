@@ -27,6 +27,9 @@ void fragmented()
     expect(a.insert(h(1),0,y).state==A::Input::old,"old ACK");
     expect(a.insert(h(3),0,x).ack && a.take(out).size==2,"standalone command");
     expect(!a.insert({4,0,Type::command_low,0},0,x).ack,"wrong lane");
+    const auto untrusted=a.insert(h(4,0x80),0,x);
+    expect(untrusted.state==A::Input::invalid&&!untrusted.ack&&a.occupied()==0&&
+        a.window().base()==4,"cleartext command cannot change assembly or request ACK");
 }
 void bounded()
 {

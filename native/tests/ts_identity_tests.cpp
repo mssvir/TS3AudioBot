@@ -155,7 +155,7 @@ void exercise()
         "oversized identity rejected");
     // Independent SHA1(public base64 + decimal offset) known answers.
     expect(a.security_level(0)==4&&a.security_level(1)==1&&a.security_level(2)==0&&
-        a.security_level(9)==5&&a.security_level(184)==9&&a.security_level(UINT64_MAX)==1,
+        a.security_level(9)==5&&a.security_level(56)==6&&a.security_level(184)==9&&a.security_level(UINT64_MAX)==1,
         "security level exact LSB-first vectors");
     using Search=SecuritySearchStatus;
     IdentityOffsets search{};

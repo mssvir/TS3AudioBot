@@ -45,7 +45,7 @@ public:
                                   std::span<const std::uint8_t> payload) noexcept
     {
         if ((lane_ != Type::command && lane_ != Type::command_low) ||
-            header.type != lane_ || (header.flags & 0x0f) != 0 ||
+            header.type != lane_ || (header.flags & 0x0f) != 0 || header.has(Flag::unencrypted) ||
             payload.size() > fragment_capacity)
             return {Input::invalid, false};
         const auto candidate = queue_.window().candidate_generation(header.packet_id);

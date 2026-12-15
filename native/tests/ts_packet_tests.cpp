@@ -59,6 +59,12 @@ void reject_and_roundtrip()
         target == original, "invalid low flag bits untouched");
     expect(!encode_header(Direction::server_to_client,{1,2,Type::voice,0},target) &&
         target == original, "S2C client field rejected");
+    const auto invalid = static_cast<Direction>(99);
+    expect(!encode_header(invalid,{1,2,Type::voice,0},target) && target==original,
+        "invalid direction cannot partially encode a header");
+    const std::array<std::uint8_t,13> valid_shape{};
+    expect(parse_datagram(Direction::client_to_server,valid_shape).has_value() &&
+        !parse_datagram(invalid,valid_shape), "invalid direction cannot parse valid-shaped wire");
 }
 void outgoing_sequences()
 {

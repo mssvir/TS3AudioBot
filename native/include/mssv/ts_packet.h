@@ -27,6 +27,10 @@ inline constexpr std::size_t receive_buffer_limit = 4096;
 {
     return static_cast<unsigned>(type) < type_count;
 }
+[[nodiscard]] constexpr bool valid(Direction direction) noexcept
+{
+    return direction == Direction::server_to_client || direction == Direction::client_to_server;
+}
 [[nodiscard]] constexpr std::size_t header_size(Direction direction) noexcept
 {
     return direction == Direction::server_to_client ? 3 : 5;
@@ -57,7 +61,7 @@ struct Header {
 [[nodiscard]] inline bool encode_header(Direction direction, const Header& h,
                                         std::span<std::uint8_t> output) noexcept
 {
-    if (!valid(h.type) || (h.flags & 0x0f) != 0 || output.size() < header_size(direction) ||
+    if (!valid(direction) || !valid(h.type) || (h.flags & 0x0f) != 0 || output.size() < header_size(direction) ||
         (direction == Direction::server_to_client && h.client_id != 0))
         return false;
     write_be16(output.data(), h.packet_id);
@@ -81,6 +85,7 @@ struct DatagramView {
 [[nodiscard]] inline std::optional<DatagramView> parse_datagram(
     Direction direction, std::span<const std::uint8_t> raw) noexcept
 {
+    if (!valid(direction)) return std::nullopt;
     const auto size = header_size(direction);
     if (raw.size() < mac_size + size || raw.size() > receive_buffer_limit)
         return std::nullopt;
