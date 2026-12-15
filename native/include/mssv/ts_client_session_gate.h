@@ -16,6 +16,7 @@ struct SessionGateMessage {SessionGateOutput status;std::size_t size=0;};
 // No sender or UDP ownership; no implicit downgrade or fallback.
 class ClientSessionGate final {
 public:
+    [[nodiscard]] std::uint64_t epoch() const noexcept {return lifecycle_.epoch();}
     [[nodiscard]] ClientPhase phase() const noexcept {return lifecycle_.phase();}
     [[nodiscard]] std::uint16_t client_id() const noexcept {return lifecycle_.client_id();}
     [[nodiscard]] bool application_ready() const noexcept {return lifecycle_.application_ready();}

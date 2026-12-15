@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_reliable_send.h"
+#include "mssv/ts_tracked_send.h"
 #include "mssv/ts_session_receive.h"
 #include <algorithm>
 #include <iostream>
@@ -87,6 +88,55 @@ void exercise()
         sender.stage(0,0,cmd,10),"new session again");
     expect(sender.poll(9,MockWire::send,&transport)==P::failed&&!sender.ready(),"clock rollback");
 }
+
+void tracked_send_integration()
+{
+    using T=TrackedSendStatus;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    ClientSessionGate gate;Sender sender;CryptoMaterial server;
+    std::array<char,64> body{},command{};
+    CommandResponse response(body);
+    expect(stage_confirmed_request(gate,1,sender,response,"whoami",{},1,0,100,command).status==
+        T::not_ready,"no request before confirmation");
+    expect(gate.begin(ClientHandshakeMode::legacy,0,100)==1&&gate.prepare_trusted(1,1,alpha,beta,shared)&&
+        sender.initialize(Direction::client_to_server,SendStart::legacy_client,alpha,beta,shared)&&
+        server.initialize(alpha,beta,shared),"shared session setup");
+    const std::array<std::uint8_t,10> init{'c','l','i','e','n','t','i','n','i','t'};
+    MockWire transport;
+    expect(sender.stage(0x20,0,init,2)&&sender.poll(2,MockWire::send,&transport)==ReliablePoll::sent&&
+        gate.clientinit_committed(1,2),"existing sender consumes init ID");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    const std::string_view confirmation="initserver aclid=7";
+    const auto confirm=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{0,0,Type::command,0},Sequence{0,0},
+        {reinterpret_cast<const std::uint8_t*>(confirmation.data()),confirmation.size()},raw);
+    expect(confirm&&gate.receive(1,3,std::span{raw}.first(*confirm),scratch).status==ReceiveStatus::admitted&&
+        gate.take(1,3,Type::command,assembled,text).status==SessionGateOutput::confirmed,"confirm");
+    expect(stage_confirmed_request(gate,1,sender,response,"whoami",{},2,4,100,command).status==T::busy&&
+        response.phase()==ResponsePhase::idle,"full reliable queue cancels unsent request");
+    const auto ack=encode_ack(1);
+    // Synthetic authenticated admission metadata, no claim of live ACK.
+    expect(sender.acknowledge_authenticated(OpenedPacket{Header{0,0,Type::ack,0},0,2},ack,5),"release init");
+    expect(stage_confirmed_request(gate,2,sender,response,"whoami",{},3,5,100,command).status==T::not_ready,
+        "stale epoch");
+    const auto staged=stage_confirmed_request(gate,1,sender,response,"whoami",{},4,6,100,command);
+    expect(staged.status==T::staged&&staged.request&&staged.request->code==2&&
+        response.phase()==ResponsePhase::waiting&&
+        stage_confirmed_request(gate,1,sender,response,"whoami",{},5,6,100,command).status==T::busy,
+        "exclusive admitted request");
+    expect(sender.poll(6,MockWire::send,&transport)==ReliablePoll::sent,"send request");
+    const auto opened=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{transport.last}.first(transport.length),scratch);
+    expect(opened&&opened->header.packet_id==2&&opened->header.client_id==7&&
+        std::string_view(reinterpret_cast<const char*>(scratch.data()),opened->size)=="whoami return_code=2",
+        "reuse existing sequence and canonical return code");
+    expect(response.receive("clid=7",7).kind==ResponseInput::body&&
+        response.receive("error id=0 msg=ok return_code=2",8).kind==ResponseInput::completed,
+        "correlate synthetic ordered response");
 }
-int main(){try{exercise();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{exercise();tracked_send_integration();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
