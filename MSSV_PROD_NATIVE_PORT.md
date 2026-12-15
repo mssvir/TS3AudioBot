@@ -29,3 +29,24 @@ Run the new offline collector unit tests on the same authorized self-hosted runn
 For each sample, use the same prebuilt validation binaries, native library, FFmpeg executable, pinned runtime (`MSSV_TEST_EXPECT_RUNTIME=6.0.36`) and identical cgroup limits. Inside each isolated leaf, invoke the collector with `--backend managed` or `--backend native` and the existing benchmark test command, with the console logger detailed enough to emit exactly one `MSSV_RESOURCE_SAMPLE` line. The collector emits one `MSSV_CGROUP_RESOURCE_SAMPLE` JSON record on success. Alternate backend order, use a fresh leaf for every sample and compare repeated valid records only if runtime, PCM bytes, digest, fanout and resource limits agree. Keep the existing host metrics separate.
 
 The collector and its unit tests are added but not executed or queued by this source-only follow-up. Previous runner results have not been independently recovered through the available GitHub Actions/status interface. No merge, release, production configuration or customer changes are authorized by this addition.
+
+
+## Pinned native image loading (validation only)
+
+The experimental C# adapter now explicitly requires two runner-controlled inputs before any native session is opened:
+
+- `MSSV_TEST_NATIVE_LIBRARY`: normalized absolute path to the real, regular native shared object (not the CMake symlink).
+- `MSSV_TEST_NATIVE_SHA256`: the independently recorded 64-character hexadecimal SHA-256 of that exact trusted artifact, from the pinned build/staging manifest. Do not compute a new digest from an untrusted replacement at validation time.
+
+Stage the image and its dependencies in a runner-controlled immutable location inaccessible to customers, plugins and concurrent untrusted writers. The loader rejects final symlinks, non-regular or empty files, files over 64 MiB, unexpected owners, group/other writable mode, metadata changes during hashing and digest mismatch. The same verified descriptor is held for process lifetime and loaded via `/proc/self/fd`; a unique P/Invoke name resolves only to the pinned image and checks the eight ABI exports. The adapter checks ABI version 1 before opening a child. A failed initialization is cached for the testhost lifetime; changing settings requires a fresh testhost. A missing or invalid pin is an error, not a search-path fallback. The managed default is unchanged.
+
+This is a source-only Linux x64/arm64 validation mechanism. The native integration test opt-in remains `MSSV_TEST_NATIVE_SESSION=1`; previous runner invocations relying on `LD_LIBRARY_PATH` alone now need the explicit image path and digest. Require Linux procfs and libc/kernel statx support; do not silently bypass these checks. All trusted dynamic dependencies and the process environment (including any LD_PRELOAD/LD_LIBRARY_PATH) are part of the trust boundary. The held fd prevents replacement of the pathname after verification but does not stop writes to the same inode, ACL-based permissions, or a privileged concurrent writer. An externally protected immutable staging location and controlled dependency resolution remain mandatory. No production canary configuration or activation is introduced.
+
+Runner gates (only the authorized self-hosted runner, no hosted CI):
+1. Build pinned source under the existing source-validation property; execute `NativeSessionLibraryTests` and the existing native C++ suite.
+2. Run native integration and HLS parity tests under the exact 6.0.36 runtime with the trusted pin, then run all offline tests (external YouTube tests remain separately reported).
+3. In fresh testhosts, verify missing/incorrect pins fail before spawn even with a search-path copy available; do not use any production configuration or live customer media.
+4. Execute both host-only and dedicated-cgroup measurements under the same runtime and verified artifact, preserving PCM parity.
+5. Before any production decision, independently validate immutable deployment staging, dependency resolution, actual loader compatibility, runner cleanup and all resource evidence.
+
+The new loader and its 16 parameterized/unit cases are not compiled or executed by this follow-up. The current connector exposes no GitHub Actions runs for this development branch; the external runner's outcomes remain unverified. No production or customer settings changed.
