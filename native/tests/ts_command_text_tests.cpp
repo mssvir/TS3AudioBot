@@ -9,6 +9,7 @@
 #include "mssv/ts_command_response.h"
 #include "mssv/ts_text_message.h"
 #include "mssv/ts_client_event.h"
+#include "mssv/ts_client_cache.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -444,6 +445,42 @@ void typed_client_events()
         expect(!parse_client_event(wire),"invalid typed client event");
 }
 
+
+void visible_client_cache()
+{
+    using R=ClientCacheResult;
+    ClientCache<3> cache;
+    expect(!cache.begin(0)&&cache.begin(1)&&!cache.begin(2),"cache epoch");
+    const auto apply=[&](std::string_view wire){
+        const auto event=parse_client_event(wire);
+        expect(event.has_value(),"cache fixture event");return cache.apply(1,*event);
+    };
+    expect(apply("notifycliententerview clid=42 ctid=7")==R::inserted&&
+        apply("notifycliententerview clid=1 ctid=8")==R::inserted&&
+        apply("notifycliententerview clid=20 ctid=7")==R::inserted&&cache.size()==3,
+        "sorted inserts");
+    expect(cache.find(1)->channel_id==8&&cache.find(20)->channel_id==7&&
+        cache.find(42)->channel_id==7&&!cache.find(2),"binary lookup");
+    expect(apply("notifycliententerview clid=42 ctid=7")==R::unchanged&&
+        apply("notifyclientmoved clid=1 ctid=7")==R::updated,"duplicate and move");
+    expect(apply("notifycliententerview clid=5 ctid=1")==R::capacity&&cache.incomplete()&&
+        !cache.find(5)&&cache.size()==3,"capacity no eviction");
+    expect(apply("notifyclientleftview clid=20")==R::removed&&
+        apply("notifyclientleftview clid=20")==R::unchanged&&
+        apply("notifycliententerview clid=5 ctid=1")==R::inserted&&cache.incomplete(),
+        "remove and reuse storage, incomplete remains sticky");
+    expect(apply("notifyclientmoved clid=99 ctid=9")==R::missing&&!cache.find(99),
+        "unknown move does not invent client");
+    expect(apply("notifyclientmoved clid=5 ctid=0")==R::invalid&&cache.find(5)->channel_id==1,
+        "invalid channel is atomic");
+    expect(!cache.unsubscribe(2,7)&&cache.unsubscribe(1,7)==2&&cache.size()==1&&
+        cache.find(5).has_value()&&!cache.find(42),"unsubscribe prunes channel");
+    expect(!cache.close(2)&&cache.close(1)&&!cache.find(5)&&!cache.begin(1)&&cache.begin(2)&&
+        !cache.incomplete()&&cache.size()==0,"new session isolation");
+    const auto old=parse_client_event("notifycliententerview clid=1 ctid=2");
+    expect(old&&cache.apply(1,*old)==R::stale_epoch&&cache.size()==0,"stale notification");
+}
+
 void response_lane()
 {
     using P=ResponsePhase;using R=ResponseInput;
@@ -516,5 +553,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
