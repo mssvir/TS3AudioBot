@@ -80,7 +80,7 @@ namespace TS3ABotUnitTests
 				starts++;
 				return process;
 			});
-			producer.OnSongEnd += (_, _) => endings++;
+			producer.OnSongEnd += (sender, args) => endings++;
 			producer.AudioStart("https://example.invalid/fixture.m3u8").GetAwaiter().GetResult();
 			var args = process.Arguments.ToList();
 			Assert.AreEqual("0", args[args.IndexOf("-live_start_index") + 1]);
