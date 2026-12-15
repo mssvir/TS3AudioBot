@@ -1,4 +1,5 @@
 #include "mssv/ts_packet.h"
+#include "mssv/ts_voice_payload.h"
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -66,6 +67,50 @@ void reject_and_roundtrip()
     expect(parse_datagram(Direction::client_to_server,valid_shape).has_value() &&
         !parse_datagram(invalid,valid_shape), "invalid direction cannot parse valid-shaped wire");
 }
+void voice_payloads()
+{
+    const std::array<std::uint8_t,2> audio{0xaa,0xbb};
+    std::array<std::uint8_t,whisper_payload_limit+1> out{};
+    out.fill(0x5a);
+    const auto n=build_voice_payload(0x1234,VoiceCodec::opus_music,audio,out);
+    const std::array<std::uint8_t,5> voice{0x12,0x34,5,0xaa,0xbb};
+    expect(n==voice.size()&&std::equal(voice.begin(),voice.end(),out.begin())&&out[*n]==0x5a,
+        "normal voice exact bytes");
+    const std::array<std::uint64_t,1> channels{0x0102030405060708ULL};
+    const std::array<std::uint16_t,2> clients{0x1122,0x3344};
+    const auto m=build_whisper_payload(0xabcd,VoiceCodec::opus_voice,channels,clients,audio,out);
+    const std::array<std::uint8_t,19> whisper{
+        0xab,0xcd,4,1,2,1,2,3,4,5,6,7,8,0x11,0x22,0x33,0x44,0xaa,0xbb};
+    expect(m==whisper.size()&&std::equal(whisper.begin(),whisper.end(),out.begin())&&out[*m]==0x5a,
+        "targeted whisper exact bytes");
+    const auto g=build_group_whisper_payload(0,VoiceCodec::opus_music,WhisperGroupType::channel_group,
+        WhisperGroupTarget::subchannels,channels[0],audio,out);
+    const std::array<std::uint8_t,15> group{0,0,5,1,6,1,2,3,4,5,6,7,8,0xaa,0xbb};
+    expect(g==group.size()&&std::equal(group.begin(),group.end(),out.begin()),"group whisper exact bytes");
+    out.fill(0x5a);const auto canary=out;
+    expect(!build_voice_payload(0,static_cast<VoiceCodec>(127),audio,out)&&out==canary,"raw rejected");
+    expect(!build_voice_payload(0,VoiceCodec::opus_voice,{},out)&&out==canary,"empty audio");
+    expect(!build_voice_payload(0,VoiceCodec::opus_voice,audio,std::span{out}.first(4))&&out==canary,
+        "short voice output");
+    std::array<std::uint64_t,256> many{};
+    expect(!build_whisper_payload(0,VoiceCodec::opus_voice,many,clients,audio,out)&&out==canary,"count overflow");
+    expect(!build_whisper_payload(0,VoiceCodec::opus_voice,{},{},audio,out)&&out==canary,"no targets");
+    expect(!build_group_whisper_payload(0,VoiceCodec::opus_voice,static_cast<WhisperGroupType>(4),
+        WhisperGroupTarget::all_channels,0,audio,out)&&out==canary,"invalid group type");
+    expect(!build_group_whisper_payload(0,VoiceCodec::opus_voice,WhisperGroupType::all_clients,
+        static_cast<WhisperGroupTarget>(7),0,audio,out)&&out==canary,"invalid group target");
+    std::array<std::uint8_t,whisper_payload_limit> large{};
+    expect(build_voice_payload(0xffff,VoiceCodec::opus_music,
+        std::span{large}.first(voice_payload_limit-3),out)==voice_payload_limit,"normal size limit");
+    expect(!build_voice_payload(0,VoiceCodec::opus_music,
+        std::span{large}.first(voice_payload_limit-2),out),"normal oversize");
+    expect(build_whisper_payload(0,VoiceCodec::opus_voice,channels,{},
+        std::span{large}.first(whisper_payload_limit-13),out)==whisper_payload_limit,"whisper size limit");
+    expect(!build_whisper_payload(0,VoiceCodec::opus_voice,channels,{},
+        std::span{large}.first(whisper_payload_limit-12),out),"whisper oversize");
+    expect(build_voice_payload(0,VoiceCodec::opus_voice,audio,out)==5&&out[0]==0&&out[1]==0,
+        "wire ID after rollover");
+}
 void outgoing_sequences()
 {
     OutgoingSequences seq;
@@ -89,6 +134,7 @@ int main()
         wire_vectors();
         reject_and_roundtrip();
         outgoing_sequences();
+        voice_payloads();
         std::cout << "mssv TeamSpeak packet layout tests: ok\n";
         return 0;
     } catch (const std::exception& e) {
