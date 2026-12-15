@@ -321,5 +321,50 @@ inline bool escaped_value(std::string_view value) noexcept
     out=parsed;
     return true;
 }
+// Match the managed Deserializer's first-row shared prefix: only leading
+// keys absent from ALL later rows are shared. Stop at the first key
+// appearing anywhere later; do not infer common fields after that point.
+// Validate row metadata before indexing. Parsed field views remain borrowed.
+[[nodiscard]] inline std::optional<std::size_t> shared_command_prefix(
+    const ParsedCommandText& parsed) noexcept
+{
+    if(parsed.row_count>parsed.rows.size()||parsed.field_count>parsed.fields.size())
+        return std::nullopt;
+    std::size_t cursor=0;
+    for(std::size_t i=0;i<parsed.row_count;++i){
+        const auto row=parsed.rows[i];
+        if(row.first!=cursor||row.count==0||row.count>command_field_limit||
+            row.count>parsed.field_count-cursor)return std::nullopt;
+        cursor+=row.count;
+    }
+    if(cursor!=parsed.field_count)return std::nullopt;
+    if(parsed.row_count<2)return std::size_t{0};
+    const auto first_count=parsed.rows[0].count;
+    for(std::size_t i=0;i<first_count;++i){
+        for(std::size_t j=first_count;j<parsed.field_count;++j)
+            if(parsed.fields[i].key==parsed.fields[j].key)return i;
+    }
+    return first_count;
+}
+// Expand one requested row into caller storage, keeping the shared prefix
+// before its own fields. Row zero is unchanged. No copying of string data,
+// no heap allocation, no partial write on rejection. The input must be
+// a successful lexical parse and output must not alias its field array.
+// Only use this for message schemas with managed shared-field semantics;
+// this is not authentication, typed conversion or notification dispatch.
+[[nodiscard]] inline std::optional<std::size_t> expand_shared_command_row(
+    const ParsedCommandText& parsed,std::size_t row_index,
+    std::span<CommandField> out) noexcept
+{
+    const auto prefix=shared_command_prefix(parsed);
+    if(!prefix||row_index>=parsed.row_count)return std::nullopt;
+    const auto row=parsed.rows[row_index];
+    const auto inherited=row_index==0?std::size_t{0}:*prefix;
+    if(inherited+row.count>command_field_limit||out.size()<inherited+row.count)
+        return std::nullopt;
+    std::copy_n(parsed.fields.begin(),inherited,out.begin());
+    std::copy_n(parsed.fields.begin()+row.first,row.count,out.begin()+inherited);
+    return inherited+row.count;
+}
 } // namespace mssv::ts
 #endif

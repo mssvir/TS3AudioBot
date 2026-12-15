@@ -210,6 +210,48 @@ void command_errors()
         "error id=0 msg=ok|id=1 msg=fail", "error id=0 msg=ok -uid"};
     for(const auto input:bad)expect(!parse_command_error(input),"malformed error rejected");
 }
+void shared_rows()
+{
+    ParsedCommandText parsed{};
+    const auto kind=CommandTextKind::response;
+    std::array<CommandField,command_field_limit> row{};
+    expect(parse_command_text(R"(cid=42 name=a\sb clid=1 only_first=x|clid=2|clid=3)",kind,parsed),
+        "shared prefix fixture");
+    expect(shared_command_prefix(parsed)==2,"stop sharing at first repeated key");
+    const auto n=expand_shared_command_row(parsed,2,row);
+    expect(n==3&&row[0].key=="cid"&&row[0].value=="42"&&row[1].value==R"(a\sb)"&&
+        row[2].key=="clid"&&row[2].value=="3","borrowed shared row");
+    expect(expand_shared_command_row(parsed,0,row)==4&&row[3].key=="only_first",
+        "row zero unchanged");
+    expect(parse_command_text("a=1 b=2 c=3|x=4|b=5",kind,parsed)&&
+        shared_command_prefix(parsed)==1,"later row collision globally stops prefix");
+    expect(parse_command_text("a=1|b=2",kind,parsed)&&shared_command_prefix(parsed)==1&&
+        expand_shared_command_row(parsed,1,row)==2,"all first fields shared");
+    expect(parse_command_text("a=1 b=2|a=3",kind,parsed)&&shared_command_prefix(parsed)==0&&
+        expand_shared_command_row(parsed,1,row)==1&&row[0].value=="3","no shared prefix");
+    expect(parse_command_text("a=1",kind,parsed)&&shared_command_prefix(parsed)==0&&
+        expand_shared_command_row(parsed,0,row)==1,"single row unchanged");
+    row.fill({"canary","unchanged"});
+    const auto unchanged=[&]{
+        return std::all_of(row.begin(),row.end(),[](const CommandField& f){
+            return f.key=="canary"&&f.value=="unchanged";
+        });
+    };
+    expect(!expand_shared_command_row(parsed,1,row)&&unchanged(),"bad row index atomic");
+    expect(!expand_shared_command_row(parsed,0,std::span<CommandField>{})&&unchanged(),
+        "short output atomic");
+    parsed.rows[0].count=std::numeric_limits<std::size_t>::max();
+    expect(!expand_shared_command_row(parsed,0,row)&&unchanged(),"invalid row metadata");
+    expect(parse_command_text("",kind,parsed)&&shared_command_prefix(parsed)==0&&
+        !expand_shared_command_row(parsed,0,row)&&unchanged(),"empty response");
+    std::string wire="shared=1|";
+    for(std::size_t i=0;i<command_field_limit;++i){
+        if(i)wire+=' ';
+        wire+="k"+std::to_string(i)+"=v";
+    }
+    expect(parse_command_text(wire,kind,parsed)&&shared_command_prefix(parsed)==1&&
+        !expand_shared_command_row(parsed,1,row)&&unchanged(),"expanded field cap atomic");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -250,5 +292,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
