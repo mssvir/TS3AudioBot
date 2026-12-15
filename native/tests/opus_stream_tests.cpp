@@ -1,4 +1,5 @@
 #include "mssv/opus_stream.h"
+#include "mssv/ts_voice_decoder_pool.h"
 #include <opus.h>
 
 #include <algorithm>
@@ -130,6 +131,40 @@ void compare_decode(uint32_t channels)
     expect(mssv_opus_decode(native.get(),packet.data(),MSSV_OPUS_DECODE_MAX_PACKET+1,
         pcm.data(),pcm.size(),&bytes)==MSSV_OPUS_BAD_ARGUMENT&&bytes==0,"oversize packet rejected before read");
 }
+
+void voice_decoder_pool()
+{
+    using namespace mssv::ts;
+    using R=VoiceDecodeStatus;
+    int error=OPUS_OK;
+    Encoder encoder(opus_encoder_create(48000,1,OPUS_APPLICATION_VOIP,&error),opus_encoder_destroy);
+    expect(encoder&&error==OPUS_OK,"pool fixture encoder");
+    std::array<opus_int16,960> input{};
+    std::array<uint8_t,MSSV_OPUS_PACKET_CAPACITY> packet{};
+    const auto n=opus_encode(encoder.get(),input.data(),960,packet.data(),packet.size());
+    expect(n>0,"pool fixture packet");
+    const auto bytes=std::span<const uint8_t>(packet).first(static_cast<std::size_t>(n));
+    IncomingVoiceView voice{0,1,VoiceCodec::opus_voice,false,bytes};
+    VoiceDecoderPool<2> pool;
+    std::array<uint8_t,MSSV_OPUS_DECODE_PCM_CAPACITY> pcm{},reference{};
+    expect(pool.decode(1,voice,0,pcm).status==R::stale_epoch&&pool.begin(1)&&!pool.begin(2),"pool epoch");
+    expect(pool.decode(1,voice,1,std::span{pcm}.first(1)).status==R::invalid&&pool.size()==0,"short output");
+    const auto first=pool.decode(1,voice,1,pcm);
+    expect(first.status==R::decoded&&first.pcm_size==3840&&pool.size()==1,"first sender");
+    voice.sender_id=2;
+    expect(pool.decode(1,voice,2,reference).status==R::decoded&&
+        std::equal(pcm.begin(),pcm.begin()+3840,reference.begin())&&pool.size()==2,"independent decoder state");
+    voice.sender_id=3;
+    expect(pool.decode(1,voice,3,pcm).status==R::capacity&&pool.size()==2,"bounded sender admission");
+    voice.sender_id=1;voice.codec=VoiceCodec::speex_narrowband;
+    expect(pool.decode(1,voice,4,pcm).status==R::unsupported&&pool.size()==2,"unsupported codec");
+    voice.codec=VoiceCodec::opus_music;
+    expect(pool.decode(1,voice,5,pcm).status==R::decoded&&pool.size()==2,"replace codec for sender");
+    expect(pool.expire(1,6,4)==1&&pool.size()==1,"expire only idle sender");
+    expect(!pool.expire(1,5,4)&&!pool.remove(2,1)&&pool.remove(1,1)&&pool.size()==0,"monotonic and remove");
+    expect(pool.close(1)&&!pool.begin(1)&&pool.begin(2)&&pool.size()==0&&
+        pool.decode(1,voice,7,pcm).status==R::stale_epoch,"session isolation");
+}
 }
 
 int main()
@@ -141,6 +176,7 @@ int main()
         mssv_opus_stream* raw = nullptr;
         expect(mssv_opus_create(3, 32000, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid channels");
         expect(mssv_opus_create(2, 0, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid bitrate");
+        voice_decoder_pool();
         compare_decode(1);
         compare_decode(2);
         mssv_opus_decoder* bad_decoder=nullptr;
