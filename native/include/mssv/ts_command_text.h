@@ -11,6 +11,38 @@ namespace mssv::ts {
 inline constexpr std::size_t command_text_limit=65536;
 inline constexpr std::size_t command_field_limit=64;
 struct CommandField {std::string_view key,value;};
+// Strict UTF-8 scalar-value validation, independent of the command grammar.
+// Reject overlong forms, surrogate encodings, truncated sequences and
+// values beyond U+10FFFF. ASCII controls are handled by the grammar.
+[[nodiscard]] inline bool valid_command_utf8(std::string_view text) noexcept
+{
+    if(text.size()>command_text_limit)return false;
+    std::size_t i=0;
+    while(i<text.size()){
+        const auto first=static_cast<unsigned char>(text[i++]);
+        if(first<=0x7f)continue;
+        std::size_t remaining=0;
+        unsigned char lo=0x80,hi=0xbf;
+        if(first>=0xc2&&first<=0xdf)remaining=1;
+        else if(first>=0xe0&&first<=0xef){
+            remaining=2;
+            if(first==0xe0)lo=0xa0;
+            if(first==0xed)hi=0x9f;
+        }else if(first>=0xf0&&first<=0xf4){
+            remaining=3;
+            if(first==0xf0)lo=0x90;
+            if(first==0xf4)hi=0x8f;
+        }else return false;
+        if(remaining>text.size()-i)return false;
+        const auto second=static_cast<unsigned char>(text[i++]);
+        if(second<lo||second>hi)return false;
+        for(std::size_t j=1;j<remaining;++j){
+            const auto next=static_cast<unsigned char>(text[i++]);
+            if(next<0x80||next>0xbf)return false;
+        }
+    }
+    return true;
+}
 namespace command_detail {
 constexpr char escape_code(char ch) noexcept
 {
@@ -44,7 +76,7 @@ inline bool name(std::string_view text) noexcept
 }
 inline std::optional<std::size_t> escaped_size(std::string_view text) noexcept
 {
-    if(text.size()>command_text_limit)return std::nullopt;
+    if(!valid_command_utf8(text))return std::nullopt;
     std::size_t total=0;
     for(char c:text){
         const auto escape=escape_code(c);
@@ -66,7 +98,7 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
 }
 }
 // TeamSpeak byte-oriented escaping matching TsString for valid UTF-8.
-// The caller owns UTF-8 validation. Reject NUL and non-protocol control
+// Reject malformed UTF-8, NUL and non-protocol control
 // bytes rather than silently encoding ambiguous command separators.
 // Disjoint buffers only. No NUL terminator; output untouched on rejection.
 [[nodiscard]] inline std::optional<std::size_t> escape_command_value(
@@ -79,7 +111,7 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
 [[nodiscard]] inline std::optional<std::size_t> unescape_command_value(
     std::string_view text,std::span<char> out) noexcept
 {
-    if(text.size()>command_text_limit)return std::nullopt;
+    if(!valid_command_utf8(text))return std::nullopt;
     std::size_t size=0;
     for(std::size_t i=0;i<text.size();++i){
         if(text[i]=='\\'){

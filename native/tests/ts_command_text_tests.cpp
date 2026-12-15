@@ -6,6 +6,32 @@
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void utf8()
+{
+    const std::array<std::string_view,8> good{
+        "", "ASCII", "\xc2\x80", "\xdf\xbf", "\xe0\xa0\x80",
+        "\xed\x9f\xbf", "\xf0\x90\x80\x80", "\xf4\x8f\xbf\xbf"};
+    const std::array<std::string_view,12> bad{
+        "\x80", "\xbf", "\xc0\x80", "\xc1\xbf", "\xc2",
+        "\xe0\x9f\xbf", "\xed\xa0\x80", "\xe2\x82", "\xe2\x28\xa1",
+        "\xf0\x8f\xbf\xbf", "\xf4\x90\x80\x80", "\xf5\x80\x80\x80"};
+    std::array<char,64> out{};
+    for(const auto value:good){
+        expect(valid_command_utf8(value),"valid UTF-8 boundary");
+        expect(escape_command_value(value,out)==value.size(),"valid UTF-8 escape");
+        expect(unescape_command_value(value,out)==value.size(),"valid UTF-8 unescape");
+    }
+    for(const auto value:bad){
+        out.fill('x');const auto canary=out;
+        expect(!valid_command_utf8(value),"invalid UTF-8 boundary");
+        expect(!escape_command_value(value,out)&&out==canary,"invalid UTF-8 escape atomic");
+        expect(!unescape_command_value(value,out)&&out==canary,"invalid UTF-8 unescape atomic");
+        const std::array<CommandField,1> fields{{{"msg",value}}};
+        expect(!build_command_text("cmd",fields,out)&&out==canary,"invalid UTF-8 command atomic");
+    }
+    std::array<char,command_text_limit+1> large{};
+    expect(!valid_command_utf8(std::string_view(large.data(),large.size())),"UTF-8 length cap");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -46,5 +72,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
