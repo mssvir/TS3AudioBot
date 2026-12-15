@@ -73,5 +73,20 @@ struct UntrustedHandshakePacket {
 // and consume permission on acceptance. Not authenticated session activity.
 [[nodiscard]] bool match_early_bootstrap_ack(std::span<const std::uint8_t> raw,
     std::uint16_t expected_acknowledged_id) noexcept;
+// These codecs validate only the legacy fixed prefix, not header or payload
+// integrity. Borrowed views are deliberately not OpenedPacket. Caller must
+// enforce phase, endpoint, expected type and packet-specific semantics.
+[[nodiscard]] std::optional<std::size_t> seal_init1_packet(Direction direction,
+    Header header,std::span<const std::uint8_t> payload,std::span<std::uint8_t> raw) noexcept;
+[[nodiscard]] std::optional<DatagramView> open_init1_packet(Direction direction,
+    std::span<const std::uint8_t> raw) noexcept;
+// Post-key-setup legacy cleartext voice/whisper/ping/pong/ACK-low only.
+// Never accept unencrypted commands or normal ACKs; pre-key all-zero
+// fake signature intentionally not supported. Buffers must be disjoint.
+[[nodiscard]] std::optional<std::size_t> seal_plain_packet(const CryptoMaterial& material,
+    Direction direction,Header header,std::span<const std::uint8_t> payload,
+    std::span<std::uint8_t> raw) noexcept;
+[[nodiscard]] std::optional<DatagramView> open_plain_packet(const CryptoMaterial& material,
+    Direction direction,std::span<const std::uint8_t> raw) noexcept;
 } // namespace mssv::ts
 #endif

@@ -254,4 +254,66 @@ bool match_early_bootstrap_ack(std::span<const std::uint8_t> raw,
     const auto opened=open_bootstrap_packet(Direction::server_to_client,raw,plaintext);
     return opened&&read_be16(plaintext.data())==expected_acknowledged_id;
 }
+namespace {
+constexpr Tag init1_prefix{'T','S','3','I','N','I','T','1'};
+bool plain_type(Type type) noexcept
+{
+    return type==Type::voice||type==Type::voice_whisper||type==Type::ping||
+        type==Type::pong||type==Type::ack_low;
+}
+std::optional<std::size_t> seal_prefix(const Tag& prefix,Direction direction,Header header,
+    std::span<const std::uint8_t> payload,std::span<std::uint8_t> raw) noexcept
+{
+    if(!bootstrap_direction(direction))return std::nullopt;
+    const auto overhead=mac_size+header_size(direction);
+    const auto limit=header.type==Type::voice_whisper?receive_buffer_limit:normal_outgoing_limit;
+    if(payload.size()>limit-overhead||raw.size()<overhead+payload.size())return std::nullopt;
+    if(!encode_header(direction,header,raw.subspan(mac_size,header_size(direction))))return std::nullopt;
+    std::copy(prefix.begin(),prefix.end(),raw.begin());
+    if(!payload.empty())std::copy(payload.begin(),payload.end(),raw.begin()+overhead);
+    return overhead+payload.size();
+}
+bool prefix_matches(const DatagramView& packet,const Tag& prefix) noexcept
+{
+    return CRYPTO_memcmp(packet.mac.data(),prefix.data(),prefix.size())==0;
+}
+}
+std::optional<std::size_t> seal_init1_packet(Direction direction,Header header,
+    std::span<const std::uint8_t> payload,std::span<std::uint8_t> raw) noexcept
+{
+    if(header.type!=Type::init1||header.packet_id!=101||!header.has(Flag::unencrypted))
+        return std::nullopt;
+    return seal_prefix(init1_prefix,direction,header,payload,raw);
+}
+std::optional<DatagramView> open_init1_packet(Direction direction,
+    std::span<const std::uint8_t> raw) noexcept
+{
+    if(!bootstrap_direction(direction))return std::nullopt;
+    const auto packet=parse_datagram(direction,raw);
+    // Managed FakeDecrypt selects Init1 by type regardless of flags. The
+    // state machine, not this prefix check, must validate ID and payload.
+    if(!packet||packet->header.type!=Type::init1||!prefix_matches(*packet,init1_prefix))
+        return std::nullopt;
+    return packet;
+}
+std::optional<std::size_t> seal_plain_packet(const CryptoMaterial& material,
+    Direction direction,Header header,std::span<const std::uint8_t> payload,
+    std::span<std::uint8_t> raw) noexcept
+{
+    if(!plain_type(header.type)||!header.has(Flag::unencrypted))return std::nullopt;
+    Tag prefix{};
+    if(!material.signature(prefix))return std::nullopt;
+    return seal_prefix(prefix,direction,header,payload,raw);
+}
+std::optional<DatagramView> open_plain_packet(const CryptoMaterial& material,
+    Direction direction,std::span<const std::uint8_t> raw) noexcept
+{
+    if(!bootstrap_direction(direction))return std::nullopt;
+    const auto packet=parse_datagram(direction,raw);
+    if(!packet||!plain_type(packet->header.type)||!packet->header.has(Flag::unencrypted))
+        return std::nullopt;
+    Tag prefix{};
+    if(!material.signature(prefix)||!prefix_matches(*packet,prefix))return std::nullopt;
+    return packet;
+}
 } // namespace mssv::ts

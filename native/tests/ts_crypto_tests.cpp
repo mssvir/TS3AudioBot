@@ -161,6 +161,76 @@ void bootstrap_codec()
         !open_encrypted_packet(session,Direction::server_to_client,0,ack1,output),
         "no automatic bootstrap downgrade in session codec");
 }
+void plain_codecs()
+{
+    const std::array<std::uint8_t,3> data{1,2,3};
+    std::array<std::uint8_t,64> raw{};
+    const Header init{101,0,Type::init1,0x80};
+    const std::array<std::uint8_t,16> expected_init{
+        'T','S','3','I','N','I','T','1',0,101,0,0,0x88,1,2,3};
+    const auto n=seal_init1_packet(Direction::client_to_server,init,data,raw);
+    expect(n&&*n==expected_init.size()&&std::equal(expected_init.begin(),expected_init.end(),raw.begin()),
+        "exact init1 prefix and wire");
+    const auto received=open_init1_packet(Direction::client_to_server,expected_init);
+    expect(received&&received->header.packet_id==101&&
+        std::equal(received->payload.begin(),received->payload.end(),data.begin()),"init1 borrowed view");
+    auto bad_init=expected_init;bad_init[0]^=1;
+    expect(!open_init1_packet(Direction::client_to_server,bad_init),"wrong init prefix");
+    bad_init=expected_init;bad_init.back()^=1;
+    expect(open_init1_packet(Direction::client_to_server,bad_init).has_value(),
+        "init prefix does not authenticate payload");
+    bad_init=expected_init;bad_init[12]=0x08;
+    expect(open_init1_packet(Direction::client_to_server,bad_init).has_value(),"legacy init receive flags");
+    auto wrong_init=init;wrong_init.packet_id=100;
+    expect(!seal_init1_packet(Direction::client_to_server,wrong_init,data,raw),"wrong init send ID");
+    wrong_init=init;wrong_init.flags=0;
+    expect(!seal_init1_packet(Direction::client_to_server,wrong_init,data,raw),"missing init send flag");
+    expect(!seal_init1_packet(Direction::client_to_server,init,data,std::span{raw}.first(15)),
+        "short init output");
+    CryptoMaterial material;
+    const Header voice{7,0,Type::voice,0x80};
+    expect(!seal_plain_packet(material,Direction::server_to_client,voice,data,raw),"no pre-key plain send");
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    expect(material.initialize(alpha,beta,shared),"plain material");
+    const std::array<std::uint8_t,14> expected_voice{
+        0x67,0x68,0x03,0x3e,0x21,0x64,0x68,0x24,0,7,0x80,1,2,3};
+    const auto vn=seal_plain_packet(material,Direction::server_to_client,voice,data,raw);
+    expect(vn&&*vn==expected_voice.size()&&std::equal(expected_voice.begin(),expected_voice.end(),raw.begin()),
+        "exact plain voice wire");
+    const auto view=open_plain_packet(material,Direction::server_to_client,expected_voice);
+    expect(view&&view->payload.size()==data.size()&&view->header.type==Type::voice&&
+        std::equal(view->payload.begin(),view->payload.end(),data.begin()),"plain voice borrowed view");
+    auto modified=expected_voice;modified.back()^=1;
+    expect(open_plain_packet(material,Direction::server_to_client,modified).has_value(),
+        "fake signature does not authenticate data");
+    modified=expected_voice;modified[9]^=1;
+    expect(open_plain_packet(material,Direction::server_to_client,modified).has_value(),
+        "fake signature does not authenticate packet ID");
+    modified=expected_voice;modified[0]^=1;
+    expect(!open_plain_packet(material,Direction::server_to_client,modified),"wrong plain prefix");
+    for(const auto type:{Type::voice,Type::voice_whisper,Type::ping,Type::pong,Type::ack_low}){
+        auto h=voice;h.type=type;
+        const auto count=seal_plain_packet(material,Direction::server_to_client,h,data,raw);
+        expect(count&&open_plain_packet(material,Direction::server_to_client,std::span{raw}.first(*count)),
+            "allowed legacy cleartext type");
+    }
+    for(const auto type:{Type::command,Type::command_low,Type::ack,Type::init1}){
+        auto h=voice;h.type=type;
+        expect(!seal_plain_packet(material,Direction::server_to_client,h,data,raw),
+            "reject inappropriate cleartext type");
+        modified=expected_voice;modified[10]=0x80|static_cast<std::uint8_t>(type);
+        expect(!open_plain_packet(material,Direction::server_to_client,modified),
+            "reject inappropriate received cleartext type");
+    }
+    modified=expected_voice;modified[10]=0;
+    expect(!open_plain_packet(material,Direction::server_to_client,modified),"missing plain flag");
+    std::array<std::uint8_t,3> output{};
+    expect(!open_encrypted_packet(material,Direction::server_to_client,0,expected_voice,output),
+        "cleartext never accepted by session encrypted codec");
+    material.reset();
+    expect(!open_plain_packet(material,Direction::server_to_client,expected_voice),"reset plain material");
+}
 void packet_codec()
 {
     CryptoMaterial material;
@@ -202,6 +272,6 @@ void packet_codec()
 }
 int main()
 {
-    try{eax_vectors();material();session_reference_vectors();bootstrap_codec();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
+    try{eax_vectors();material();session_reference_vectors();bootstrap_codec();plain_codecs();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
