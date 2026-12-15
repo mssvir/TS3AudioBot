@@ -180,6 +180,10 @@ add_executable(mssv_ts_retransmit_tests tests/ts_retransmit_tests.cpp)
 target_include_directories(mssv_ts_retransmit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND MSSV_TEST_TARGETS mssv_ts_retransmit_tests)
 
+add_executable(mssv_ts_command_assembly_tests tests/ts_command_assembly_tests.cpp)
+target_include_directories(mssv_ts_command_assembly_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_command_assembly_tests)
+
 foreach(test_target IN LISTS MSSV_TEST_TARGETS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -193,6 +197,7 @@ endforeach()
 
 add_test(NAME mssv_ts_receive_window_tests COMMAND mssv_ts_receive_window_tests)
 add_test(NAME mssv_ts_retransmit_tests COMMAND mssv_ts_retransmit_tests)
+add_test(NAME mssv_ts_command_assembly_tests COMMAND mssv_ts_command_assembly_tests)
 add_test(NAME mssv_ts_packet_tests COMMAND mssv_ts_packet_tests)
 add_test(NAME mssv_audio_packet_scheduler_tests COMMAND mssv_audio_packet_scheduler_tests)
 add_test(NAME mssv_process_supervision_tests COMMAND mssv_process_supervision_tests)

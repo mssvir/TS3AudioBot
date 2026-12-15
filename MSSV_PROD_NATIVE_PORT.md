@@ -132,3 +132,8 @@ Added storage for up to 128 already sealed outgoing command datagrams, preservin
 ## Native UDP client transport (source only)
 
 Added Linux connected UDP socket ownership with IPv4/IPv6 endpoint support, nonblocking and close-on-exec flags, whole-datagram send, bounded receive and truncation detection. It filters other endpoints using the kernel's connected UDP behavior, not cryptographic authentication. DNS and peer selection remain external; no socket activity is performed until an explicit open. A loopback-only IPv4 fixture exercises exact payload, readiness, endpoint filtering, oversized input and cleanup. IPv6 behavior is not yet exercised; no real TeamSpeak server connection, protocol handshake or encryption. Not compiled/tested yet.
+
+
+## Native command fragment assembly (source only)
+
+Added bounded one-lane assembly of already authenticated command fragments, using managed first/last Fragmented markers and first-header/compressed-flag retention. Supports out-of-order arrival, duplicates, holes, generation rollover and atomic insufficient-output handling. The bound is 128 fragments of at most 489 bytes each (normal server-to-client datagram limit); the managed receive path can accept larger individual fragments, so this stricter provisional bound needs interoperability validation. A completely occupied window with no end marker reports failure rather than stalling forever. No automatic ACK transmission or decompression. Tests cover reversed arrivals, invalid generation, duplicate/old ACK eligibility, short output, exhausted window and wrap. Not yet compiled or executed.
