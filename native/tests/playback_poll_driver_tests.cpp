@@ -83,6 +83,12 @@ void control_wake()
     const char byte = 1;
     expect(write(fds[1], &byte, 1) == 1, "control event");
     expect(driver.wait(reactor, 0, fds[0]).state == Driver::State::control, "control wake");
+    Player player(1, 32000);
+    Sink sink;
+    const auto token = reactor.attach(player, sink);
+    expect(token && driver.wait(reactor, 0, fds[0]).state == Driver::State::control,
+        "immediate player does not starve control wake");
+    expect(reactor.detach(*token), "detach idle fixture");
 }
 }
 int main()

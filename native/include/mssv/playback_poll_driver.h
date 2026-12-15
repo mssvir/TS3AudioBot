@@ -29,6 +29,7 @@ public:
         std::array<Entry, Reactor::capacity * 2 + 1> entries{};
         std::size_t count = 0;
         std::optional<std::uint64_t> next;
+        bool immediate = false;
         const auto append = [&](int fd, short events, Entry entry) {
             fds[count] = pollfd{fd, events, 0};
             entries[count++] = entry;
@@ -40,7 +41,7 @@ public:
             const auto interest = reactor.interest(*token);
             if (!interest) continue;
             if (interest->immediate || (interest->deadline_ns && *interest->deadline_ns <= now_ns))
-                return {State::ready};
+                immediate = true;
             if (interest->deadline_ns && (!next || *interest->deadline_ns < *next))
                 next = interest->deadline_ns;
             if (interest->read_fd >= 0)
@@ -48,9 +49,11 @@ public:
             if (interest->write_fd >= 0)
                 append(interest->write_fd, POLLOUT, Entry{*token, true, false});
         }
-        if (count == 0 && !next) return {State::idle};
-        int timeout = -1;
-        if (next) {
+        if (count == 0 && !next) return {immediate ? State::ready : State::idle};
+        // Even when a player has immediate work, check the control wake
+        // channel and other ready fds with timeout zero to avoid starvation.
+        int timeout = immediate ? 0 : -1;
+        if (!immediate && next) {
             const auto delta = *next - now_ns;
             const auto millis = delta / 1'000'000 + (delta % 1'000'000 != 0 ? 1u : 0u);
             timeout = static_cast<int>(std::min<std::uint64_t>(millis, INT_MAX));
