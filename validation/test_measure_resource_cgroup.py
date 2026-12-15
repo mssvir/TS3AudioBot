@@ -22,8 +22,14 @@ class SampleTests(unittest.TestCase):
         fields = parse_sample(self.sample, "managed", "6.0.36")
         self.assertEqual(fields["sha256"], "a" * 64)
 
+    def test_accepts_exact_indented_console_echo(self):
+        fields = parse_sample(self.sample + "Standard Output:\n " + self.sample,
+                              "managed", "6.0.36")
+        self.assertEqual(fields["sha256"], "a" * 64)
+
     def test_requires_exactly_one_sample(self):
-        for log in ("no sample", self.sample * 2):
+        for log in ("no sample", self.sample * 2, self.sample + " " + self.sample.replace("2100.0", "2101.0"),
+                    self.sample + " " + self.sample + " " + self.sample):
             with self.subTest(log=log):
                 with self.assertRaises(RuntimeError):
                     parse_sample(log, "managed", "6.0.36")

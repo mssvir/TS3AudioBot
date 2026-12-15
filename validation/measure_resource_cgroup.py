@@ -103,10 +103,16 @@ def optional_peak(group, name):
 
 
 def parse_sample(log, backend, expected_runtime):
-    matches = re.findall(r"MSSV_RESOURCE_SAMPLE[ \t]+([^\r\n]+)", log)
-    if len(matches) != 1:
-        raise RuntimeError("Expected exactly one inner ResourceBenchmark sample")
-    fields = dict(re.findall(r"(\w+)=([^\s]+)", matches[0]))
+    # VSTest detailed console output repeats NUnit stdout once in its
+    # indented Standard Output block. Accept that exact echo, not a second
+    # distinct sample or two independent unindented sample records.
+    matches = re.findall(r"^([ \t]*)MSSV_RESOURCE_SAMPLE[ \t]+([^\r\n]+)\r?$",
+                         log, re.MULTILINE)
+    if (len(matches) not in (1, 2)
+            or (len(matches) == 2 and (matches[0][1] != matches[1][1]
+                or bool(matches[0][0]) == bool(matches[1][0])))):
+        raise RuntimeError("Expected exactly one inner ResourceBenchmark sample (optional console echo)")
+    fields = dict(re.findall(r"(\w+)=([^\s]+)", matches[0][1]))
     if (fields.get("backend") != backend or fields.get("fanout") != "4"
             or fields.get("pcm_bytes") != str(4 * 2 * 48000 * 2 * 2)
             or not re.fullmatch(r"[a-f0-9]{64}", fields.get("sha256", ""))
@@ -119,6 +125,7 @@ def measure(args):
     group = current_cgroup()
     require_sole_member(group)
     bounds = limits(group)
+    affinity = sorted(os.sched_getaffinity(0))
     env = os.environ.copy()
     env["MSSV_BENCH_BACKEND"] = args.backend
     runtime = env.get("MSSV_TEST_EXPECT_RUNTIME")
@@ -167,8 +174,8 @@ def measure(args):
     require_sole_member(group)
     if proc.returncode != 0:
         raise RuntimeError("Benchmark command failed: " + str(proc.returncode))
-    if limits(group) != bounds:
-        raise RuntimeError("Cgroup limits changed during measurement")
+    if limits(group) != bounds or sorted(os.sched_getaffinity(0)) != affinity:
+        raise RuntimeError("Cgroup limits or CPU affinity changed during measurement")
     for key in ("max", "oom", "oom_kill", "oom_group_kill"):
         if after["memory_events"].get(key, 0) != before["memory_events"].get(key, 0):
             raise RuntimeError("Memory limit or OOM event invalidated the sample")
@@ -192,6 +199,7 @@ def measure(args):
         "cgroup_lifetime_peak_tasks_before": lifetime_tasks_peak_before,
         "cgroup_lifetime_peak_tasks_after": lifetime_tasks_peak_after,
         "sample_interval_ms": int(INTERVAL * 1000), "limits": bounds,
+        "cpu_affinity": affinity,
     }
     print("MSSV_CGROUP_RESOURCE_SAMPLE " + json.dumps(result, sort_keys=True), flush=True)
 
