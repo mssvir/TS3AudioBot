@@ -20,6 +20,8 @@ namespace mssv {
 class NativePlaybackSession final {
 public:
     using Packet = NativeAudioPipeline::Packet;
+    static constexpr std::uint64_t exit_wait_timeout_ns = 3'000'000'000;
+    static constexpr std::uint64_t exit_check_interval_ns = 10'000'000;
     enum class Action { idle, paused, wait, packet, completed, failed, invalid_time };
     struct Step {
         Action action;
@@ -65,6 +67,7 @@ public:
             return {MSSV_SESSION_SPAWN_FAILED, EIO, 0};
         }
         terminal_.reset();
+        exit_wait_start_.reset();
         eof_ = false;
         paused_ = false;
         discarded_tail_ = 0;
@@ -102,6 +105,7 @@ public:
             session_.reset();
         }
         terminal_.reset();
+        exit_wait_start_.reset();
         eof_ = false;
         discarded_tail_ = 0;
         return reset ? 0 : EIO;
@@ -139,8 +143,11 @@ public:
             const auto finalized = mssv_session_poll_exit(session_.get());
             if (finalized < 0) return fail(EIO);
             if (finalized == 0) {
+                if (!exit_wait_start_) exit_wait_start_ = now_ns;
+                if (now_ns - *exit_wait_start_ >= exit_wait_timeout_ns)
+                    return fail(ETIMEDOUT);
                 auto wait = make(Action::wait);
-                wait.deadline_ns = now_ns + 10'000'000;
+                wait.deadline_ns = now_ns + exit_check_interval_ns;
                 return wait;
             }
             int32_t kind = MSSV_SESSION_EXIT_UNKNOWN, value = 0;
@@ -189,6 +196,7 @@ private:
     NativeAudioPipeline pipeline_;
     std::optional<PcmFdPump> pump_;
     std::optional<Step> terminal_;
+    std::optional<std::uint64_t> exit_wait_start_;
     std::uint64_t last_now_ = 0;
     std::size_t discarded_tail_ = 0;
     bool seen_time_ = false;

@@ -63,10 +63,39 @@ void exercise(Player& player, const char* command, bool success, std::size_t exp
     }
     throw std::runtime_error("fixture deadline");
 }
+
+void exit_timeout()
+{
+    Player player(1, 32000);
+    const char* args[] = {"-c", "exec 1>&-; exec /bin/sleep 30"};
+    expect(player.start("/bin/sh", args, 2).status == MSSV_SESSION_STARTED, "closed stdout fixture");
+    Player::Packet out;
+    const auto epoch = Clock::now();
+    const auto limit = epoch + std::chrono::seconds{3};
+    while (Clock::now() < limit) {
+        const auto now = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - epoch).count());
+        const auto step = player.tick(now, out);
+        expect(step.action == Player::Action::wait && out.size == 0, "no output from fixture");
+        if (step.deadline_ns) {
+            const auto expired = player.tick(now + Player::exit_wait_timeout_ns, out);
+            expect(expired.action == Player::Action::failed && expired.error == ETIMEDOUT,
+                "EOF without decoder exit times out");
+            expect(player.stop(100, 1000) == 0 && mssv_session_active_count() == 0,
+                "timeout explicit cleanup");
+            return;
+        }
+        if (step.read_fd >= 0) {
+            pollfd fd{step.read_fd, POLLIN, 0};
+            expect(poll(&fd, 1, 25) >= 0 || errno == EINTR, "EOF wait");
+        } else std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    throw std::runtime_error("closed stdout was not observed");
+}
 }
 int main()
 {
     try {
+        exit_timeout();
         const auto epoch = Clock::now();
         Player player(1, 32000);
         exercise(player, "head -c 3841 /dev/zero", true, 2, 1, epoch);
