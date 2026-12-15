@@ -3,6 +3,7 @@
 #include <array>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
@@ -44,8 +45,53 @@ void exercise()
     expect(!imported.import_private_der(std::span{malformed}.first(*pn)),"wrong length");
     expect(!imported.import_private_der(std::span{der}.first(*n)),"public not private");
     expect(!Identity::parse_public_der(std::span{priv}.first(*pn),parsed),"private not public");
+    // All strict prefixes and trailing data must be rejected, with no usable key.
+    for(std::size_t i=0;i<*pn;++i){
+        expect(imported.import_scalar(scalar),"restore fixture before invalid import");
+        expect(!imported.import_private_der(std::span{priv}.first(i))&&!imported.ready(),
+            "truncated private DER resets identity");
+    }
+    expect(!imported.import_private_der(std::span{priv}.first(*pn+1)),"trailing private DER");
+    for(std::size_t i=0;i<*n;++i)
+        expect(!Identity::parse_public_der(std::span{der}.first(i),parsed)&&parsed==PublicPoint{},
+            "truncated public DER clears output");
+    const std::array<std::uint8_t,13> nonminimal{0x30,11,3,2,6,0xc0,2,1,32,2,2,0,1};
+    const std::array<std::uint8_t,12> negative{0x30,10,3,2,6,0xc0,2,1,32,2,1,0x80};
+    const std::array<std::uint8_t,13> long_form{0x30,0x81,10,3,2,6,0xc0,2,1,32,2,1,1};
+    expect(!imported.import_private_der(nonminimal),"nonminimal integer rejected");
+    expect(!imported.import_private_der(negative),"negative integer rejected");
+    expect(!imported.import_private_der(long_form),"noncanonical long-form length rejected");
+    auto wrong_bits=priv;wrong_bits[4]=7;
+    expect(!imported.import_private_der(std::span{wrong_bits}.first(*pn)),"wrong private bit count");
+    // High-bit scalar requires the maximum 44-byte private DER and a positive sign pad.
+    auto high=scalar;high.fill(0);high[0]=0x80;
+    expect(imported.import_scalar(high),"valid high-bit scalar");
+    std::array<std::uint8_t,44> high_der{};
+    const auto hn=imported.private_der(high_der);
+    expect(hn&&*hn==high_der.size()&&high_der[1]==42&&high_der[10]==33&&
+        high_der[11]==0&&high_der[12]==0x80,"positive DER sign pad and maximum size");
+    PublicPoint high_point{};
+    expect(imported.public_point(high_point),"high scalar public point");
+    std::array<std::uint8_t,43> short_out{};short_out.fill(0x5a);
+    const auto canary=short_out;
+    expect(!imported.private_der(short_out)&&short_out==canary,"private DER short output is unchanged");
+    expect(imported.import_private_der(high_der)&&imported.public_point(parsed)&&parsed==high_point,
+        "high scalar private DER roundtrip");
+    const std::array<std::uint8_t,32> order{
+        0xff,0xff,0xff,0xff,0x00,0x00,0x00,0x00,0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
+        0xbc,0xe6,0xfa,0xad,0xa7,0x17,0x9e,0x84,0xf3,0xb9,0xca,0xc2,0xfc,0x63,0x25,0x51};
+    auto last=order;--last.back();
+    expect(imported.import_scalar(last),"curve order minus one accepted");
+    expect(!imported.import_scalar(order)&&!imported.ready(),"curve order rejected");
+    // Independent SHA1/base64 fixture over the exact legacy public DER.
     ClientUid uid1{},uid2{};
-    expect(a.uid(uid1)&&a.uid(uid2)&&uid1==uid2&&uid1.back()=='=',"stable UID");
+    expect(a.uid(uid1)&&a.uid(uid2)&&uid1==uid2&&
+        std::string_view(uid1.data(),uid1.size())=="6Gj4WmRDl6pf8IWg27Gh0E2Wq2Q=","exact legacy UID");
+    const SharedSecret expected_secret{0xc7,0xf2,0x29,0x7b,0x1d,0x00,0x5a,0x8f,0x5c,0x99,
+        0x5f,0xd1,0xd4,0xc8,0x62,0xcc,0x31,0x75,0x37,0x93};
+    SharedSecret known_secret{};
+    expect(a.legacy_shared_secret(generator,known_secret)&&known_secret==expected_secret,
+        "scalar-one ECDH known SHA1 of generator X");
     expect(b.generate()&&b.public_point(pb)&&pb!=pa,"generated identity");
     SharedSecret ab{},ba{};
     expect(a.legacy_shared_secret(pb,ab)&&b.legacy_shared_secret(pa,ba)&&ab==ba,"ECDH agreement");
@@ -56,6 +102,9 @@ void exercise()
     const auto length=a.sign(data,sig);
     expect(length&&Identity::verify(pa,data,std::span{sig}.first(*length)),"ECDSA verify");
     expect(!Identity::verify(pb,data,std::span{sig}.first(*length)),"wrong key");
+    auto modified_signature=sig;modified_signature[0]^=1;
+    expect(!Identity::verify(pa,data,std::span{modified_signature}.first(*length)),"invalid signature DER tag");
+    expect(!Identity::verify(pa,data,std::span{sig}.first(*length-1)),"truncated signature");
     data[0]^=1;expect(!Identity::verify(pa,data,std::span{sig}.first(*length)),"modified data");
     a.reset();expect(!a.ready()&&!a.public_point(pa)&&!a.sign(data,sig),"reset");
 }
