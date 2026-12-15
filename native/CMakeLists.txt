@@ -119,7 +119,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         add_executable(mssv_opus_stream_tests tests/opus_stream_tests.cpp)
         target_include_directories(mssv_opus_stream_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
         target_link_libraries(mssv_opus_stream_tests PRIVATE mssv_process_session ${MSSV_OPUS_LIBRARY})
-        list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests)
+        add_executable(mssv_native_audio_pipeline_tests tests/native_audio_pipeline_tests.cpp)
+        target_link_libraries(mssv_native_audio_pipeline_tests PRIVATE mssv_process_session)
+        list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests mssv_native_audio_pipeline_tests)
     endif()
 
     add_executable(mssv_process_tree_fixture
@@ -176,6 +178,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_test(NAME mssv_pcm_frame_tests COMMAND mssv_pcm_frame_tests)
     if(MSSV_ENABLE_NATIVE_OPUS)
         add_test(NAME mssv_opus_stream_tests COMMAND mssv_opus_stream_tests)
+        add_test(NAME mssv_native_audio_pipeline_tests COMMAND mssv_native_audio_pipeline_tests)
     endif()
     add_test(
         NAME mssv_linux_process_backend_integration_tests
