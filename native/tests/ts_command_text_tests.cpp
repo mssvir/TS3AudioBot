@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_command_text.h"
 #include "mssv/ts_client_commands.h"
+#include "mssv/ts_command_error.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -182,6 +183,33 @@ void client_commands()
     expect(!build_clientdisconnect_command(DisconnectReason::left_server,"bye",std::span{out}.first(1))&&
         out==canary,"short disconnect atomic");
 }
+void command_errors()
+{
+    const auto success=parse_command_error("error id=0 msg=ok return_code=42");
+    expect(success&&success->ok()&&success->message=="ok"&&success->return_code=="42"&&
+        !success->extra_message&&!success->failed_permission_id,"successful command correlation");
+    const auto failure=parse_command_error(R"(error msg=insufficient\spermission id=2568 failed_permid=65535 extra_msg=a\pb return_code=007 future=x)");
+    expect(failure&&!failure->ok()&&failure->id==2568&&failure->failed_permission_id==65535&&
+        failure->return_code=="007"&&failure->extra_message==R"(a\pb)","error optional fields");
+    std::array<char,64> decoded{};
+    const auto n=unescape_command_value(failure->message,decoded);
+    expect(n&&std::string_view(decoded.data(),*n)=="insufficient permission","escaped error text");
+    const auto max=parse_command_error("error id=4294967295 msg= return_code= extra_msg=");
+    expect(max&&max->id==std::numeric_limits<std::uint32_t>::max()&&max->message.empty()&&
+        max->return_code.has_value()&&max->return_code->empty()&&
+        max->extra_message.has_value()&&max->extra_message->empty(),"unknown code and explicit empty fields");
+    const auto unsolicited=parse_command_error("error id=1 msg=failed failed_permid=0");
+    expect(unsolicited&&!unsolicited->return_code&&unsolicited->failed_permission_id==0,
+        "absent correlation and zero permission");
+    const std::array<std::string_view,17> bad{
+        "", "notify id=0 msg=ok", "error", "error msg=ok", "error id=0",
+        "error id= msg=ok", "error id=-1 msg=ok", "error id=+1 msg=ok",
+        "error id=4294967296 msg=ok", "error id=0x1 msg=ok", "error id=1abc msg=ok",
+        "error id=0 msg=ok id=1", "error id=0 msg=bad\\q",
+        "error id=0 msg=ok failed_permid=65536", "error id=0 msg=ok failed_permid=1x",
+        "error id=0 msg=ok|id=1 msg=fail", "error id=0 msg=ok -uid"};
+    for(const auto input:bad)expect(!parse_command_error(input),"malformed error rejected");
+}
 void exercise()
 {
     std::array<char,256> out{},decoded{};
@@ -222,5 +250,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
