@@ -38,5 +38,21 @@ private:
     Tag signature_{};
     std::size_t size_ = 0;
 };
+// Session-encrypted packet codec. Init1 and the legacy fake-signature
+// path are intentionally excluded: neither provides EAX authentication.
+// The caller owns authenticated sequence/replay checks and must never
+// seal a different plaintext using the same direction/type/generation/ID.
+struct OpenedPacket {
+    Header header;
+    std::uint32_t generation;
+    std::size_t size;
+};
+[[nodiscard]] std::optional<std::size_t> seal_encrypted_packet(
+    const CryptoMaterial& material, Direction direction, Header header,
+    Sequence sequence, std::span<const std::uint8_t> plaintext,
+    std::span<std::uint8_t> raw) noexcept;
+[[nodiscard]] std::optional<OpenedPacket> open_encrypted_packet(
+    const CryptoMaterial& material, Direction direction, std::uint32_t generation,
+    std::span<const std::uint8_t> raw, std::span<std::uint8_t> plaintext) noexcept;
 } // namespace mssv::ts
 #endif

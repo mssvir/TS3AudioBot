@@ -167,3 +167,8 @@ Wired the RTT estimator into an explicit adaptive mode of the command retransmis
 ## Native cryptographic primitives (source only)
 
 Added optional OpenSSL 3 Crypto component implementing AES-128 EAX with an 8-byte tag using library CMAC and CTR, checking tag in constant time before decrypting; no handwritten AES implementation. Session material follows managed alpha/beta/shared-secret XOR, SHA-1 fake signature and SHA-256 direction/type/generation derivation with packet-ID XOR. No caching yet, deliberately avoiding the managed cache-index collision; strict alpha length and explicit reset on invalid inputs. Known EAX vectors plus tamper/short-buffer and derivation separation fixtures added. This is not a secure channel: no packet integration, dummy handshake, server proof, identity, replay handling or negotiated keys yet. OpenSSL may allocate internally. No installed dependency changes allowed; optional CMake flag defaults off and must be explicitly enabled by authorized validation. Not yet compiled or tested.
+
+
+## Session-encrypted wire packet codec (source only)
+
+Composed EAX and key derivation with the existing wire header: MAC prefix, associated header and encrypted payload, typed success output only after authentication. Encrypted sends check matching packet ID/sequence, normal size limit and whisper exception. Explicitly excludes Init1 and Unencrypted fake-signature path, neither of which authenticates content. Caller must enforce unique outgoing sequences, authenticated receive-generation/replay checks and connection state. Tests exercise full wire layout and tamper of every byte, wrong generation/direction, invalid sequence and reset. No UDP integration or handshake yet; not compiled/tested.

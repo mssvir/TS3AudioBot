@@ -154,4 +154,41 @@ bool CryptoMaterial::signature(Tag& out) const noexcept
     out=ready()?signature_:Tag{};
     return ready();
 }
+std::optional<std::size_t> seal_encrypted_packet(
+    const CryptoMaterial& material,Direction direction,Header header,Sequence sequence,
+    std::span<const std::uint8_t> plaintext,std::span<std::uint8_t> raw) noexcept
+{
+    if (!valid(header.type) || header.type==Type::init1 || header.has(Flag::unencrypted) ||
+        header.packet_id!=sequence.id) return std::nullopt;
+    const auto overhead=mac_size+header_size(direction);
+    const auto limit=header.type==Type::voice_whisper?receive_buffer_limit:normal_outgoing_limit;
+    if (plaintext.size()>limit-overhead || raw.size()<overhead+plaintext.size())
+        return std::nullopt;
+    KeyNonce key;
+    if (!material.derive(direction,header.type,sequence,key)) return std::nullopt;
+    const auto associated=raw.subspan(mac_size,header_size(direction));
+    if (!encode_header(direction,header,associated)) return std::nullopt;
+    Tag tag{};
+    if (!eax_seal(key,associated,plaintext,raw.subspan(overhead,plaintext.size()),tag)) {
+        OPENSSL_cleanse(raw.data(),overhead+plaintext.size());
+        return std::nullopt;
+    }
+    std::copy(tag.begin(),tag.end(),raw.begin());
+    return overhead+plaintext.size();
+}
+std::optional<OpenedPacket> open_encrypted_packet(
+    const CryptoMaterial& material,Direction direction,std::uint32_t generation,
+    std::span<const std::uint8_t> raw,std::span<std::uint8_t> plaintext) noexcept
+{
+    const auto packet=parse_datagram(direction,raw);
+    if (!packet || packet->header.type==Type::init1 || packet->header.has(Flag::unencrypted) ||
+        plaintext.size()<packet->payload.size()) return std::nullopt;
+    KeyNonce key;
+    if (!material.derive(direction,packet->header.type,{packet->header.packet_id,generation},key))
+        return std::nullopt;
+    Tag tag{};
+    std::copy(packet->mac.begin(),packet->mac.end(),tag.begin());
+    if (!eax_open(key,packet->associated_header,packet->payload,tag,plaintext)) return std::nullopt;
+    return OpenedPacket{packet->header,generation,packet->payload.size()};
+}
 } // namespace mssv::ts

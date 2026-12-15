@@ -55,9 +55,47 @@ void material()
         "long IV");
     m.reset();expect(!m.ready(),"explicit reset");
 }
+void packet_codec()
+{
+    CryptoMaterial material;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    expect(material.initialize(alpha,beta,shared),"packet material");
+    const std::array<std::uint8_t,4> data{1,2,3,4};
+    std::array<std::uint8_t,32> raw{};
+    std::array<std::uint8_t,4> output{};
+    const Header header{0x1234,0xabcd,Type::command,0x20};
+    const Sequence sequence{0x1234,7};
+    const auto n=seal_encrypted_packet(material,Direction::client_to_server,header,sequence,data,raw);
+    expect(n && *n==17 && raw[8]==0x12 && raw[9]==0x34 && raw[10]==0xab &&
+        raw[11]==0xcd && raw[12]==0x22,"wire header");
+    const auto opened=open_encrypted_packet(material,Direction::client_to_server,7,std::span{raw}.first(*n),output);
+    expect(opened && opened->header.packet_id==header.packet_id &&
+        opened->header.client_id==header.client_id && opened->generation==7 &&
+        opened->size==data.size() && output==data,"packet open");
+    output.fill(0x55);
+    expect(!open_encrypted_packet(material,Direction::client_to_server,8,std::span{raw}.first(*n),output)
+        && output==std::array<std::uint8_t,4>{0x55,0x55,0x55,0x55},"wrong generation");
+    expect(!open_encrypted_packet(material,Direction::server_to_client,7,std::span{raw}.first(*n),output),
+        "wrong direction");
+    for(std::size_t i=0;i<*n;++i){
+        raw[i]^=1;
+        expect(!open_encrypted_packet(material,Direction::client_to_server,7,std::span{raw}.first(*n),output),
+            "tampered packet");
+        raw[i]^=1;
+    }
+    expect(!seal_encrypted_packet(material,Direction::client_to_server,header,{0x1235,7},data,raw),
+        "sequence mismatch");
+    auto fake=header;fake.flags|=0x80;
+    expect(!seal_encrypted_packet(material,Direction::client_to_server,fake,sequence,data,raw),
+        "fake signature path excluded");
+    material.reset();
+    expect(!open_encrypted_packet(material,Direction::client_to_server,7,std::span{raw}.first(*n),output),
+        "reset material");
+}
 }
 int main()
 {
-    try{eax_vectors();material();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
+    try{eax_vectors();material();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
