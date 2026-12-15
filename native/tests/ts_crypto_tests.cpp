@@ -115,6 +115,52 @@ void session_reference_vectors()
         Block{0x72,0x15,0xd4,0x22,0xb9,0x29,0x1f,0x1e,0x6e,0x74,0xf9,0xfd,0xae,0xfd,0x9f,0xf9},
         std::array<std::uint8_t,45>{0xb7,0x2e,0x00,0xdc,0x3a,0x37,0xcc,0x1f,0x00,0x00,0x00,0x00,0x23,0x93,0xcd,0x5b,0xdc,0x9c,0x7a,0xf3,0xbd,0x03,0x13,0xe1,0x9a,0x0a,0x8b,0xd4,0xa8,0xce,0x89,0xd7,0x60,0xce,0x7f,0x16,0x33,0x28,0xd2,0xe8,0x51,0xac,0x11,0x12,0x84});
 }
+void bootstrap_codec()
+{
+    const std::array<std::uint8_t,4> data{1,2,3,4};
+    const std::array<std::uint8_t,17> expected{
+        0x5a,0xf8,0x84,0xd6,0x2b,0x31,0xaa,0x66,0x00,0x01,0x00,0x00,0x22,0xff,0x1a,0xe1,0x24};
+    const Header header{1,0,Type::command,0x20};
+    std::array<std::uint8_t,32> raw{};
+    const auto size=seal_bootstrap_packet(Direction::client_to_server,header,data,raw);
+    expect(size&&*size==expected.size()&&std::equal(expected.begin(),expected.end(),raw.begin()),
+        "exact bootstrap wire");
+    std::array<std::uint8_t,4> output{};
+    const auto decoded=open_bootstrap_packet(Direction::client_to_server,expected,output);
+    expect(decoded&&decoded->size==data.size()&&decoded->header.packet_id==1&&output==data,
+        "bootstrap decode is untrusted");
+    output.fill(0x55);
+    for(std::size_t i=0;i<*size;++i){
+        raw[i]^=1;
+        expect(!open_bootstrap_packet(Direction::client_to_server,std::span{raw}.first(*size),output)&&
+            output==std::array<std::uint8_t,4>{0x55,0x55,0x55,0x55},"damaged bootstrap packet rejected");
+        raw[i]^=1;
+    }
+    auto forbidden=header;forbidden.type=Type::init1;
+    expect(!seal_bootstrap_packet(Direction::client_to_server,forbidden,data,raw),"init uses separate path");
+    forbidden=header;forbidden.flags|=0x80;
+    expect(!seal_bootstrap_packet(Direction::client_to_server,forbidden,data,raw),"plain uses separate path");
+    expect(!seal_bootstrap_packet(static_cast<Direction>(99),header,data,raw),"invalid direction");
+    expect(!seal_bootstrap_packet(Direction::client_to_server,header,data,std::span{raw}.first(16)),
+        "short bootstrap output");
+    const std::array<std::uint8_t,13> ack1{
+        0x58,0xa6,0x9c,0xf2,0xce,0xef,0xf6,0x5a,0x00,0x01,0x06,0xfe,0x19};
+    const std::array<std::uint8_t,13> ack2{
+        0x01,0xf8,0xde,0xff,0x90,0x36,0xf0,0x76,0x00,0x02,0x06,0xfe,0x1a};
+    const std::array<std::uint8_t,13> ack3{
+        0xc9,0x5f,0xa7,0x8d,0xfb,0x7e,0x8d,0x93,0x00,0x03,0x06,0xfe,0x1b};
+    expect(match_early_bootstrap_ack(ack1,1),"expected early clientek ack");
+    expect(!match_early_bootstrap_ack(ack1,2)&&!match_early_bootstrap_ack(ack2,1)&&
+        !match_early_bootstrap_ack(ack3,1),"reject unrelated or late early ack");
+    auto bad=ack1;bad[0]^=1;
+    expect(!match_early_bootstrap_ack(bad,1),"corrupt early ack");
+    CryptoMaterial session;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    expect(session.initialize(alpha,beta,shared)&&
+        !open_encrypted_packet(session,Direction::server_to_client,0,ack1,output),
+        "no automatic bootstrap downgrade in session codec");
+}
 void packet_codec()
 {
     CryptoMaterial material;
@@ -156,6 +202,6 @@ void packet_codec()
 }
 int main()
 {
-    try{eax_vectors();material();session_reference_vectors();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
+    try{eax_vectors();material();session_reference_vectors();bootstrap_codec();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

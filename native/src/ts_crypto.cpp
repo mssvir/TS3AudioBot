@@ -191,4 +191,67 @@ std::optional<OpenedPacket> open_encrypted_packet(
     if (!eax_open(key,packet->associated_header,packet->payload,tag,plaintext)) return std::nullopt;
     return OpenedPacket{packet->header,generation,packet->payload.size()};
 }
+namespace {
+bool bootstrap_direction(Direction direction) noexcept
+{
+    return direction==Direction::client_to_server||direction==Direction::server_to_client;
+}
+bool bootstrap_type(Type type) noexcept
+{
+    // Commands and normal ACKs are the encrypted bootstrap traffic.
+    // Other legacy packet types require explicit evidence before widening.
+    return type==Type::command||type==Type::command_low||type==Type::ack;
+}
+void bootstrap_material(KeyNonce& material) noexcept
+{
+    constexpr char fixed[]="c:\\windows\\system\\firewall32.cpl";
+    static_assert(sizeof(fixed)==33);
+    std::copy_n(fixed,16,material.key.begin());
+    std::copy_n(fixed+16,16,material.nonce.begin());
+}
+}
+std::optional<std::size_t> seal_bootstrap_packet(Direction direction,Header header,
+    std::span<const std::uint8_t> plaintext,std::span<std::uint8_t> raw) noexcept
+{
+    if(!bootstrap_direction(direction)||!bootstrap_type(header.type)||header.has(Flag::unencrypted))
+        return std::nullopt;
+    const auto overhead=mac_size+header_size(direction);
+    if(plaintext.size()>normal_outgoing_limit-overhead||raw.size()<overhead+plaintext.size())
+        return std::nullopt;
+    const auto associated=raw.subspan(mac_size,header_size(direction));
+    if(!encode_header(direction,header,associated))return std::nullopt;
+    KeyNonce key;bootstrap_material(key);
+    Tag tag{};
+    if(!eax_seal(key,associated,plaintext,raw.subspan(overhead,plaintext.size()),tag)){
+        OPENSSL_cleanse(raw.data(),overhead+plaintext.size());
+        return std::nullopt;
+    }
+    std::copy(tag.begin(),tag.end(),raw.begin());
+    return overhead+plaintext.size();
+}
+std::optional<UntrustedHandshakePacket> open_bootstrap_packet(Direction direction,
+    std::span<const std::uint8_t> raw,std::span<std::uint8_t> plaintext) noexcept
+{
+    if(!bootstrap_direction(direction))return std::nullopt;
+    const auto packet=parse_datagram(direction,raw);
+    if(!packet||!bootstrap_type(packet->header.type)||packet->header.has(Flag::unencrypted)||
+        plaintext.size()<packet->payload.size())return std::nullopt;
+    KeyNonce key;bootstrap_material(key);
+    Tag tag{};std::copy(packet->mac.begin(),packet->mac.end(),tag.begin());
+    if(!eax_open(key,packet->associated_header,packet->payload,tag,plaintext))return std::nullopt;
+    return UntrustedHandshakePacket{packet->header,packet->payload.size()};
+}
+bool match_early_bootstrap_ack(std::span<const std::uint8_t> raw,
+    std::uint16_t expected_acknowledged_id) noexcept
+{
+    // Restrict the legacy fallback to the outstanding early clientek (ID 1).
+    // No implicit fallback, no generation rollover and no command dispatch.
+    if(expected_acknowledged_id!=1)return false;
+    const auto packet=parse_datagram(Direction::server_to_client,raw);
+    if(!packet||packet->header.type!=Type::ack||packet->header.packet_id>2||
+        packet->header.flags!=0||packet->payload.size()!=2)return false;
+    std::array<std::uint8_t,2> plaintext{};
+    const auto opened=open_bootstrap_packet(Direction::server_to_client,raw,plaintext);
+    return opened&&read_be16(plaintext.data())==expected_acknowledged_id;
+}
 } // namespace mssv::ts

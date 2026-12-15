@@ -54,5 +54,24 @@ struct OpenedPacket {
 [[nodiscard]] std::optional<OpenedPacket> open_encrypted_packet(
     const CryptoMaterial& material, Direction direction, std::uint32_t generation,
     std::span<const std::uint8_t> raw, std::span<std::uint8_t> plaintext) noexcept;
+// The legacy bootstrap EAX key/nonce is PUBLIC and fixed. Successful
+// decoding is not peer authentication, confidentiality or replay protection.
+// Keep this result distinct from OpenedPacket (session authentication).
+struct UntrustedHandshakePacket {
+    Header header;
+    std::size_t size;
+};
+// Explicit bootstrap-only operations. Caller must enforce handshake phase,
+// expected type/sequence and endpoint; never use as a general session fallback.
+// Raw and plaintext buffers must be disjoint.
+[[nodiscard]] std::optional<std::size_t> seal_bootstrap_packet(Direction direction,
+    Header header,std::span<const std::uint8_t> plaintext,std::span<std::uint8_t> raw) noexcept;
+[[nodiscard]] std::optional<UntrustedHandshakePacket> open_bootstrap_packet(Direction direction,
+    std::span<const std::uint8_t> raw,std::span<std::uint8_t> plaintext) noexcept;
+// Only for the outstanding dummy-encrypted clientek ACK during transition.
+// Caller must first try the session codec, explicitly permit this one ACK,
+// and consume permission on acceptance. Not authenticated session activity.
+[[nodiscard]] bool match_early_bootstrap_ack(std::span<const std::uint8_t> raw,
+    std::uint16_t expected_acknowledged_id) noexcept;
 } // namespace mssv::ts
 #endif
