@@ -69,6 +69,8 @@ public:
         if(!active_||id!=epoch())return false;
         abort();return true;
     }
+    [[nodiscard]] bool check_time(std::uint64_t id,std::uint64_t now) noexcept
+    {return observe(id,now);}
     // One datagram per call. Initial clientinit is committed only after
     // transport acceptance, never on a blocked send. No other sends are
     // admitted before that transition, so the first sent result is init.

@@ -1,0 +1,87 @@
+// Licensed under the Open Software License v. 3.0.
+#include "mssv/ts_udp_command_driver.h"
+#include <iostream>
+#include <poll.h>
+#include <stdexcept>
+namespace {
+using namespace mssv::ts;
+void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+struct Fd {int fd;~Fd(){if(fd>=0)(void)::close(fd);}};
+void readable(int fd)
+{
+    pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
+}
+void loopback_command_session()
+{
+    using I=UdpCommandInput;using P=ReliablePoll;using O=SessionGateOutput;
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    Fd other{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,IPPROTO_UDP)};
+    expect(peer.fd>=0&&other.fd>=0,"socket fixture");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"loopback bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"bound address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0,"open selected endpoint");
+    const int fd=driver.fd();
+    const std::array<std::uint8_t,1> bootstrap{42};
+    expect(driver.bootstrap_send(bootstrap).state==UdpSocket::State::ok,"same-socket bootstrap");
+    readable(peer.fd);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    expect(recvfrom(peer.fd,raw.data(),raw.size(),0,reinterpret_cast<sockaddr*>(&client),&client_len)==1&&
+        raw[0]==42,"capture local endpoint");
+    const auto reply=[&](int from,std::span<const std::uint8_t> bytes){
+        expect(sendto(from,bytes.data(),bytes.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==
+            static_cast<ssize_t>(bytes.size()),"peer reply");
+    };
+    reply(peer.fd,bootstrap);readable(fd);
+    expect(driver.bootstrap_receive(raw).size==1&&raw[0]==42,"bootstrap receive");
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    CryptoMaterial server;
+    expect(server.initialize(alpha,beta,shared)&&
+        driver.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,
+            "clientinit client_nickname=bot")==1&&driver.fd()==fd,"post-key same socket");
+    expect(driver.bootstrap_send(bootstrap).state==UdpSocket::State::invalid&&
+        driver.bootstrap_receive(raw).state==UdpSocket::State::invalid,"bootstrap closed");
+    expect(driver.poll_send(1,1)==P::sent,"send clientinit");
+    readable(peer.fd);
+    const auto init=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(init>0,"init datagram");
+    const auto opened=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(init)),scratch);
+    expect(opened&&opened->header.type==Type::command&&opened->header.packet_id==1,"clientinit wire");
+    const std::string_view confirm="initserver aclid=7";
+    const auto n=seal_encrypted_packet(server,Direction::server_to_client,Header{0,0,Type::command,0},
+        Sequence{0,0},{reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},raw);
+    expect(n.has_value(),"confirmation wire");
+    const auto wire=std::span<const std::uint8_t>(raw).first(*n);
+    reply(other.fd,wire);
+    auto forged=raw;forged[0]^=1;reply(peer.fd,std::span{forged}.first(*n));
+    reply(peer.fd,wire);readable(fd);
+    expect(driver.receive_one(1,2,std::span{raw}.first(1),scratch)==I::invalid&&
+        driver.receive_one(1,2,raw,scratch)==I::ignored&&!driver.ready(),"wrong endpoint and forged tag");
+    readable(fd);
+    expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&
+        driver.receive_one(1,3,raw,scratch)==I::would_block,"one selected authenticated input");
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    expect(driver.take(1,3,Type::command,assembled,text).status==O::confirmed&&driver.ready()&&
+        driver.poll_send(1,3)==P::sent,"confirmation and outgoing ACK");
+    readable(peer.fd);
+    const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(ack>0,"ack datagram");
+    const auto ack_view=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
+    expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.client_id==7&&
+        read_be16(scratch.data())==0,"ACK wire");
+    expect(!driver.close(2)&&driver.fd()==fd&&driver.receive_one(2,4,raw,scratch)==I::stale,"stale epoch");
+    std::array<std::uint8_t,receive_buffer_limit+1> large{};reply(peer.fd,large);readable(fd);
+    expect(driver.receive_one(1,4,raw,scratch)==I::ignored&&driver.ready(),"oversized datagram discarded");
+    expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
+}
+}
+int main(){try{loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
