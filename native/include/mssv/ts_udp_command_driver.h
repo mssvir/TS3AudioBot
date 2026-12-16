@@ -30,6 +30,7 @@ class UdpCommandDriver final {
 public:
     explicit UdpCommandDriver(std::span<char> body_storage,bool keepalive=false) noexcept
         :session_(body_storage,keepalive){}
+    ~UdpCommandDriver() noexcept {clear_identity_reply();}
     [[nodiscard]] int fd() const noexcept {return socket_.fd();}
     // Transport attempt is distinct from the authenticated session epoch.
     [[nodiscard]] std::uint64_t attempt() const noexcept {return fd()>=0?attempt_:0;}
@@ -59,6 +60,25 @@ public:
         if(fd()<0||session_.active()||init_used_||clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(!init_.begin(timestamp,random_word,now,deadline))return false;
         init_attempt_deadline_=deadline;init_active_=init_used_=true;return true;
+    }
+    // Preferred entry: select the protocol from independent configuration
+    // and generate the step0 random word internally. The caller supplies
+    // the Unix timestamp and steady-clock deadline, not peer trust.
+    // Keep the managed nonnegative 31-bit wire range.
+    [[nodiscard]] bool begin_owned_init(std::uint64_t attempt_id,ClientHandshakeMode mode,
+        std::uint32_t timestamp,InitTime now,InitTime deadline) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_used_||
+            clientek_.active()||clientek_accepted_||owned_pending_.ready()||
+            deadline<=now||(mode!=ClientHandshakeMode::legacy&&mode!=ClientHandshakeMode::modern))
+            return false;
+        std::array<std::uint8_t,4> random{};
+        if(RAND_bytes(random.data(),static_cast<int>(random.size()))!=1){
+            abort_init();return false;
+        }
+        const auto word=init_detail::get32(random.data())&0x7fffffffu;
+        if(!begin_init(timestamp,word,now,deadline))return false;
+        owned_mode_=mode;return true;
     }
     [[nodiscard]] InitPhase init_phase() const noexcept {return init_.phase();}
     [[nodiscard]] bool init_write_interest(InitTime now) const noexcept
@@ -117,7 +137,7 @@ public:
     [[nodiscard]] bool prepare_init_reply(std::span<const std::uint8_t> command,
         InitTime now) noexcept
     {
-        if(!init_active_)return false;
+        if(!init_active_||owned_mode_)return false;
         if(!init_.check_time(now)){abort_init();return false;}
         return init_.prepare_reply(command,now);
     }
@@ -152,7 +172,7 @@ public:
     {
         if(!init_active_)return false;
         if(!init_.check_time(now)){abort_init();return false;}
-        if(!init_.reply_sent())return false;
+        if(!init_.reply_sent()||(owned_mode_&&!identity_reply_))return false;
         if(identity_reply_){
             const auto current=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             const auto limit=std::chrono::duration_cast<std::chrono::milliseconds>(init_attempt_deadline_.time_since_epoch()).count();
@@ -182,9 +202,23 @@ public:
     }
     [[nodiscard]] UdpSocket::Result bootstrap_receive(std::span<std::uint8_t> raw) noexcept
     {
-        if(session_.active()||init_active_)return {UdpSocket::State::invalid,0,EBUSY};
+        if(session_.active()||init_active_||owned_mode_)return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.receive(raw);
         if(result.state==UdpSocket::State::failed)abort_init();
+        return result;
+    }
+    // Explicit attempt and deadline on bootstrap reads in the owned profile.
+    // A successful datagram is still untrusted; packet admission is separate.
+    [[nodiscard]] UdpSocket::Result receive_owned_bootstrap(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw) noexcept
+    {
+        using S=UdpSocket::State;
+        if(!attempt_id||attempt_id!=attempt()||!owned_mode_||!identity_reply_||
+            init_active_||session_.active())return {S::invalid,0,EBUSY};
+        if(!check_owned_handshake(attempt_id,now))return {S::failed,0,ETIMEDOUT};
+        if(raw.size()<receive_buffer_limit)return {S::invalid,0,EINVAL};
+        const auto result=socket_.receive(raw.first(receive_buffer_limit));
+        if(result.state==S::failed)abort_init();
         return result;
     }
     // Called only after external bootstrap completes on THIS socket.
@@ -222,7 +256,7 @@ public:
         if(!attempt_id||attempt_id!=attempt()||!identity_reply_||session_.active()||
             init_active_||clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(!check_owned_handshake(attempt_id,now))return false;
-        if(!same_init_identity(identity)||
+        if((owned_mode_&&*owned_mode_!=ClientHandshakeMode::legacy)||!same_init_identity(identity)||
             !prepare_pinned_legacy_session(identity,init_alpha_,pinned,fields,owned_pending_)){
             abort_init();return false;
         }
@@ -245,6 +279,9 @@ public:
             clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(identity_reply_){
             if(!check_owned_handshake(attempt_id,now)){temporary.reset();return false;}
+            if(owned_mode_&&*owned_mode_!=ClientHandshakeMode::modern){
+                temporary.reset();abort_init();return false;
+            }
             deadline=std::min(deadline,*owned_deadline_ms_);
         }
         if(deadline<=now||deadline-now>ClientEkExchange::max_duration_ms)return false;
@@ -442,7 +479,7 @@ private:
     void clear_identity_reply() noexcept
     {
         OPENSSL_cleanse(init_alpha_.data(),init_alpha_.size());init_identity_.fill(0);identity_reply_=false;
-        init_attempt_deadline_={};owned_deadline_ms_.reset();owned_last_ms_=0;
+        init_attempt_deadline_={};owned_deadline_ms_.reset();owned_last_ms_=0;owned_mode_.reset();
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
@@ -471,6 +508,7 @@ private:
     InitAlpha init_alpha_{};
     PublicPoint init_identity_{};
     bool identity_reply_=false;
+    std::optional<ClientHandshakeMode> owned_mode_;
     InitTime init_attempt_deadline_{};
     std::optional<std::uint64_t> owned_deadline_ms_;
     std::uint64_t owned_last_ms_=0;

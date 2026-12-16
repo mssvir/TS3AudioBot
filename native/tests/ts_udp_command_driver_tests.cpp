@@ -38,6 +38,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
         const auto packet=open_init1_packet(Direction::client_to_server,
             std::span{raw}.first(static_cast<std::size_t>(n)));
         expect(packet&&packet->payload.size()>=5&&packet->payload[4]==step,"init step");
+        if(step==0&&identity_mode>=6)expect(packet->payload.size()==21&&
+            init_detail::get32(packet->payload.data()+5)==1&&
+            init_detail::get32(packet->payload.data()+9)<=0x7fffffffu,"owned step0 wire profile");
         if(step==4&&identity_mode){
             const auto payload=packet->payload.subspan(init_reply_prefix_size);
             ParsedCommandText p{};
@@ -53,7 +56,14 @@ void loopback_init_exchange(unsigned identity_mode=0)
             static_cast<ssize_t>(*n),"init response");
         readable(fd);
     };
-    expect(driver.begin_init(1,2,start,start+10s)&&driver.init_write_interest(start)&&
+    const bool strict=identity_mode>=6;
+    if(strict)expect(!driver.begin_owned_init(driver.attempt()+1,ClientHandshakeMode::legacy,1,start,start+10s)&&
+        !driver.begin_owned_init(driver.attempt(),static_cast<ClientHandshakeMode>(99),1,start,start+10s),
+        "stale and invalid owned begin rejected");
+    const bool begun=strict?driver.begin_owned_init(driver.attempt(),
+        identity_mode==7?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,1,start,start+10s):
+        driver.begin_init(1,2,start,start+10s);
+    expect(begun&&driver.init_write_interest(start)&&
         !driver.finish_init(start)&&driver.bootstrap_receive(raw).state==S::invalid,
         "exclusive Init1 ownership");
     expect(driver.poll_init_send(start)==P::sent,"step0 sent");read_step(0);
@@ -68,6 +78,7 @@ void loopback_init_exchange(unsigned identity_mode=0)
     Identity identity;
     std::array<std::uint8_t,32> scalar{};scalar.back()=1;
     if(identity_mode)expect(identity.import_scalar(scalar),"identity fixture");
+    if(strict)expect(!driver.prepare_init_reply(cmd,start+2s),"owned init rejects raw step4");
     const bool prepared=identity_mode?driver.prepare_identity_reply(driver.attempt(),identity,start+2s):
         driver.prepare_init_reply(cmd,start+2s);
     expect(prepared&&!driver.finish_init(start+2s)&&
@@ -78,8 +89,20 @@ void loopback_init_exchange(unsigned identity_mode=0)
     readable(fd);
     expect(driver.receive_init_one(start+3s,raw).transport==S::invalid&&
         driver.finish_init(start+3s)&&driver.fd()==fd&&
-        !driver.begin_init(1,3,start+3s,start+10s)&&
-        driver.bootstrap_receive(raw).size==1&&raw[0]==42,"handoff preserves socket and next packet");
+        !driver.begin_init(1,3,start+3s,start+10s),"handoff preserves socket");
+    if(strict){
+        expect(driver.bootstrap_receive(raw).state==S::invalid&&
+            driver.receive_owned_bootstrap(driver.attempt()+1,10000,raw).state==S::invalid&&
+            driver.receive_owned_bootstrap(driver.attempt(),3000,std::span{raw}.first(1)).state==S::invalid,
+            "raw, stale and short receives do not consume pending packet");
+        if(identity_mode==8){
+            expect(driver.receive_owned_bootstrap(driver.attempt(),10000,raw).state==S::failed&&driver.fd()<0,
+                "bootstrap read expiry closes transport");
+            return;
+        }
+        expect(driver.receive_owned_bootstrap(driver.attempt(),3000,raw).size==1&&raw[0]==42,
+            "owned attempt receives queued packet");
+    }else expect(driver.bootstrap_receive(raw).size==1&&raw[0]==42,"compatibility read");
     if(identity_mode){
         Identity server;
         scalar.back()=2;
@@ -101,7 +124,10 @@ void loopback_init_exchange(unsigned identity_mode=0)
         expect(driver.owned_handshake_deadline(attempt)==10000&&
             !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
             "original deadline retained, stale timer isolated");
-        if(identity_mode==3){
+        if(identity_mode==7){
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
+                "configured modern profile refuses legacy negotiation and closes");
+        }else if(identity_mode==3){
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,10000)&&driver.fd()<0,
                 "key negotiation cannot outlive Init1 deadline");
         }else if(identity_mode==4){
@@ -388,5 +414,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
