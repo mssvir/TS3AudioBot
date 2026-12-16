@@ -96,16 +96,30 @@ void loopback_init_exchange(unsigned identity_mode=0)
             !driver.begin_trusted(ClientHandshakeMode::legacy,0,100,wire_alpha,fields.beta,shared,init)&&
             !driver.prepare_pending(attempt,[&](PendingSessionKeys& keys) noexcept {
                 return keys.initialize(wire_alpha,fields.beta,shared);
-            })&&!driver.prepare_legacy_from_init(attempt+1,identity,pin,fields),
+            })&&!driver.prepare_legacy_from_init(attempt+1,identity,pin,fields,3000),
             "identity-owned reply excludes external handoff");
-        if(identity_mode==2){
+        expect(driver.owned_handshake_deadline(attempt)==10000&&
+            !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
+            "original deadline retained, stale timer isolated");
+        if(identity_mode==3){
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,10000)&&driver.fd()<0,
+                "key negotiation cannot outlive Init1 deadline");
+        }else if(identity_mode==4){
+            expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                !driver.activate_prepared(attempt,10000,20000,init)&&driver.fd()<0,
+                "pending activation cannot extend Init1 deadline");
+        }else if(identity_mode==5){
+            expect(!driver.check_owned_handshake(attempt,2999)&&driver.fd()<0,
+                "post-Init1 clock rollback closes endpoint");
+        }else if(identity_mode==2){
             fields.alpha[0]^=1;
-            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields)&&driver.fd()<0,
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
                 "wrong echoed alpha closes endpoint");
         }else{
-            expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields)&&
-                driver.activate_prepared(attempt,0,100,init)==1&&!driver.ready()&&
-                driver.poll_send(1,1)==P::sent,"legacy negotiation uses emitted alpha");
+            expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                driver.activate_prepared(attempt,3000,20000,init)==1&&!driver.ready()&&
+                driver.schedule(1,3000)&&driver.schedule(1,3000)->deadline_ms==10000&&
+                driver.poll_send(1,3001)==P::sent,"legacy negotiation uses emitted alpha");
             readable(peer.fd);
             const auto n=recv(peer.fd,raw.data(),raw.size(),0);
             PublicPoint client_point{};SharedSecret secret{};
@@ -374,5 +388,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
