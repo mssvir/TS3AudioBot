@@ -16,6 +16,7 @@ struct UdpInitInput {
     InitInput protocol=InitInput::ignored;
     std::optional<std::uint32_t> server_error;
 };
+enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,failed };
 enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,invalid,stale,failed };
 // Linux single-owner connected UDP adapter. The same socket is used for
 // externally driven initial bootstrap and the post-key command session.
@@ -221,6 +222,17 @@ public:
         if(result.state==S::failed)abort_init();
         return result;
     }
+    // Optional narrow wire-to-fields receive path for the configured
+    // profile. A candidate does not acknowledge the packet, advance a
+    // reliable counter, establish trust or activate the session.
+    [[nodiscard]] UdpNegotiationInput receive_owned_negotiation(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        LegacyHandshakeFields& fields) noexcept
+    {return receive_negotiation(attempt_id,now,raw,scratch,ClientHandshakeMode::legacy,fields);}
+    [[nodiscard]] UdpNegotiationInput receive_owned_negotiation(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        ModernHandshakeFields& fields) noexcept
+    {return receive_negotiation(attempt_id,now,raw,scratch,ClientHandshakeMode::modern,fields);}
     // Called only after external bootstrap completes on THIS socket.
     // Modern mode requires clientek already committed externally.
     // Failure closes the endpoint; no retry with the old negotiated key.
@@ -474,6 +486,28 @@ public:
         return result;
     }
 private:
+    template<class Fields>
+    [[nodiscard]] UdpNegotiationInput receive_negotiation(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        ClientHandshakeMode mode,Fields& fields) noexcept
+    {
+        using R=UdpNegotiationInput;using S=UdpSocket::State;
+        fields={};
+        if(!attempt_id||attempt_id!=attempt())return R::stale;
+        if(!owned_mode_||*owned_mode_!=mode||!identity_reply_||init_active_||
+            session_.active()||owned_pending_.ready()||clientek_.active()||clientek_accepted_)
+            return R::invalid;
+        if(!check_owned_handshake(attempt_id,now))return R::failed;
+        if(raw.size()<receive_buffer_limit||scratch.size()<receive_buffer_limit||
+            byte_spans_overlap(raw.first(receive_buffer_limit),scratch.first(receive_buffer_limit)))
+            return R::invalid;
+        const auto input=receive_owned_bootstrap(attempt_id,now,raw);
+        if(input.state==S::would_block)return R::would_block;
+        if(input.state==S::failed)return R::failed;
+        if(input.state!=S::ok)return R::ignored;
+        return decode_initial_negotiation(raw.first(input.size),scratch.first(receive_buffer_limit),fields)?
+            R::candidate:R::ignored;
+    }
     [[nodiscard]] bool same_init_identity(const Identity& identity) const noexcept
     {PublicPoint point{};return identity.public_point(point)&&point==init_identity_;}
     void clear_identity_reply() noexcept

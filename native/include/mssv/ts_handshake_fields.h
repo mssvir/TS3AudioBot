@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_HANDSHAKE_FIELDS_H
 #define MSSV_TS_HANDSHAKE_FIELDS_H
 #include "mssv/ts_command_text.h"
+#include "mssv/ts_crypto.h"
 #include "mssv/ts_identity.h"
 #include "mssv/ts_license.h"
 #include "mssv/ts_pending_keys.h"
@@ -119,6 +120,37 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
     if(b!=candidate.beta.size()||!o||!*o||!l||!*l||!s||!*s)return false;
     candidate.omega_size=*o;candidate.license_size=*l;candidate.proof_size=*s;
     out=candidate;return true;
+}
+// Narrow initial single-datagram negotiation profile. The dummy EAX
+// key is public: a decoded command is only an untrusted candidate.
+// Fragmented/compressed negotiation and reliable bootstrap ACK/counter
+// handoff require separate integration. Never use as a session fallback.
+namespace handshake_detail {
+[[nodiscard]] inline std::optional<std::string_view> open_initial_command(
+    std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+{
+    const auto packet=parse_datagram(Direction::server_to_client,raw);
+    if(!packet||packet->header.type!=Type::command||packet->header.packet_id!=0||
+        (packet->header.flags!=0&&packet->header.flags!=static_cast<std::uint8_t>(Flag::new_protocol))||
+        packet->payload.empty())return std::nullopt;
+    const auto decoded=open_bootstrap_packet(Direction::server_to_client,raw,scratch);
+    if(!decoded)return std::nullopt;
+    return std::string_view(reinterpret_cast<const char*>(scratch.data()),decoded->size);
+}
+}
+[[nodiscard]] inline bool decode_initial_negotiation(std::span<const std::uint8_t> raw,
+    std::span<std::uint8_t> scratch,LegacyHandshakeFields& fields) noexcept
+{
+    fields={};
+    const auto text=handshake_detail::open_initial_command(raw,scratch);
+    return text&&parse_legacy_handshake(*text,fields);
+}
+[[nodiscard]] inline bool decode_initial_negotiation(std::span<const std::uint8_t> raw,
+    std::span<std::uint8_t> scratch,ModernHandshakeFields& fields) noexcept
+{
+    fields={};
+    const auto text=handshake_detail::open_initial_command(raw,scratch);
+    return text&&parse_modern_handshake(*text,fields);
 }
 // Bind legacy ECDH to this attempt's alpha and independently provisioned
 // server P-256 point. Caller owns/wipes the secret and must still prove

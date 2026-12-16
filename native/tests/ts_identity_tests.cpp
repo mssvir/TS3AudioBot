@@ -51,6 +51,32 @@ void handshake_fields()
     expect(!parse_legacy_handshake(modern,fields)&&!parse_modern_handshake(legacy,m)&&
         m.license_size==0,"no implicit mode fallback");
     expect(!parse_modern_handshake(modern+" unknown=1",m),"strict profile");
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    const auto seal=[&](Header header,std::string_view command){
+        return seal_bootstrap_packet(Direction::server_to_client,header,
+            {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},raw);
+    };
+    const auto legacy_size=seal(Header{0,0,Type::command,0},legacy);
+    expect(legacy_size&&decode_initial_negotiation(std::span{raw}.first(*legacy_size),scratch,fields)&&
+        fields.omega_size!=0&&!decode_initial_negotiation(std::span{raw}.first(*legacy_size),scratch,m)&&
+        m.omega_size==0,"legacy wire is only a typed untrusted candidate");
+    expect(!decode_initial_negotiation(std::span{raw}.first(*legacy_size),raw,fields)&&
+        fields.omega_size==0,"overlap rejected");
+    raw[0]^=1;
+    expect(!decode_initial_negotiation(std::span{raw}.first(*legacy_size),scratch,fields)&&
+        fields.omega_size==0,"wrong bootstrap tag");
+    for(const Header rejected:{Header{1,0,Type::command,0},Header{0,0,Type::command_low,0},
+        Header{0,0,Type::command,static_cast<std::uint8_t>(Flag::fragmented)},
+        Header{0,0,Type::command,static_cast<std::uint8_t>(Flag::compressed)},
+        Header{0,0,Type::ack,0}}){
+        const auto size=seal(rejected,legacy);
+        expect(size&&!decode_initial_negotiation(std::span{raw}.first(*size),scratch,fields)&&
+            fields.omega_size==0,"reject wrong initial header");
+    }
+    const auto modern_size=seal(Header{0,0,Type::command,static_cast<std::uint8_t>(Flag::new_protocol)},modern);
+    expect(modern_size&&decode_initial_negotiation(std::span{raw}.first(*modern_size),scratch,m)&&
+        m.license_size==1&&!decode_initial_negotiation(std::span{raw}.first(*modern_size),scratch,fields),
+        "modern wire candidate with no legacy fallback");
 }
 void exercise()
 {

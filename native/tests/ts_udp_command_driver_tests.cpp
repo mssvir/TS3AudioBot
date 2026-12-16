@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_udp_command_driver.h"
 #include <iostream>
+#include <string>
 #include <poll.h>
 #include <stdexcept>
 namespace {
@@ -124,6 +125,35 @@ void loopback_init_exchange(unsigned identity_mode=0)
         expect(driver.owned_handshake_deadline(attempt)==10000&&
             !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
             "original deadline retained, stale timer isolated");
+        if(identity_mode==6){
+            using N=UdpNegotiationInput;
+            std::array<char,108> omega{};
+            const auto omega_size=server.public_base64(omega);
+            std::array<unsigned char,17> alpha64{},beta64{};
+            expect(omega_size&&EVP_EncodeBlock(alpha64.data(),wire_alpha.data(),10)==16&&
+                EVP_EncodeBlock(beta64.data(),fields.beta.data(),10)==16,"wire field fixtures");
+            const std::string command=std::string("initivexpand alpha=")+
+                reinterpret_cast<const char*>(alpha64.data())+" beta="+
+                reinterpret_cast<const char*>(beta64.data())+" omega="+
+                std::string(omega.data(),*omega_size);
+            std::array<std::uint8_t,receive_buffer_limit> scratch{};
+            LegacyHandshakeFields decoded{};
+            ModernHandshakeFields other{};
+            const auto n=seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+                {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},wire);
+            expect(n&&sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+                static_cast<ssize_t>(*n),"negotiation wire fixture");
+            readable(fd);
+            expect(driver.receive_owned_negotiation(attempt+1,10000,raw,scratch,decoded)==N::stale&&
+                driver.receive_owned_negotiation(attempt,3000,raw,scratch,other)==N::invalid&&
+                driver.receive_owned_negotiation(attempt,3000,raw,raw,decoded)==N::invalid,
+                "stale mode and alias do not consume candidate");
+            expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
+                decoded.alpha==wire_alpha&&decoded.beta==fields.beta&&decoded.omega==fields.omega&&
+                !driver.ready(),"decode actual UDP candidate without readiness");
+            expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::would_block&&
+                decoded.omega_size==0,"no data clears prior candidate");
+        }
         if(identity_mode==7){
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
                 "configured modern profile refuses legacy negotiation and closes");
