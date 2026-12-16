@@ -9,11 +9,11 @@ enum class WireSend { accepted, would_block, fatal };
 using WireSendFunction=WireSend(*)(void*,std::span<const std::uint8_t>) noexcept;
 enum class ReliablePoll { idle, wait, sent, blocked, failed };
 
-// Experimental owner for the normal authenticated command lane ONLY.
+// Experimental owner for the normal authenticated command lane and outgoing ACKs.
 // The synchronous transport callback must neither reenter nor retain bytes.
 // All operations serialized, all times monotonic. Peer trust and session
 // keys come from the handshake owner. No UDP or automatic background work.
-// ACK-low uses a legacy cleartext prefix and is intentionally excluded.
+// Incoming ACK-low is intentionally excluded; outgoing ACK-low is explicit.
 template<std::size_t Capacity=128>
 class ReliableCommandSender final {
     using Queue=RetransmitQueue<Capacity>;
@@ -50,6 +50,24 @@ public:
         if(!packet||packet->sequence.generation!=0){reset();return false;}
         pending_since_=now;return true;
     }
+
+    // Stage an ACK only for an authenticated admitted command fragment
+    // or a verified duplicate. The owner chooses the active client ID,
+    // handles endpoint/epoch/phase and bounds ACK requests. No ACK of ACK.
+    // Normal ACK is EAX; ACK-low uses the legacy cleartext prefix.
+    // Both reuse this session's counters, never retransmit in the queue.
+    [[nodiscard]] bool stage_receive_ack(Type ack_type,std::uint16_t client_id,
+        std::uint16_t acknowledged_id,std::uint64_t now) noexcept
+    {
+        if(ack_type!=Type::ack&&ack_type!=Type::ack_low)return false;
+        if(!ready()||!observe(now)||sender_.pending())return false;
+        const auto payload=encode_ack(acknowledged_id);
+        const bool ok=ack_type==Type::ack?
+            sender_.stage(Type::ack,0,client_id,payload):
+            sender_.stage_ack_low(client_id,acknowledged_id);
+        if(!ok){if(!sender_.ready())reset();return false;}
+        pending_since_=now;return true;
+    }
     // Service at most one datagram per call. Older due retransmissions
     // take priority; no deadline is moved on would-block.
     [[nodiscard]] ReliablePoll poll(std::uint64_t now,WireSendFunction send,void* context) noexcept
@@ -75,8 +93,11 @@ public:
         if(sent!=WireSend::accepted){reset();return ReliablePoll::failed;}
         // Capacity reserved by stage; serialized non-reentrant send means
         // no other producer can insert. A post-send inconsistency is fatal.
-        if(queue_.insert({Type::command,packet->sequence.id},packet->wire,now)!=Queue::Insert::accepted||
-            !sender_.mark_sent()){reset();return ReliablePoll::failed;}
+        if(packet->header.type==Type::command&&
+            queue_.insert({Type::command,packet->sequence.id},packet->wire,now)!=Queue::Insert::accepted){
+            reset();return ReliablePoll::failed;
+        }
+        if(!sender_.mark_sent()){reset();return ReliablePoll::failed;}
         return ReliablePoll::sent;
     }
     // Call ONLY from the fresh EAX-authenticated normal ACK admission

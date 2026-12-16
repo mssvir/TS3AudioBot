@@ -137,6 +137,48 @@ void tracked_send_integration()
         response.receive("error id=0 msg=ok return_code=2",8).kind==ResponseInput::completed,
         "correlate synthetic ordered response");
 }
+
+void outgoing_receive_ack()
+{
+    using P=ReliablePoll;
+    Sender sender;CryptoMaterial server;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const auto direction=Direction::client_to_server;
+    expect(sender.initialize(direction,SendStart::legacy_client,alpha,beta,shared)&&
+        server.initialize(alpha,beta,shared),"ACK session");
+    MockWire transport;
+    const std::array<std::uint8_t,2> cmd{1,2};
+    expect(sender.stage(0x20,7,cmd,0)&&
+        !sender.stage_receive_ack(Type::ack,7,8,0)&&
+        sender.poll(0,MockWire::send,&transport)==P::sent&&sender.outstanding()==1,"pending and full queue");
+    expect(!sender.stage_receive_ack(Type::command,7,8,1)&&
+        sender.stage_receive_ack(Type::ack,7,8,1),"ACK independent of command capacity");
+    transport.result=WireSend::would_block;
+    expect(sender.poll(1,MockWire::send,&transport)==P::blocked,"blocked ACK");
+    const auto original=transport.last;
+    transport.result=WireSend::accepted;
+    expect(sender.poll(2,MockWire::send,&transport)==P::sent&&transport.last==original&&
+        sender.outstanding()==1,"immutable ACK retry, no queue insertion");
+    std::array<std::uint8_t,32> scratch{};
+    auto opened=open_encrypted_packet(server,direction,0,
+        std::span{transport.last}.first(transport.length),scratch);
+    expect(opened&&opened->header.type==Type::ack&&opened->header.packet_id==0&&
+        opened->header.client_id==7&&opened->size==2&&read_be16(scratch.data())==8,"encrypted ACK wire");
+    expect(sender.stage_receive_ack(Type::ack_low,7,9,3)&&
+        sender.poll(3,MockWire::send,&transport)==P::sent&&sender.outstanding()==1,"low ACK");
+    const auto plain=open_plain_packet(server,direction,std::span{transport.last}.first(transport.length));
+    expect(plain&&plain->header.type==Type::ack_low&&plain->header.packet_id==0&&
+        plain->payload.size()==2&&read_be16(plain->payload.data())==9,"explicit legacy low ACK");
+    expect(sender.stage_receive_ack(Type::ack,7,10,4)&&sender.poll(4,MockWire::send,&transport)==P::sent,
+        "next ACK");
+    opened=open_encrypted_packet(server,direction,0,std::span{transport.last}.first(transport.length),scratch);
+    expect(opened&&opened->header.packet_id==1&&read_be16(scratch.data())==10,"separate ACK counter");
+    expect(sender.poll(999,MockWire::send,&transport)==P::wait&&
+        sender.poll(1000,MockWire::send,&transport)==P::sent,"command timer unaffected");
+    const auto command=parse_datagram(direction,std::span{transport.last}.first(transport.length));
+    expect(command&&command->header.type==Type::command&&command->header.packet_id==1,"only command retried");
 }
-int main(){try{exercise();tracked_send_integration();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
