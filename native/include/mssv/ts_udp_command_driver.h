@@ -79,7 +79,9 @@ public:
         using R=UdpCommandInput;using S=UdpSocket::State;
         if(!matches(id))return R::stale;
         if(!session_.check_time(id,now)){socket_.close();return R::failed;}
-        if(raw.size()<receive_buffer_limit||scratch.size()<receive_buffer_limit)return R::invalid;
+        if(raw.size()<receive_buffer_limit||scratch.size()<receive_buffer_limit||
+            byte_spans_overlap(raw.first(receive_buffer_limit),scratch.first(receive_buffer_limit)))
+            return R::invalid;
         const auto received=socket_.receive(raw.first(receive_buffer_limit));
         if(received.state==S::would_block)return R::would_block;
         if(received.state==S::truncated||received.state==S::invalid)return R::ignored;

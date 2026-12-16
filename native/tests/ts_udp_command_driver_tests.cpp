@@ -61,13 +61,20 @@ void loopback_command_session()
     reply(other.fd,wire);
     auto forged=raw;forged[0]^=1;reply(peer.fd,std::span{forged}.first(*n));
     reply(peer.fd,wire);readable(fd);
+    std::array<std::uint8_t,receive_buffer_limit+1> overlap{};
+    expect(driver.receive_one(1,2,raw,raw)==I::invalid&&
+        driver.receive_one(1,2,std::span{overlap}.first(receive_buffer_limit),
+            std::span{overlap}.subspan(1))==I::invalid,"overlapping storage rejected before receive");
     expect(driver.receive_one(1,2,std::span{raw}.first(1),scratch)==I::invalid&&
         driver.receive_one(1,2,raw,scratch)==I::ignored&&!driver.ready(),"wrong endpoint and forged tag");
     readable(fd);
     expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&
         driver.receive_one(1,3,raw,scratch)==I::would_block,"one selected authenticated input");
-    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
-    std::array<std::uint8_t,command_text_limit> text{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity+command_text_limit> output{};
+    auto assembled=std::span{output}.first(CommandAssembly::message_capacity);
+    auto text=std::span{output}.last(command_text_limit);
+    expect(driver.take(1,3,Type::command,assembled,std::span{output}.first(command_text_limit)).status==
+        O::invalid&&!driver.ready(),"overlap must not consume confirmation");
     expect(driver.take(1,3,Type::command,assembled,text).status==O::confirmed&&driver.ready()&&
         driver.poll_send(1,3)==P::sent,"confirmation and outgoing ACK");
     readable(peer.fd);

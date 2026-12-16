@@ -94,7 +94,9 @@ public:
         if(!ready())return {CommandReceiveOutput::failed};
         auto* queue=lane(type);
         if(!queue||assembled.size()<CommandAssembly::message_capacity||
-            text.size()<command_text_limit)return {CommandReceiveOutput::invalid};
+            text.size()<command_text_limit||
+            byte_spans_overlap(assembled.first(CommandAssembly::message_capacity),
+                text.first(command_text_limit)))return {CommandReceiveOutput::invalid};
         const auto message=queue->take(assembled);
         if(message.state==CommandAssembly::Output::wait)return {CommandReceiveOutput::wait};
         if(message.state!=CommandAssembly::Output::ready)return fail();

@@ -28,7 +28,7 @@ SessionReceiveResult SessionReceiver::receive(std::uint32_t candidate_generation
     std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
     ReceiveAdmission admit,void* context) noexcept
 {
-    if(!ready()||!admit)return {};
+    if(!ready()||!admit||byte_spans_overlap(raw,scratch))return {};
     const auto packet=open_encrypted_packet(material_,direction_,candidate_generation,raw,scratch);
     if(!packet)return {};
     struct Wipe {

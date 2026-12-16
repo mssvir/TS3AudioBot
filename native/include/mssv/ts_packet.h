@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <functional>
 #include <span>
 
 namespace mssv::ts {
@@ -43,6 +44,16 @@ constexpr void write_be16(std::uint8_t* p, std::uint16_t n) noexcept
 {
     p[0] = static_cast<std::uint8_t>(n >> 8);
     p[1] = static_cast<std::uint8_t>(n);
+}
+
+// Compare byte ranges using the standard total pointer order, including
+// separately allocated buffers. Empty ranges cannot overlap.
+[[nodiscard]] inline bool byte_spans_overlap(std::span<const std::uint8_t> a,
+    std::span<const std::uint8_t> b) noexcept
+{
+    if(a.empty()||b.empty())return false;
+    const std::less<const std::uint8_t*> less{};
+    return less(a.data(),b.data()+b.size())&&less(b.data(),a.data()+a.size());
 }
 
 struct Header {
