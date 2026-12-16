@@ -110,6 +110,13 @@ void staged_clientek()
     expect(exchange.stage(2,2000,3000,initial)&&
         exchange.poll(2,3000,Capture::send,&capture)==P::failed&&!exchange.active(),
         "hard expiry clears stage");
+    expect(exchange.stage(3,4000,5000,initial)&&
+        exchange.poll(3,3999,Capture::send,&capture)==P::failed&&!exchange.active(),
+        "clock rollback clears stage");
+    capture.result=WireSend::fatal;
+    expect(exchange.stage(4,5000,6000,initial)&&
+        exchange.poll(4,5000,Capture::send,&capture)==P::failed&&!exchange.active(),
+        "fatal transport clears stage");
 }
 void modern_transport_handoff()
 {
@@ -164,6 +171,18 @@ void modern_transport_handoff()
     expect(opened&&opened->header.packet_id==2&&opened->header.type==Type::command,
         "modern counter continues after clientek");
     expect(driver.close(1)&&driver.attempt()==0,"close modern endpoint");
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==3&&
+        driver.stage_clientek(3,100,200,ek),"new staged attempt");
+    const std::array<std::uint8_t,1> unrelated{42};
+    expect(driver.bootstrap_send(unrelated).state==S::invalid&&
+        driver.poll_clientek(2,100)==ReliablePoll::failed&&driver.attempt()==3,
+        "exclusive stage and stale poll isolation");
+    expect(driver.poll_clientek(3,200)==ReliablePoll::failed&&driver.fd()==-1&&
+        !driver.clientek_schedule(3,200),"expired driver stage closes transport");
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==4&&
+        driver.stage_clientek(4,201,300,ek),"reopen has no old acceptance");
+    driver.close_bootstrap();
+    expect(!driver.clientek_schedule(4,201)&&driver.attempt()==0,"close clears staged exchange");
 }
 void loopback_command_session()
 {

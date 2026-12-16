@@ -139,7 +139,7 @@ public:
     {
         if(session_.active()||init_active_)return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.receive(raw);
-        if(result.state==UdpSocket::State::failed)socket_.close();
+        if(result.state==UdpSocket::State::failed)abort_init();
         return result;
     }
     // Called only after external bootstrap completes on THIS socket.
@@ -152,7 +152,7 @@ public:
     {
         if(fd()<0||session_.active()||init_active_||clientek_.active())return std::nullopt;
         const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
-        if(!result)socket_.close();
+        if(!result)abort_init();
         return result;
     }
     // Preferred staged path with a hard deadline and exact wire retries.
@@ -230,7 +230,7 @@ public:
             std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
             std::span<const std::uint8_t> shared) noexcept -> std::optional<std::uint64_t> {
             if((mode==ClientHandshakeMode::modern)!=clientek_sent){
-                socket_.close();return std::nullopt;
+                abort_init();return std::nullopt;
             }
             return begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
         });

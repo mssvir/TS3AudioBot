@@ -477,3 +477,7 @@ Add a monotonically increasing UDP transport attempt identifier independent of t
 ## Staged clientek retry and deadline (source-only)
 
 Add a noncopyable ClientEkExchange that seals once, retains exact wire bytes independently of caller storage, tracks actual send acceptance and exposes passive writable interest plus an absolute deadline (maximum 30 seconds, provisional one-second retry). UdpCommandDriver optionally owns this exchange and gates raw sends/legacy activation while staged; modern activation ends retries only after an accepted send on the current attempt. Existing external one-shot API remains. No public bootstrap ACK is treated as peer authentication; post-activation clientek retry and cryptographic binding of proof to pending inputs remain open. Linux UDP CTest source adds mock backpressure, immutable retry, stale ID, hard expiry and actual loopback staged handoff cases. No execution or production change.
+
+## Staged bootstrap terminal cleanup (source-only)
+
+Route raw bootstrap receive failures and failed session activation through the shared bootstrap cleanup so staged clientek wire and acceptance state are cleared on terminal failure, not merely the socket. Document synchronous non-reentrant send callback contract. Extend the existing synthetic CTest source for rollback, fatal transport, exclusive staged send, stale poll, expiry, fresh reopen and explicit close. No execution or production change.

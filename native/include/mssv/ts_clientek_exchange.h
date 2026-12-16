@@ -9,6 +9,7 @@ namespace mssv::ts {
 // Public bootstrap encryption is not authentication. Stage once, retry
 // the exact bytes with a bounded deadline, and explicitly hand off to
 // the session owner. No post-handoff retry or peer ACK trust is implied.
+// Serialized owner; send callback must not reenter or retain the span.
 class ClientEkExchange final {
 public:
     static constexpr std::uint64_t retry_ms=1000,max_duration_ms=30000;
