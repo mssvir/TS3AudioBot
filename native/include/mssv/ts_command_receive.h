@@ -14,6 +14,8 @@ struct CommandReceiveInput {
     std::uint16_t ack_id=0;
     std::uint32_t ack_generation=0;
 };
+// Synchronous fresh ACK callback; payload is wiped on return.
+using AuthenticatedAckSink=void(*)(void*,const OpenedPacket&,std::span<const std::uint8_t>) noexcept;
 enum class CommandReceiveOutput { wait,ready,invalid,failed };
 struct CommandReceiveMessage {
     CommandReceiveOutput status;
@@ -57,6 +59,31 @@ public:
             out.ack_generation=result.packet->generation;
         }
         return out;
+    }
+
+    // Share the authenticated session receiver's ACK replay lane.
+    // Well-formed unknown ACKs are also consumed, never replayable
+    // later when a command with that ID becomes outstanding.
+    [[nodiscard]] SessionReceiveResult receive_normal_ack(
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        AuthenticatedAckSink sink,void* context) noexcept
+    {
+        if(!ready()||!sink)return {};
+        const auto view=parse_datagram(Direction::server_to_client,raw);
+        if(!view||view->header.type!=Type::ack||view->header.has(Flag::unencrypted)||
+            view->payload.size()!=2)return {};
+        struct Admission {
+            AuthenticatedAckSink sink;
+            void* context;
+            static bool invoke(void* opaque,const OpenedPacket& packet,
+                std::span<const std::uint8_t> payload) noexcept
+            {
+                auto& self=*static_cast<Admission*>(opaque);
+                if(packet.header.type!=Type::ack||packet.size!=2||payload.size()!=2)return false;
+                self.sink(self.context,packet,payload);return true;
+            }
+        } gate{sink,context};
+        return receiver_.receive_bounded(raw,scratch,127,127,Admission::invoke,&gate);
     }
     // Require full command text and fragment buffers before consuming
     // any message. On malformed compression latch failure; partially

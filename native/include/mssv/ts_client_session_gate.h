@@ -50,6 +50,14 @@ public:
         if(!observe(epoch,now)||!receive_phase())return {};
         return receiver_.receive(raw,scratch);
     }
+
+    [[nodiscard]] SessionReceiveResult receive_normal_ack(std::uint64_t epoch,std::uint64_t now,
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        AuthenticatedAckSink sink,void* context) noexcept
+    {
+        if(!observe(epoch,now)||!receive_phase())return {};
+        return receiver_.receive_normal_ack(raw,scratch,sink,context);
+    }
     // A pre-confirmation message is exposed separately for the owner to
     // buffer/bootstrap (e.g. channel enumeration), never application dispatch.
     // The returned text borrows caller storage. Only normal-lane initserver

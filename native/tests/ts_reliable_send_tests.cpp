@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_reliable_send.h"
 #include "mssv/ts_ack_queue.h"
+#include "mssv/ts_ack_receive.h"
 #include "mssv/ts_tracked_send.h"
 #include "mssv/ts_session_receive.h"
 #include <algorithm>
@@ -222,6 +223,59 @@ void queued_receive_ack()
     expect(queue.close(2)&&queue.begin(3,23)&&queue.enqueue(3,first,23)==E::queued&&
         queue.enqueue(3,duplicate,30023)==E::failed&&queue.failed(),"duplicate cannot extend deadline");
 }
+
+void authenticated_ack_integration()
+{
+    using S=ReceiveStatus;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    ClientSessionGate gate;Sender sender;CryptoMaterial server;
+    const auto inbound=Direction::server_to_client;
+    expect(gate.begin(ClientHandshakeMode::legacy,0,100)==1&&
+        gate.prepare_trusted(1,1,alpha,beta,shared)&&
+        sender.initialize(Direction::client_to_server,SendStart::legacy_client,alpha,beta,shared)&&
+        server.initialize(alpha,beta,shared),"ACK receive setup");
+    const std::array<std::uint8_t,1> cmd{1};
+    MockWire transport;
+    expect(sender.stage(0x20,0,cmd,2)&&sender.poll(2,MockWire::send,&transport)==P::sent&&
+        gate.clientinit_committed(1,2),"clientinit committed");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    const auto make_ack=[&](std::uint16_t wire_id,std::uint16_t target){
+        const auto payload=encode_ack(target);
+        const auto n=seal_encrypted_packet(server,inbound,Header{wire_id,0,Type::ack,0},
+            Sequence{wire_id,0},payload,raw);
+        expect(n.has_value(),"ACK fixture");
+        return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    const auto early=make_ack(0,2);const auto early_size=early.size();
+    const auto early_bytes=raw;
+    auto result=receive_command_ack(gate,sender,1,3,early,scratch);
+    expect(result.status==S::admitted&&!result.matched&&sender.outstanding()==1,"unknown ACK consumed");
+    auto wire=make_ack(1,1);raw[0]^=1;
+    expect(receive_command_ack(gate,sender,1,4,wire,scratch).status==S::rejected&&
+        sender.outstanding()==1,"forged ACK no release");
+    raw[0]^=1;
+    expect(receive_command_ack(gate,sender,2,4,wire,scratch).status==S::rejected,"stale epoch");
+    result=receive_command_ack(gate,sender,1,4,wire,scratch);
+    expect(result.status==S::admitted&&result.matched&&sender.outstanding()==0,"authenticated release");
+    const std::string_view confirmation="initserver aclid=7";
+    const auto n=seal_encrypted_packet(server,inbound,Header{0,0,Type::command,0},Sequence{0,0},
+        {reinterpret_cast<const std::uint8_t*>(confirmation.data()),confirmation.size()},raw);
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    expect(n&&gate.receive(1,5,std::span{raw}.first(*n),scratch).status==S::admitted&&
+        gate.take(1,5,Type::command,assembled,text).status==SessionGateOutput::confirmed,"confirm");
+    expect(sender.stage(0x20,7,cmd,6)&&sender.poll(6,MockWire::send,&transport)==P::sent,"second command");
+    result=receive_command_ack(gate,sender,1,7,std::span{early_bytes}.first(early_size),scratch);
+    expect(result.status==S::authenticated_duplicate&&!result.matched&&sender.outstanding()==1,
+        "unknown replay cannot release future command");
+    const auto low_payload=encode_ack(2);
+    const auto low=seal_plain_packet(server,inbound,Header{0,0,Type::ack_low,0x80},low_payload,raw);
+    expect(low&&receive_command_ack(gate,sender,1,7,std::span{raw}.first(*low),scratch).status==S::rejected&&
+        sender.outstanding()==1,"no ACK-low fallback");
+    result=receive_command_ack(gate,sender,1,8,make_ack(2,2),scratch);
+    expect(result.status==S::admitted&&result.matched&&sender.outstanding()==0,"fresh ACK release");
 }
-int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
