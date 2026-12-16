@@ -184,6 +184,46 @@ void modern_transport_handoff()
     driver.close_bootstrap();
     expect(!driver.clientek_schedule(4,201)&&driver.attempt()==0,"close clears staged exchange");
 }
+void owned_pending_handoff()
+{
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"owned pending peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"owned pending bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"owned pending address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const std::string_view init="clientinit client_nickname=bot";
+    unsigned calls=0;
+    const auto prepare=[&](PendingSessionKeys& keys) noexcept {
+        ++calls;return keys.initialize(alpha,beta,shared);
+    };
+    expect(driver.open(endpoint,len)==0&&driver.attempt()==1,"owned first attempt");
+    expect(!driver.prepare_pending(2,prepare)&&calls==0,"stale prepare does not invoke callback");
+    expect(!driver.prepare_pending(1,[&](PendingSessionKeys& keys) noexcept {
+        (void)prepare(keys);return false;
+    })&&calls==1,"failed preparation discards initialized keys");
+    expect(!driver.activate_prepared(1,0,100,init)&&driver.prepare_pending(1,prepare)&&
+        !driver.prepare_pending(1,prepare)&&calls==2,"prepare once per live pending state");
+    PendingSessionKeys external;
+    expect(external.initialize(alpha,beta,shared)&&
+        !driver.begin_pending(external,false,0,100,init)&&external.ready()&&
+        !driver.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,init)&&
+        !driver.stage_clientek(1,0,100,"clientek ek=AAAA proof=AQ=="),
+        "owned legacy preparation excludes external handoff and clientek");
+    driver.close_bootstrap();
+    expect(driver.open(endpoint,len)==0&&driver.attempt()==2&&
+        !driver.activate_prepared(1,0,100,init)&&!driver.activate_prepared(2,0,100,init),
+        "closed attempt keys cannot survive reopen");
+    expect(driver.prepare_pending(2,prepare)&&driver.activate_prepared(2,0,100,init)==1&&
+        !driver.activate_prepared(2,0,100,init)&&!driver.ready(),
+        "fresh owned keys consumed once, confirmation still required");
+    expect(driver.close(1),"owned session close");
+}
 void loopback_command_session()
 {
     using I=UdpCommandInput;using P=ReliablePoll;using O=SessionGateOutput;
@@ -276,5 +316,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();staged_clientek();modern_transport_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

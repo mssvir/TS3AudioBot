@@ -481,3 +481,8 @@ Add a noncopyable ClientEkExchange that seals once, retains exact wire bytes ind
 ## Staged bootstrap terminal cleanup (source-only)
 
 Route raw bootstrap receive failures and failed session activation through the shared bootstrap cleanup so staged clientek wire and acceptance state are cleared on terminal failure, not merely the socket. Document synchronous non-reentrant send callback contract. Extend the existing synthetic CTest source for rollback, fatal transport, exclusive staged send, stale poll, expiry, fresh reopen and explicit close. No execution or production change.
+
+
+## Transport-owned pending session inputs (source-only)
+
+The connected UDP driver can now prepare negotiated inputs directly into its private one-shot PendingSessionKeys through a synchronous, nonreentrant callback. Failed preparation, bootstrap close, fatal bootstrap failure and a fresh socket open cleanse the private storage. A stale attempt does not call the preparation function or activate keys; a second preparation cannot overwrite ready inputs. While owned inputs are ready, external key handoffs are refused; modern mode still requires actual staged clientek acceptance. Existing explicit external handoff APIs remain for compatibility when no owned inputs are present. The callback must independently establish trust, derive fresh keys for this attempt and not retain the reference. This does not yet cryptographically bind the separately staged clientek text to the prepared inputs or automate negotiation. Added synthetic loopback regression source for stale attempts, failed preparation, exclusive ownership, reopen and one-shot consumption. The authorized run 49881215034 targets the preceding pinned revision add81bb; it does not validate this new source.
