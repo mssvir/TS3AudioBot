@@ -1,4 +1,5 @@
-#include "mssv/ts_identity.h"
+#include "mssv/ts_handshake_fields.h"
+#include <string>
 #include <algorithm>
 #include <array>
 #include <iostream>
@@ -7,6 +8,50 @@
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void handshake_fields()
+{
+    Identity client,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(client.import_scalar(scalar),"client fixture");
+    scalar.back()=2;expect(server.import_scalar(scalar),"server fixture");
+    InitAlpha alpha{};PublicPoint pin{},wrong{};
+    expect(server.public_point(pin)&&client.public_point(wrong),"independent synthetic pins");
+    std::array<char,512> command{};
+    const auto length=build_clientinitiv_command(client,alpha,command);
+    expect(length.has_value(),"clientinitiv serialization");
+    ParsedCommandText parsed{};
+    expect(parse_command_text({command.data(),*length},CommandTextKind::named,parsed)&&
+        parsed.name=="clientinitiv"&&parsed.field_count==4&&
+        parsed.fields[0].value=="AAAAAAAAAAAAAA=="&&parsed.fields[2].value=="1"&&
+        parsed.fields[3].value.empty(),"managed clientinitiv fields");
+    std::array<char,108> public_text{};
+    const auto n=server.public_base64(public_text);expect(n.has_value(),"server DER text");
+    const std::string omega(public_text.data(),*n);
+    const std::string legacy="initivexpand alpha=AAAAAAAAAAAAAA== beta=AAAAAAAAAAAAAA== omega="+omega;
+    LegacyHandshakeFields fields{};
+    expect(parse_legacy_handshake(legacy,fields),"legacy decode");
+    SharedSecret shared{},reference{};
+    expect(prepare_pinned_legacy_secret(client,alpha,pin,fields,shared)&&
+        server.legacy_shared_secret(wrong,reference)&&shared==reference,"pinned legacy ECDH");
+    expect(!prepare_pinned_legacy_secret(client,alpha,wrong,fields,shared)&&
+        shared==SharedSecret{},"wrong pin");
+    auto other_alpha=alpha;other_alpha[0]=1;
+    expect(!prepare_pinned_legacy_secret(client,other_alpha,pin,fields,shared)&&
+        shared==SharedSecret{},"wrong attempt alpha");
+    const std::string noncanonical="initivexpand alpha=AAAAAAAAAAAAAB== beta=AAAAAAAAAAAAAA== omega="+omega;
+    expect(!parse_legacy_handshake(noncanonical,fields)&&fields.omega_size==0,"reject noncanonical pad bits");
+    expect(!parse_legacy_handshake(legacy+" alpha=AAAA",fields)&&
+        !parse_legacy_handshake(legacy+" -x",fields)&&!parse_legacy_handshake(legacy+"| a=b",fields),
+        "reject duplicate, options and multi-row input");
+    const std::string modern="initivexpand2 beta="+std::string(72,'A')+
+        " omega="+omega+" license=\\/w== proof=AQ==";
+    ModernHandshakeFields m{};
+    expect(parse_modern_handshake(modern,m)&&m.beta.size()==54&&m.license_size==1&&
+        m.license[0]==255&&m.proof_size==1&&m.proof[0]==1,"modern escaped base64 fields");
+    expect(!parse_legacy_handshake(modern,fields)&&!parse_modern_handshake(legacy,m)&&
+        m.license_size==0,"no implicit mode fallback");
+    expect(!parse_modern_handshake(modern+" unknown=1",m),"strict profile");
+}
 void exercise()
 {
     Identity a,b;
@@ -210,5 +255,5 @@ void exercise()
     a.reset();expect(!a.ready()&&!a.public_point(pa)&&!a.sign(data,sig),"reset");
 }
 }
-int main(){try{exercise();std::cout<<"mssv identity tests: ok\n";return 0;}
+int main(){try{handshake_fields();exercise();std::cout<<"mssv identity tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
