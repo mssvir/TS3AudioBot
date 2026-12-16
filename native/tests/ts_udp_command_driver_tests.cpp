@@ -72,6 +72,45 @@ void loopback_init_exchange()
         driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
         driver.fd()==-1,"terminal deadline closes bootstrap");
 }
+void staged_clientek()
+{
+    using P=ReliablePoll;
+    struct Capture {
+        WireSend result=WireSend::would_block;
+        std::array<std::uint8_t,normal_outgoing_limit> bytes{};
+        std::size_t size=0;
+        static WireSend send(void* context,std::span<const std::uint8_t> wire) noexcept
+        {
+            auto& c=*static_cast<Capture*>(context);
+            std::copy(wire.begin(),wire.end(),c.bytes.begin());c.size=wire.size();
+            return c.result;
+        }
+    } capture;
+    ClientEkExchange exchange;
+    std::array<char,64> command{};
+    const std::string_view initial="clientek ek=AAAA proof=AQ==";
+    std::copy(initial.begin(),initial.end(),command.begin());
+    expect(!exchange.stage(1,0,30001,initial)&&exchange.stage(1,0,3000,
+        {command.data(),initial.size()}),"bounded clientek stage");
+    const auto schedule=exchange.schedule(1,0);
+    expect(schedule&&schedule->write_interest&&schedule->deadline_ms==3000&&
+        !exchange.schedule(2,0)&&!exchange.finish(1,0),"initial readiness and attempt gate");
+    expect(exchange.poll(1,0,Capture::send,&capture)==P::blocked&&!exchange.accepted(),
+        "blocked send not accepted");
+    const auto first=capture.bytes;
+    command.fill('x');
+    capture.result=WireSend::accepted;
+    expect(exchange.poll(1,1,Capture::send,&capture)==P::sent&&exchange.accepted()&&
+        capture.bytes==first,"immutable wire after caller mutation");
+    expect(exchange.poll(1,1000,Capture::send,&capture)==P::wait&&
+        exchange.poll(1,1001,Capture::send,&capture)==P::sent&&capture.bytes==first,
+        "retry interval and exact bytes");
+    expect(!exchange.finish(2,1001)&&exchange.finish(1,1001)&&!exchange.active(),
+        "explicit attempt handoff");
+    expect(exchange.stage(2,2000,3000,initial)&&
+        exchange.poll(2,3000,Capture::send,&capture)==P::failed&&!exchange.active(),
+        "hard expiry clears stage");
+}
 void modern_transport_handoff()
 {
     using S=UdpSocket::State;
@@ -100,8 +139,10 @@ void modern_transport_handoff()
     expect(driver.send_clientek(1,ek).state==S::invalid&&
         driver.send_clientek(2,"clientek ek=AAAA").state==S::invalid,
         "stale attempt and malformed command");
-    expect(driver.send_clientek(2,ek).state==S::ok&&
-        driver.send_clientek(2,ek).state==S::invalid,"one accepted clientek");
+    expect(driver.stage_clientek(2,0,100,ek)&&
+        !driver.activate_pending(2,pending,0,100,init)&&
+        driver.send_clientek(2,ek).state==S::invalid&&
+        driver.poll_clientek(2,0)==ReliablePoll::sent,"staged clientek actual acceptance");
     readable(peer.fd);
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     auto n=recv(peer.fd,raw.data(),raw.size(),0);
@@ -216,5 +257,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();modern_transport_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();staged_clientek();modern_transport_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

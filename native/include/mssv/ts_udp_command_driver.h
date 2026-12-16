@@ -5,6 +5,7 @@
 #include "mssv/ts_udp_socket.h"
 #include "mssv/ts_init_wire.h"
 #include "mssv/ts_pending_keys.h"
+#include "mssv/ts_clientek_exchange.h"
 
 namespace mssv::ts {
 struct UdpInitInput {
@@ -40,7 +41,7 @@ public:
         if(session_.active())return EALREADY;
         if(attempt_==std::numeric_limits<std::uint64_t>::max())return EOVERFLOW;
         const int error=socket_.open(peer,length);
-        if(!error){++attempt_;init_.reset();init_active_=init_used_=false;clientek_accepted_=false;}
+        if(!error){++attempt_;init_.reset();clientek_.reset();init_active_=init_used_=false;clientek_accepted_=false;}
         return error;
     }
     void close_bootstrap() noexcept
@@ -52,7 +53,7 @@ public:
     [[nodiscard]] bool begin_init(std::uint32_t timestamp,std::uint32_t random_word,
         InitTime now,InitTime deadline) noexcept
     {
-        if(fd()<0||session_.active()||init_used_)return false;
+        if(fd()<0||session_.active()||init_used_||clientek_.active()||clientek_accepted_)return false;
         if(!init_.begin(timestamp,random_word,now,deadline))return false;
         init_active_=init_used_=true;return true;
     }
@@ -129,9 +130,9 @@ public:
     }
     [[nodiscard]] UdpSocket::Result bootstrap_send(std::span<const std::uint8_t> raw) noexcept
     {
-        if(session_.active()||init_active_)return {UdpSocket::State::invalid,0,EBUSY};
+        if(session_.active()||init_active_||clientek_.active())return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.send(raw);
-        if(result.state==UdpSocket::State::failed)socket_.close();
+        if(result.state==UdpSocket::State::failed)abort_init();
         return result;
     }
     [[nodiscard]] UdpSocket::Result bootstrap_receive(std::span<std::uint8_t> raw) noexcept
@@ -149,9 +150,27 @@ public:
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
         std::string_view clientinit) noexcept
     {
-        if(fd()<0||session_.active()||init_active_)return std::nullopt;
+        if(fd()<0||session_.active()||init_active_||clientek_.active())return std::nullopt;
         const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
         if(!result)socket_.close();
+        return result;
+    }
+    // Preferred staged path with a hard deadline and exact wire retries.
+    [[nodiscard]] bool stage_clientek(std::uint64_t attempt_id,std::uint64_t now,
+        std::uint64_t deadline,std::string_view command) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_)
+            return false;
+        return clientek_.stage(attempt_id,now,deadline,command);
+    }
+    [[nodiscard]] std::optional<CommandIoSchedule> clientek_schedule(
+        std::uint64_t attempt_id,std::uint64_t now) const noexcept
+    {return attempt_id&&attempt_id==attempt()?clientek_.schedule(attempt_id,now):std::nullopt;}
+    [[nodiscard]] ReliablePoll poll_clientek(std::uint64_t attempt_id,std::uint64_t now) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!clientek_.active())return ReliablePoll::failed;
+        const auto result=clientek_.poll(attempt_id,now,send_wire,&socket_);
+        if(result==ReliablePoll::failed)abort_init();
         return result;
     }
     // Send canonical clientek via the actual connected transport, once.
@@ -161,7 +180,7 @@ public:
         std::string_view command) noexcept
     {
         using S=UdpSocket::State;
-        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_)
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_||clientek_.active())
             return {S::invalid,0,EBUSY};
         ParsedCommandText p{};
         if(!parse_command_text(command,CommandTextKind::named,p)||p.name!="clientek"||
@@ -187,6 +206,14 @@ public:
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||!pending.ready())
             return std::nullopt;
+        if(clientek_.active()){
+            if(pending.mode()!=ClientHandshakeMode::modern)return std::nullopt;
+            if(!clientek_.finish(attempt_id,now)){
+                if(!clientek_.active())abort_init();
+                return std::nullopt;
+            }
+            clientek_accepted_=true;
+        }
         if((pending.mode()==ClientHandshakeMode::modern)!=clientek_accepted_)
             return std::nullopt;
         return begin_pending(pending,clientek_accepted_,now,deadline,clientinit);
@@ -198,7 +225,7 @@ public:
         bool clientek_sent,std::uint64_t now,std::uint64_t deadline,
         std::string_view clientinit) noexcept
     {
-        if(fd()<0||session_.active()||init_active_||!pending.ready())return std::nullopt;
+        if(fd()<0||session_.active()||init_active_||clientek_.active()||!pending.ready())return std::nullopt;
         return pending.consume([&](ClientHandshakeMode mode,
             std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
             std::span<const std::uint8_t> shared) noexcept -> std::optional<std::uint64_t> {
@@ -272,7 +299,7 @@ public:
     }
 private:
     void abort_init() noexcept
-    {init_.reset();init_active_=false;socket_.close();}
+    {init_.reset();clientek_.reset();init_active_=false;clientek_accepted_=false;socket_.close();}
     [[nodiscard]] bool matches(std::uint64_t id) const noexcept
     {return fd()>=0&&session_.active()&&id==epoch();}
     static WireSend send_wire(void* context,std::span<const std::uint8_t> raw) noexcept
@@ -284,6 +311,7 @@ private:
     }
     UdpSocket socket_;
     InitWireExchange init_;
+    ClientEkExchange clientek_;
     std::uint64_t attempt_=0;
     bool init_active_=false,init_used_=false,clientek_accepted_=false;
     ClientCommandSession<SendCapacity,AckCapacity> session_;
