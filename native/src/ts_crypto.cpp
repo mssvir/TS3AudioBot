@@ -71,8 +71,12 @@ KeyNonce::~KeyNonce() noexcept
 bool eax_seal(const KeyNonce& material,std::span<const std::uint8_t> header,
     std::span<const std::uint8_t> plaintext,std::span<std::uint8_t> ciphertext,Tag& tag) noexcept
 {
-    tag.fill(0);
     if (!bounds(header,plaintext.size(),ciphertext.size())) return false;
+    const auto output=ciphertext.first(plaintext.size());
+    if(byte_spans_overlap(output,header)||byte_spans_overlap(output,plaintext)||
+        byte_spans_overlap(output,tag)||byte_spans_overlap(header,tag)||
+        byte_spans_overlap(plaintext,tag))return false;
+    tag.fill(0);
     Owner<EVP_MAC,EVP_MAC_free> algorithm(EVP_MAC_fetch(nullptr,"CMAC",nullptr),EVP_MAC_free);
     Block n{},h{},c{};
     if (!algorithm || !cmac(algorithm.get(),material.key,0,material.nonce,n) ||
@@ -89,6 +93,9 @@ bool eax_open(const KeyNonce& material,std::span<const std::uint8_t> header,
     std::span<const std::uint8_t> ciphertext,const Tag& tag,std::span<std::uint8_t> plaintext) noexcept
 {
     if (!bounds(header,ciphertext.size(),plaintext.size())) return false;
+    const auto output=plaintext.first(ciphertext.size());
+    if(byte_spans_overlap(output,header)||byte_spans_overlap(output,ciphertext)||
+        byte_spans_overlap(output,tag))return false;
     Owner<EVP_MAC,EVP_MAC_free> algorithm(EVP_MAC_fetch(nullptr,"CMAC",nullptr),EVP_MAC_free);
     Block n{},h{},c{};
     if (!algorithm || !cmac(algorithm.get(),material.key,0,material.nonce,n) ||
@@ -158,11 +165,12 @@ std::optional<std::size_t> seal_encrypted_packet(
     const CryptoMaterial& material,Direction direction,Header header,Sequence sequence,
     std::span<const std::uint8_t> plaintext,std::span<std::uint8_t> raw) noexcept
 {
-    if (!valid(header.type) || header.type==Type::init1 || header.has(Flag::unencrypted) ||
+    if (!valid(direction) || !valid(header.type) || header.type==Type::init1 || header.has(Flag::unencrypted) ||
         header.packet_id!=sequence.id) return std::nullopt;
     const auto overhead=mac_size+header_size(direction);
     const auto limit=header.type==Type::voice_whisper?receive_buffer_limit:normal_outgoing_limit;
-    if (plaintext.size()>limit-overhead || raw.size()<overhead+plaintext.size())
+    if (plaintext.size()>limit-overhead || raw.size()<overhead+plaintext.size()||
+        byte_spans_overlap(plaintext,raw.first(overhead+plaintext.size())))
         return std::nullopt;
     KeyNonce key;
     if (!material.derive(direction,header.type,sequence,key)) return std::nullopt;
@@ -182,7 +190,8 @@ std::optional<OpenedPacket> open_encrypted_packet(
 {
     const auto packet=parse_datagram(direction,raw);
     if (!packet || packet->header.type==Type::init1 || packet->header.has(Flag::unencrypted) ||
-        plaintext.size()<packet->payload.size()) return std::nullopt;
+        plaintext.size()<packet->payload.size()||
+        byte_spans_overlap(raw,plaintext.first(packet->payload.size()))) return std::nullopt;
     KeyNonce key;
     if (!material.derive(direction,packet->header.type,{packet->header.packet_id,generation},key))
         return std::nullopt;
@@ -216,7 +225,8 @@ std::optional<std::size_t> seal_bootstrap_packet(Direction direction,Header head
     if(!bootstrap_direction(direction)||!bootstrap_type(header.type)||header.has(Flag::unencrypted))
         return std::nullopt;
     const auto overhead=mac_size+header_size(direction);
-    if(plaintext.size()>normal_outgoing_limit-overhead||raw.size()<overhead+plaintext.size())
+    if(plaintext.size()>normal_outgoing_limit-overhead||raw.size()<overhead+plaintext.size()||
+        byte_spans_overlap(plaintext,raw.first(overhead+plaintext.size())))
         return std::nullopt;
     const auto associated=raw.subspan(mac_size,header_size(direction));
     if(!encode_header(direction,header,associated))return std::nullopt;
@@ -235,7 +245,8 @@ std::optional<UntrustedHandshakePacket> open_bootstrap_packet(Direction directio
     if(!bootstrap_direction(direction))return std::nullopt;
     const auto packet=parse_datagram(direction,raw);
     if(!packet||!bootstrap_type(packet->header.type)||packet->header.has(Flag::unencrypted)||
-        plaintext.size()<packet->payload.size())return std::nullopt;
+        plaintext.size()<packet->payload.size()||
+        byte_spans_overlap(raw,plaintext.first(packet->payload.size())))return std::nullopt;
     KeyNonce key;bootstrap_material(key);
     Tag tag{};std::copy(packet->mac.begin(),packet->mac.end(),tag.begin());
     if(!eax_open(key,packet->associated_header,packet->payload,tag,plaintext))return std::nullopt;
@@ -267,7 +278,8 @@ std::optional<std::size_t> seal_prefix(const Tag& prefix,Direction direction,Hea
     if(!bootstrap_direction(direction))return std::nullopt;
     const auto overhead=mac_size+header_size(direction);
     const auto limit=header.type==Type::voice_whisper?receive_buffer_limit:normal_outgoing_limit;
-    if(payload.size()>limit-overhead||raw.size()<overhead+payload.size())return std::nullopt;
+    if(payload.size()>limit-overhead||raw.size()<overhead+payload.size()||
+        byte_spans_overlap(payload,raw.first(overhead+payload.size())))return std::nullopt;
     if(!encode_header(direction,header,raw.subspan(mac_size,header_size(direction))))return std::nullopt;
     std::copy(prefix.begin(),prefix.end(),raw.begin());
     if(!payload.empty())std::copy(payload.begin(),payload.end(),raw.begin()+overhead);

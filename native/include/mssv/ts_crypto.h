@@ -11,7 +11,8 @@ using Tag = std::array<std::uint8_t,8>;
 struct KeyNonce { Block key{}; Block nonce{}; ~KeyNonce() noexcept; };
 
 // Crypto primitive only: no handshake, identity, replay checks or socket.
-// All buffers must be disjoint; on failure output is not usable. EAX
+// Written ranges must not overlap input or tag ranges; alias rejection
+// precedes writes. On other failures output is not usable. EAX
 // authenticates ciphertext before any plaintext is written.
 [[nodiscard]] bool eax_seal(const KeyNonce& material, std::span<const std::uint8_t> header,
     std::span<const std::uint8_t> plaintext, std::span<std::uint8_t> ciphertext, Tag& tag) noexcept;

@@ -231,6 +231,59 @@ void plain_codecs()
     material.reset();
     expect(!open_plain_packet(material,Direction::server_to_client,expected_voice),"reset plain material");
 }
+void overlapping_crypto_buffers()
+{
+    KeyNonce key;
+    std::array<std::uint8_t,64> bytes{};
+    bytes.fill(0x55);
+    const auto original=bytes;
+    const std::array<std::uint8_t,3> header{1,2,3};
+    Tag tag{};tag.fill(0x66);const auto original_tag=tag;
+    expect(!eax_seal(key,header,std::span{bytes}.first(4),std::span{bytes}.subspan(1,4),tag)&&
+        bytes==original&&tag==original_tag,"primitive overlapping seal untouched");
+    expect(!eax_seal(key,std::span{bytes}.first(3),std::span{bytes}.subspan(8,4),
+        std::span{bytes}.first(4),tag)&&bytes==original,"header alias rejected");
+    expect(!eax_seal(key,header,tag,bytes,tag)&&tag==original_tag,"tag aliases plaintext");
+    expect(eax_seal(key,header,std::span{bytes}.first(4),std::span{bytes}.subspan(4,4),tag),
+        "adjacent primitive buffers");
+    const auto encrypted=bytes;
+    expect(!eax_open(key,header,std::span{bytes}.subspan(4,4),tag,
+        std::span{bytes}.subspan(5,4))&&bytes==encrypted,"overlapping open untouched");
+    expect(eax_open(key,header,std::span{bytes}.subspan(4,4),tag,std::span{bytes}.first(4))&&
+        std::equal(bytes.begin(),bytes.begin()+4,original.begin()),"adjacent primitive open");
+    CryptoMaterial material;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    expect(material.initialize(alpha,beta,shared),"alias material");
+    const auto direction=Direction::client_to_server;
+    const Header command{1,0,Type::command,0x20};
+    const Header init{101,0,Type::init1,0x80};
+    const Header voice{1,0,Type::voice,0x80};
+    bytes=original;
+    expect(!seal_encrypted_packet(material,direction,command,{1,0},
+        std::span{bytes}.subspan(8,4),bytes)&&bytes==original,"session header overlap");
+    expect(!seal_bootstrap_packet(direction,command,std::span{bytes}.subspan(8,4),bytes)&&
+        bytes==original,"bootstrap header overlap");
+    expect(!seal_init1_packet(direction,init,std::span{bytes}.subspan(8,4),bytes)&&
+        bytes==original,"init prefix overlap");
+    expect(!seal_plain_packet(material,direction,voice,std::span{bytes}.subspan(8,4),bytes)&&
+        bytes==original,"plain prefix overlap");
+    const auto payload=std::span{bytes}.subspan(17,4);
+    const auto n=seal_encrypted_packet(material,direction,command,{1,0},payload,bytes);
+    expect(n&&*n==17,"adjacent session seal");
+    const auto saved=bytes;
+    expect(!open_encrypted_packet(material,direction,0,std::span{bytes}.first(*n),
+        std::span{bytes}.subspan(1,4))&&bytes==saved,"session open overlap untouched");
+    expect(open_encrypted_packet(material,direction,0,std::span{bytes}.first(*n),payload).has_value(),
+        "adjacent session open");
+    const auto b=seal_bootstrap_packet(direction,command,payload,bytes);
+    expect(b&&*b==17,"adjacent bootstrap seal");
+    const auto saved_bootstrap=bytes;
+    expect(!open_bootstrap_packet(direction,std::span{bytes}.first(*b),
+        std::span{bytes}.subspan(1,4))&&bytes==saved_bootstrap,"bootstrap open overlap untouched");
+    expect(open_bootstrap_packet(direction,std::span{bytes}.first(*b),payload).has_value(),
+        "adjacent bootstrap open");
+}
 void packet_codec()
 {
     CryptoMaterial material;
@@ -272,6 +325,6 @@ void packet_codec()
 }
 int main()
 {
-    try{eax_vectors();material();session_reference_vectors();bootstrap_codec();plain_codecs();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
+    try{eax_vectors();material();session_reference_vectors();bootstrap_codec();plain_codecs();overlapping_crypto_buffers();packet_codec();std::cout<<"mssv crypto primitive tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
