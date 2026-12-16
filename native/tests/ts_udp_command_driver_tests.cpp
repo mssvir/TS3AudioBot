@@ -11,6 +11,67 @@ void readable(int fd)
 {
     pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
 }
+void loopback_init_exchange()
+{
+    using namespace std::chrono_literals;
+    using P=ReliablePoll;using I=InitInput;using S=UdpSocket::State;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"init peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"init bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"init address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0,"init open");
+    const int fd=driver.fd();
+    std::array<std::uint8_t,receive_buffer_limit> raw{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    const auto read_step=[&](std::uint8_t step){
+        readable(peer.fd);
+        const auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,
+            reinterpret_cast<sockaddr*>(&client),&client_len);
+        expect(n>0,"init datagram");
+        const auto packet=open_init1_packet(Direction::client_to_server,
+            std::span{raw}.first(static_cast<std::size_t>(n)));
+        expect(packet&&packet->payload.size()>=5&&packet->payload[4]==step,"init step");
+    };
+    const auto reply=[&](std::span<const std::uint8_t> payload){
+        const auto n=seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,wire);
+        expect(n&&sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+            static_cast<ssize_t>(*n),"init response");
+        readable(fd);
+    };
+    expect(driver.begin_init(1,2,start,start+10s)&&driver.init_write_interest(start)&&
+        !driver.finish_init(start)&&driver.bootstrap_receive(raw).state==S::invalid,
+        "exclusive Init1 ownership");
+    expect(driver.poll_init_send(start)==P::sent,"step0 sent");read_step(0);
+    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;reply(echo);
+    expect(driver.receive_init_one(start+1s,raw).protocol==I::accepted,"echo admitted");
+    expect(driver.poll_init_send(start+1s)==P::sent,"step2 sent");read_step(2);
+    std::array<std::uint8_t,init_challenge_size> challenge{};
+    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;reply(challenge);
+    expect(driver.receive_init_one(start+2s,raw).protocol==I::accepted&&
+        driver.advance_init(3,start+2s).status==ChallengeStatus::complete,"puzzle complete");
+    const std::array<std::uint8_t,3> cmd{'a','b','c'};
+    expect(driver.prepare_init_reply(cmd,start+2s)&&!driver.finish_init(start+2s)&&
+        driver.poll_init_send(start+2s)==P::sent,"step4 accepted");read_step(4);
+    const std::array<std::uint8_t,1> next{42};
+    expect(sendto(peer.fd,next.data(),next.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==1,
+        "queued next-phase input");
+    readable(fd);
+    expect(driver.receive_init_one(start+3s,raw).transport==S::invalid&&
+        driver.finish_init(start+3s)&&driver.fd()==fd&&
+        !driver.begin_init(1,3,start+3s,start+10s)&&
+        driver.bootstrap_receive(raw).size==1&&raw[0]==42,"handoff preserves socket and next packet");
+    driver.close_bootstrap();
+    expect(driver.fd()==-1&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
+        driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
+        driver.fd()==-1,"terminal deadline closes bootstrap");
+}
 void loopback_command_session()
 {
     using I=UdpCommandInput;using P=ReliablePoll;using O=SessionGateOutput;
@@ -99,5 +160,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

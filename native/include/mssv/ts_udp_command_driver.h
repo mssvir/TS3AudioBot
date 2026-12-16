@@ -3,14 +3,20 @@
 #define MSSV_TS_UDP_COMMAND_DRIVER_H
 #include "mssv/ts_client_command_session.h"
 #include "mssv/ts_udp_socket.h"
+#include "mssv/ts_init_wire.h"
 
 namespace mssv::ts {
+struct UdpInitInput {
+    UdpSocket::State transport;
+    InitInput protocol=InitInput::ignored;
+    std::optional<std::uint32_t> server_error;
+};
 enum class UdpCommandInput { would_block,ignored,admitted,duplicate,invalid,stale,failed };
 // Linux single-owner connected UDP adapter. The same socket is used for
 // externally driven initial bootstrap and the post-key command session.
 // Kernel endpoint filtering is NOT peer authentication. External owner
-// must establish independent trust and fresh keys; no DNS, handshake
-// orchestration, voice/ping receive, or event-loop registration here.
+// must establish independent trust and fresh keys; optional Init1 wire
+// exchange only, no DNS, key negotiation, voice/ping or reactor here.
 // No internal polling loop or threads; each I/O call handles one datagram.
 // fd() is borrowed solely for readiness registration; never close,
 // reconnect, read or write it externally.
@@ -27,20 +33,104 @@ public:
     [[nodiscard]] int open(const sockaddr* peer,socklen_t length) noexcept
     {
         if(session_.active())return EALREADY;
-        return socket_.open(peer,length);
+        const int error=socket_.open(peer,length);
+        if(!error){init_.reset();init_active_=init_used_=false;}
+        return error;
     }
     void close_bootstrap() noexcept
-    {if(!session_.active())socket_.close();}
+    {if(!session_.active())abort_init();}
+    using InitTime=InitWireExchange::Time;
+    // Opt-in Init1 exchange on this socket. Existing externally driven
+    // bootstrap remains available for compatibility. No automatic restart
+    // on an unauthenticated request; close and open a fresh endpoint first.
+    [[nodiscard]] bool begin_init(std::uint32_t timestamp,std::uint32_t random_word,
+        InitTime now,InitTime deadline) noexcept
+    {
+        if(fd()<0||session_.active()||init_used_)return false;
+        if(!init_.begin(timestamp,random_word,now,deadline))return false;
+        init_active_=init_used_=true;return true;
+    }
+    [[nodiscard]] InitPhase init_phase() const noexcept {return init_.phase();}
+    [[nodiscard]] bool init_write_interest(InitTime now) const noexcept
+    {return init_active_&&init_.write_interest(now);}
+    [[nodiscard]] std::optional<InitTime> init_deadline(InitTime now) const noexcept
+    {return init_active_?init_.next_deadline(now):std::nullopt;}
+    // One whole datagram. The send and commit occur without intervening
+    // owner operations. Retry on writable readiness, not a spin loop.
+    [[nodiscard]] ReliablePoll poll_init_send(InitTime now) noexcept
+    {
+        if(!init_active_)return ReliablePoll::failed;
+        if(!init_.check_time(now)){abort_init();return ReliablePoll::failed;}
+        if(!init_.write_interest(now))return ReliablePoll::wait;
+        std::array<std::uint8_t,normal_outgoing_limit> raw{};
+        const auto size=init_.prepare_datagram(now,raw);
+        if(!size){abort_init();return ReliablePoll::failed;}
+        const auto result=socket_.send(std::span{raw}.first(*size));
+        if(result.state==UdpSocket::State::would_block)return ReliablePoll::blocked;
+        if(result.state!=UdpSocket::State::ok||!init_.commit_send(now)){
+            abort_init();return ReliablePoll::failed;
+        }
+        return ReliablePoll::sent;
+    }
+    [[nodiscard]] UdpInitInput receive_init_one(InitTime now,
+        std::span<std::uint8_t> raw) noexcept
+    {
+        using S=UdpSocket::State;
+        if(!init_active_)return {S::invalid,InitInput::ignored,{}};
+        if(!init_.check_time(now)){
+            const auto result=init_.phase()==InitPhase::expired?InitInput::expired:InitInput::failed;
+            abort_init();return {S::invalid,result,{}};
+        }
+        // After step4 acceptance the next packet may carry key negotiation.
+        // Leave it queued for explicit same-socket handoff.
+        if(init_.reply_sent()||raw.size()<receive_buffer_limit)
+            return {S::invalid,InitInput::ignored,{}};
+        const auto input=socket_.receive(raw.first(receive_buffer_limit));
+        if(input.state==S::failed){abort_init();return {S::failed,InitInput::failed,{}};}
+        if(input.state!=S::ok)return {input.state,InitInput::ignored,{}};
+        const auto result=init_.receive(raw.first(input.size),now);
+        const auto error=init_.error_code();
+        if(result!=InitInput::accepted&&result!=InitInput::ignored)abort_init();
+        return {S::ok,result,error};
+    }
+    // Serialized owner only: puzzle work must run away from a shared
+    // network reactor. No concurrent calls on this driver.
+    [[nodiscard]] ChallengeProgress advance_init(std::size_t budget,InitTime now,
+        std::stop_token stop={}) noexcept
+    {
+        if(!init_active_)return {ChallengeStatus::invalid,0,0};
+        if(!init_.check_time(now)){abort_init();return {ChallengeStatus::cancelled,0,0};}
+        const auto result=init_.advance(budget,now,stop);
+        if(init_.phase()==InitPhase::failed||init_.phase()==InitPhase::expired)abort_init();
+        return result;
+    }
+    [[nodiscard]] bool prepare_init_reply(std::span<const std::uint8_t> command,
+        InitTime now) noexcept
+    {
+        if(!init_active_)return false;
+        if(!init_.check_time(now)){abort_init();return false;}
+        return init_.prepare_reply(command,now);
+    }
+    // End Init1 retries after actual step4 acceptance. External owner now
+    // drives key negotiation on this same fd under its own deadline.
+    // No identity proof or session activation is implied by this handoff.
+    [[nodiscard]] bool finish_init(InitTime now) noexcept
+    {
+        if(!init_active_)return false;
+        if(!init_.check_time(now)){abort_init();return false;}
+        if(!init_.reply_sent())return false;
+        init_.reset();init_active_=false;return true;
+    }
     [[nodiscard]] UdpSocket::Result bootstrap_send(std::span<const std::uint8_t> raw) noexcept
     {
-        if(session_.active())return {UdpSocket::State::invalid,0,EBUSY};
+        if(session_.active()||init_active_)return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.send(raw);
         if(result.state==UdpSocket::State::failed)socket_.close();
         return result;
     }
     [[nodiscard]] UdpSocket::Result bootstrap_receive(std::span<std::uint8_t> raw) noexcept
     {
-        if(session_.active())return {UdpSocket::State::invalid,0,EBUSY};
+        if(session_.active()||init_active_)return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.receive(raw);
         if(result.state==UdpSocket::State::failed)socket_.close();
         return result;
@@ -53,7 +143,7 @@ public:
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
         std::string_view clientinit) noexcept
     {
-        if(fd()<0||session_.active())return std::nullopt;
+        if(fd()<0||session_.active()||init_active_)return std::nullopt;
         const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
         if(!result)socket_.close();
         return result;
@@ -120,6 +210,8 @@ public:
         return result;
     }
 private:
+    void abort_init() noexcept
+    {init_.reset();init_active_=false;socket_.close();}
     [[nodiscard]] bool matches(std::uint64_t id) const noexcept
     {return fd()>=0&&session_.active()&&id==epoch();}
     static WireSend send_wire(void* context,std::span<const std::uint8_t> raw) noexcept
@@ -130,6 +222,8 @@ private:
         return WireSend::fatal;
     }
     UdpSocket socket_;
+    InitWireExchange init_;
+    bool init_active_=false,init_used_=false;
     ClientCommandSession<SendCapacity,AckCapacity> session_;
 };
 } // namespace mssv::ts
