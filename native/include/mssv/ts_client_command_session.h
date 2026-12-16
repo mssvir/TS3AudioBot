@@ -6,7 +6,7 @@
 #include "mssv/ts_tracked_send.h"
 
 namespace mssv::ts {
-enum class CommandSessionInput { ignored,admitted,duplicate,control,failed,stale };
+enum class CommandSessionInput { ignored,admitted,duplicate,control,bootstrap_ack,failed,stale };
 struct CommandSessionMessage {
     SessionGateOutput status=SessionGateOutput::invalid;
     std::size_t size=0;
@@ -47,10 +47,12 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> begin_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
-        std::string_view clientinit,bool initial_ack_committed=false) noexcept
+        std::string_view clientinit,bool initial_ack_committed=false,
+        bool allow_early_clientek_ack=false) noexcept
     {
         constexpr auto cap=normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);
-        if(active_||abandoned_||now<last_now_||clientinit.size()>cap||
+        if((allow_early_clientek_ack&&mode!=ClientHandshakeMode::modern)||
+            active_||abandoned_||now<last_now_||clientinit.size()>cap||
             now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms||
             (keepalive_&&now>std::numeric_limits<std::uint64_t>::max()/1000))
             return std::nullopt;
@@ -69,7 +71,7 @@ public:
             !acks_.begin(*id,now)||!sender_.stage(static_cast<std::uint8_t>(Flag::new_protocol),0,bytes,now)){
             abort();return std::nullopt;
         }
-        init_pending_=true;return id;
+        init_pending_=true;early_clientek_ack_=allow_early_clientek_ack;return id;
     }
     [[nodiscard]] bool close(std::uint64_t id) noexcept
     {
@@ -172,6 +174,15 @@ public:
         }else if(view->header.type==Type::ack){
             const auto ack=receive_command_ack(gate_,sender_,id,now,raw,scratch);
             status=ack.status;activity=ack.matched;
+            // A public-key early ACK can be recognized once, only after
+            // actual clientek acceptance attested by the transport owner
+            // and before authenticated initserver. Never acknowledge
+            // clientinit, update replay state or renew authenticated idle.
+            if(status==ReceiveStatus::rejected&&early_clientek_ack_&&!ready()&&
+                scratch.size()>=2&&!byte_spans_overlap(raw,scratch)&&
+                match_early_bootstrap_ack(raw,1)){
+                early_clientek_ack_=false;return R::bootstrap_ack;
+            }
         }else return R::ignored;
         if(!sender_.ready()||(ready()&&activity&&!clock_.authenticated_input(now))){
             abort();return R::failed;
@@ -202,8 +213,9 @@ public:
         if(!observe(id,now))return {SessionGateOutput::failed,0,{}};
         const auto result=gate_.take(id,now,lane,assembled,text);
         if(result.status==SessionGateOutput::failed){abort();return {result.status,0,{}};}
-        if(result.status==SessionGateOutput::confirmed&&!clock_.reset(now)){
-            abort();return {SessionGateOutput::failed,0,{}};
+        if(result.status==SessionGateOutput::confirmed){
+            early_clientek_ack_=false;
+            if(!clock_.reset(now)){abort();return {SessionGateOutput::failed,0,{}};}
         }
         CommandSessionMessage out{result.status,result.size,{}};
         if(result.status==SessionGateOutput::application&&lane==Type::command){
@@ -236,7 +248,7 @@ private:
         (void)gate_.close(epoch());(void)acks_.close(epoch());sender_.reset();
         if(const auto pending=response_.reset_disconnected())abandoned_=pending;
         probe_.reset();ping_rtt_.reset();last_pong_.reset();
-        active_=false;init_pending_=false;
+        active_=false;init_pending_=false;early_clientek_ack_=false;
     }
     ClientSessionGate gate_;
     ReliableCommandSender<SendCapacity> sender_;
@@ -249,7 +261,7 @@ private:
     std::optional<UnauthenticatedPingRtt> ping_rtt_;
     std::optional<std::uint64_t> last_pong_;
     const bool keepalive_;
-    bool active_=false,init_pending_=false;
+    bool active_=false,init_pending_=false,early_clientek_ack_=false;
 };
 } // namespace mssv::ts
 #endif

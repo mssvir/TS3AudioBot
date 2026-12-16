@@ -461,7 +461,8 @@ void modern_transport_handoff()
         driver.poll_clientek(2,0)==ReliablePoll::sent,"staged clientek actual acceptance");
     readable(peer.fd);
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
-    auto n=recv(peer.fd,raw.data(),raw.size(),0);
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,reinterpret_cast<sockaddr*>(&client),&client_len);
     expect(n>0,"clientek datagram");
     const auto decoded=open_bootstrap_packet(Direction::client_to_server,
         std::span{raw}.first(static_cast<std::size_t>(n)),scratch);
@@ -479,6 +480,44 @@ void modern_transport_handoff()
         std::span{raw}.first(static_cast<std::size_t>(n)),scratch);
     expect(opened&&opened->header.packet_id==2&&opened->header.type==Type::command,
         "modern counter continues after clientek");
+    const auto reply=[&](std::span<const std::uint8_t> bytes){
+        expect(sendto(peer.fd,bytes.data(),bytes.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==
+            static_cast<ssize_t>(bytes.size()),"modern peer reply");readable(driver.fd());
+    };
+    using I=UdpCommandInput;
+    const auto bootstrap_ack=[&](std::uint16_t acknowledged){
+        const auto payload=encode_ack(acknowledged);
+        const auto size=seal_bootstrap_packet(Direction::server_to_client,
+            Header{0,0,Type::ack,0},payload,raw);
+        expect(size.has_value(),"early ACK fixture");reply(std::span{raw}.first(*size));
+    };
+    bootstrap_ack(2);
+    expect(driver.receive_one(1,2,raw,scratch)==I::ignored&&!driver.ready(),
+        "public ACK cannot acknowledge encrypted clientinit");
+    bootstrap_ack(1);
+    expect(driver.receive_one(1,2,raw,scratch)==I::bootstrap_ack&&!driver.ready(),
+        "one early clientek ACK recognized as untrusted");
+    bootstrap_ack(1);
+    expect(driver.receive_one(1,2,raw,scratch)==I::ignored,"early permission consumed");
+    const auto payload=encode_ack(2);
+    const auto ack_size=seal_encrypted_packet(server,Direction::server_to_client,Header{0,0,Type::ack,0},
+        Sequence{0,0},payload,raw);
+    expect(ack_size.has_value(),"session ACK fixture");reply(std::span{raw}.first(*ack_size));
+    expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&!driver.ready(),
+        "same header ID still available to authenticated ACK replay lane");
+    const std::string_view confirm="initserver aclid=7";
+    const auto confirm_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{0,0,Type::command,0},Sequence{0,0},
+        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},raw);
+    expect(confirm_size.has_value(),"modern confirmation fixture");reply(std::span{raw}.first(*confirm_size));
+    expect(driver.receive_one(1,4,raw,scratch)==I::admitted,"modern confirmation admitted");
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    expect(driver.take(1,4,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+        driver.ready(),"only encrypted initserver confirms session");
+    bootstrap_ack(1);
+    expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
+        "no bootstrap fallback after confirmation");
     expect(driver.close(1)&&driver.attempt()==0,"close modern endpoint");
     expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==3&&
         driver.stage_clientek(3,100,200,ek),"new staged attempt");

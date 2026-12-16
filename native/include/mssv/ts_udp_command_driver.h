@@ -17,7 +17,7 @@ struct UdpInitInput {
     std::optional<std::uint32_t> server_error;
 };
 enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,duplicate,failed };
-enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,invalid,stale,failed };
+enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,bootstrap_ack,invalid,stale,failed };
 // Linux single-owner connected UDP adapter. The same socket is used for
 // externally driven initial bootstrap and the post-key command session.
 // Kernel endpoint filtering is NOT peer authentication. External owner
@@ -561,6 +561,7 @@ public:
         case CommandSessionInput::admitted:return R::admitted;
         case CommandSessionInput::duplicate:return R::duplicate;
         case CommandSessionInput::control:return R::control;
+        case CommandSessionInput::bootstrap_ack:return R::bootstrap_ack;
         case CommandSessionInput::ignored:return R::ignored;
         case CommandSessionInput::stale:return R::stale;
         case CommandSessionInput::failed:(void)close(id);return R::failed;
@@ -654,7 +655,8 @@ private:
         std::string_view clientinit) noexcept
     {
         if(owned_mode_&&(!initial_candidate_||!initial_ack_sent_)){abort_init();return std::nullopt;}
-        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_ack_sent_);
+        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_ack_sent_,
+            mode==ClientHandshakeMode::modern&&clientek_accepted_);
         if(!result)abort_init();else clear_identity_reply();
         return result;
     }
