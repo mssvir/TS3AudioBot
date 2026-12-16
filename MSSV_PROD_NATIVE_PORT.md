@@ -465,3 +465,7 @@ Add bounded canonical base64 decoding of the managed initivexpand and initivexpa
 ## Init1 written-range and packet ID checks (source-only)
 
 Reject step4 output aliasing the challenge, solution or command before any write, while accepting disjoint adjacent storage. Require Init1 packet ID 101 in the stateful wire exchange, consistent with the managed fixed outgoing Init1 counter; the low-level prefix codec remains deliberately syntax-only. Existing init payload/state CTest sources gain overlapping/adjacent and wrong-ID fixtures. No project build/test execution or production change; validate strict ID policy against real peer fixtures later.
+
+## One-shot negotiated key handoff (source-only)
+
+Introduce noncopyable pending negotiated inputs with explicit synchronous consume and OpenSSL cleansing on consume/reset/destruction. Preserve the existing modern preparation API, add a shared-validation overload producing pending inputs, and add pinned legacy preparation with local secret cleansing. UDP driver can consume pending inputs only on an open inactive endpoint after Init1 ownership ends; modern handoff explicitly requires the owner's clientek-send attestation. This does not itself bind an endpoint or prove send acceptance; external owner still enforces both, fresh attempts and trusted clock. Authenticated initserver remains mandatory before application readiness. Existing UDP and optional modern-key CTest sources gain one-shot handoff and independent material parity fixtures. No project build/test execution or production change.

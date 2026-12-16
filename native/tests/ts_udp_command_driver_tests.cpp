@@ -102,9 +102,13 @@ void loopback_command_session()
     std::array<std::uint8_t,10> alpha{},beta{};
     std::array<std::uint8_t,20> shared{};
     CryptoMaterial server;
-    expect(server.initialize(alpha,beta,shared)&&
-        driver.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,
-            "clientinit client_nickname=bot")==1&&driver.fd()==fd,"post-key same socket");
+    PendingSessionKeys keys;
+    expect(server.initialize(alpha,beta,shared)&&keys.initialize(alpha,beta,shared)&&
+        !keys.initialize(alpha,beta,shared)&&
+        driver.begin_pending(keys,false,0,100,"clientinit client_nickname=bot")==1&&
+        !keys.ready()&&driver.fd()==fd,"one-shot pending handoff on same socket");
+    expect(!driver.begin_pending(keys,false,0,100,"clientinit client_nickname=bot"),
+        "cannot consume keys twice");
     expect(driver.bootstrap_send(bootstrap).state==UdpSocket::State::invalid&&
         driver.bootstrap_receive(raw).state==UdpSocket::State::invalid,"bootstrap closed");
     const auto pending=driver.schedule(1,0);

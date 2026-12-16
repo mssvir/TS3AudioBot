@@ -4,6 +4,7 @@
 #include "mssv/ts_command_text.h"
 #include "mssv/ts_identity.h"
 #include "mssv/ts_license.h"
+#include "mssv/ts_pending_keys.h"
 #include <openssl/evp.h>
 
 namespace mssv::ts {
@@ -133,6 +134,16 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
     if(!Identity::parse_public_der(std::span{fields.omega}.first(fields.omega_size),presented)||
         presented!=pinned)return false;
     return identity.legacy_shared_secret(presented,out);
+}
+[[nodiscard]] inline bool prepare_pinned_legacy_session(const Identity& identity,
+    const InitAlpha& expected_alpha,const PublicPoint& pinned,
+    const LegacyHandshakeFields& fields,PendingSessionKeys& pending) noexcept
+{
+    if(pending.ready())return false;
+    SharedSecret shared{};
+    const bool ok=prepare_pinned_legacy_secret(identity,expected_alpha,pinned,fields,shared)&&
+        pending.initialize(expected_alpha,fields.beta,shared);
+    OPENSSL_cleanse(shared.data(),shared.size());return ok;
 }
 } // namespace mssv::ts
 #endif

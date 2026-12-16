@@ -34,6 +34,7 @@ private:
 };
 class Identity;
 class CryptoMaterial;
+class PendingSessionKeys;
 struct ClientEkProof {
     LicenseKey public_key{};
     std::array<std::uint8_t,72> proof{};
@@ -59,5 +60,14 @@ struct ClientEkProof {
     std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
     std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
     CryptoMaterial& pending,ClientEkProof& client_ek) noexcept;
+// Same preparation gate, retaining the inputs in a one-shot handoff
+// instead of a standalone derived material. Still requires clientek send
+// acceptance and endpoint/attempt binding before session activation.
+[[nodiscard]] bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
+    std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
+    PendingSessionKeys& pending,ClientEkProof& client_ek) noexcept;
 } // namespace mssv::ts
 #endif

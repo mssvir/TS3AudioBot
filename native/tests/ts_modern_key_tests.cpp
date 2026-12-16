@@ -2,6 +2,7 @@
 #include "mssv/ts_modern_key.h"
 #include "mssv/ts_crypto.h"
 #include "mssv/ts_identity.h"
+#include "mssv/ts_pending_keys.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -125,6 +126,20 @@ void exercise()
         client.ready()&&pending.ready()&&ek.proof_size==0,"refuse overwriting ready material");
     expect(pending.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
         actual.key==wanted.key&&actual.nonce==wanted.nonce,"ready material unchanged");
+    PendingSessionKeys handoff;
+    expect(prepare_modern_session(client,client_identity,pin,presented,license,
+        server_proof,license_epoch+1,alpha,beta,handoff,ek)&&
+        !client.ready()&&handoff.mode()==ClientHandshakeMode::modern,"modern handoff prepared");
+    CryptoMaterial handed;
+    expect(handoff.consume([&](ClientHandshakeMode mode,auto a,auto b,auto secret_bytes)
+        noexcept -> std::optional<std::uint64_t>{
+        if(mode!=ClientHandshakeMode::modern||!handed.initialize(a,b,secret_bytes))
+            return std::nullopt;
+        return 1;
+    })==1&&!handoff.ready()&&
+        handed.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
+        actual.key==wanted.key&&actual.nonce==wanted.nonce,"handoff material matches reference");
+    expect(client.import_clamped(scalar),"new expired attempt");
     pending.reset();
     expect(!prepare(license_epoch+3,beta)&&!client.ready()&&!pending.ready()&&
         ek.public_key==LicenseKey{}&&ek.proof_size==0,"expired proof consumes attempt");

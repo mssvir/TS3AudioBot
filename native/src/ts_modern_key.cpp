@@ -2,6 +2,7 @@
 // Managed reference: TSLib/Full/License.cs, TsCrypt.GetSharedSecret2.
 #include "mssv/ts_modern_key.h"
 #include "mssv/ts_crypto.h"
+#include "mssv/ts_pending_keys.h"
 #include "mssv/ts_identity.h"
 #include "mssv/ts_command_text.h"
 #include <sodium.h>
@@ -125,12 +126,14 @@ std::optional<std::size_t> build_clientek_command(const ClientEkProof& client_ek
     const std::array<CommandField,2> fields{{{"ek",ek.data()},{"proof",proof.data()}}};
     return build_command_text("clientek",fields,out);
 }
-bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
+namespace {
+template<class Pending>
+bool prepare_modern(TemporaryKey& temporary,const Identity& identity,
     std::span<const std::uint8_t,65> pinned_point,
     std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
     std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
     std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-    CryptoMaterial& pending,ClientEkProof& client_ek) noexcept
+    Pending& pending,ClientEkProof& client_ek) noexcept
 {
     client_ek={};
     if(pending.ready())return false;
@@ -158,5 +161,26 @@ bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
     if(!pending.initialize(alpha,beta,shared.bytes))return false;
     client_ek=candidate;
     return true;
+}
+} // namespace
+bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
+    std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
+    CryptoMaterial& pending,ClientEkProof& client_ek) noexcept
+{
+    return prepare_modern(temporary,identity,pinned_point,presented_der,license,
+        server_proof,unix_seconds,alpha,beta,pending,client_ek);
+}
+bool prepare_modern_session(TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,65> pinned_point,
+    std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+    std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
+    std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
+    PendingSessionKeys& pending,ClientEkProof& client_ek) noexcept
+{
+    return prepare_modern(temporary,identity,pinned_point,presented_der,license,
+        server_proof,unix_seconds,alpha,beta,pending,client_ek);
 }
 } // namespace mssv::ts

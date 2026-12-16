@@ -4,6 +4,7 @@
 #include "mssv/ts_client_command_session.h"
 #include "mssv/ts_udp_socket.h"
 #include "mssv/ts_init_wire.h"
+#include "mssv/ts_pending_keys.h"
 
 namespace mssv::ts {
 struct UdpInitInput {
@@ -149,6 +150,23 @@ public:
         const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
         if(!result)socket_.close();
         return result;
+    }
+    // Explicit one-shot key handoff. The owner must bind pending keys to
+    // this endpoint and attempt, and attest actual clientek acceptance in
+    // modern mode. Application readiness still requires EAX initserver.
+    [[nodiscard]] std::optional<std::uint64_t> begin_pending(PendingSessionKeys& pending,
+        bool clientek_sent,std::uint64_t now,std::uint64_t deadline,
+        std::string_view clientinit) noexcept
+    {
+        if(fd()<0||session_.active()||init_active_||!pending.ready())return std::nullopt;
+        return pending.consume([&](ClientHandshakeMode mode,
+            std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
+            std::span<const std::uint8_t> shared) noexcept -> std::optional<std::uint64_t> {
+            if((mode==ClientHandshakeMode::modern)!=clientek_sent){
+                socket_.close();return std::nullopt;
+            }
+            return begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
+        });
     }
     [[nodiscard]] bool close(std::uint64_t id) noexcept
     {
