@@ -223,8 +223,9 @@ public:
         return result;
     }
     // Optional narrow wire-to-fields receive path for the configured
-    // profile. A candidate stages eligibility for one bootstrap ACK;
-    // it does not establish trust or activate the session.
+    // profile. A candidate stages eligibility for one bootstrap ACK and
+    // is retained privately for comparison at key preparation. It does
+    // not establish trust or activate the session.
     [[nodiscard]] UdpNegotiationInput receive_owned_negotiation(std::uint64_t attempt_id,
         std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
         LegacyHandshakeFields& fields) noexcept
@@ -295,8 +296,9 @@ public:
         if(!attempt_id||attempt_id!=attempt()||!identity_reply_||session_.active()||
             init_active_||clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(!check_owned_handshake(attempt_id,now))return false;
-        if(initial_candidate_&&!initial_ack_sent_)return false;
-        if((owned_mode_&&*owned_mode_!=ClientHandshakeMode::legacy)||!same_init_identity(identity)||
+        if(owned_mode_&&*owned_mode_!=ClientHandshakeMode::legacy){abort_init();return false;}
+        if(owned_mode_&&(!initial_candidate_||!initial_ack_sent_))return false;
+        if(!same_init_identity(identity)||(owned_mode_&&!matches_initial_legacy(fields))||
             !prepare_pinned_legacy_session(identity,init_alpha_,pinned,fields,owned_pending_)){
             abort_init();return false;
         }
@@ -319,8 +321,11 @@ public:
             clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(identity_reply_){
             if(!check_owned_handshake(attempt_id,now)){temporary.reset();return false;}
-            if(initial_candidate_&&!initial_ack_sent_)return false;
             if(owned_mode_&&*owned_mode_!=ClientHandshakeMode::modern){
+                temporary.reset();abort_init();return false;
+            }
+            if(owned_mode_&&(!initial_candidate_||!initial_ack_sent_))return false;
+            if(owned_mode_&&!matches_initial_modern(presented_der,license,server_proof,beta)){
                 temporary.reset();abort_init();return false;
             }
             deadline=std::min(deadline,*owned_deadline_ms_);
@@ -536,7 +541,35 @@ private:
         if(input.state!=S::ok)return R::ignored;
         if(!decode_initial_negotiation(raw.first(input.size),scratch.first(receive_buffer_limit),fields))
             return R::ignored;
-        initial_candidate_=true;return R::candidate;
+        // Keep only the bounded wire transcript. Caller-owned parsed
+        // storage may be overwritten after return; it is not authority.
+        std::copy_n(raw.begin(),input.size,initial_wire_.begin());
+        initial_wire_size_=input.size;initial_candidate_=true;return R::candidate;
+    }
+    static bool same_bytes(std::span<const std::uint8_t> a,
+        std::span<const std::uint8_t> b) noexcept
+    {return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin());}
+    [[nodiscard]] bool matches_initial_legacy(const LegacyHandshakeFields& fields) const noexcept
+    {
+        if(!initial_wire_size_||fields.omega_size>fields.omega.size())return false;
+        LegacyHandshakeFields received{};
+        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
+        return decode_initial_negotiation(std::span{initial_wire_}.first(initial_wire_size_),scratch,received)&&
+            fields.alpha==received.alpha&&fields.beta==received.beta&&
+            same_bytes(std::span{fields.omega}.first(fields.omega_size),
+                std::span{received.omega}.first(received.omega_size));
+    }
+    [[nodiscard]] bool matches_initial_modern(std::span<const std::uint8_t> omega,
+        std::span<const std::uint8_t> license,std::span<const std::uint8_t> proof,
+        std::span<const std::uint8_t> beta) const noexcept
+    {
+        if(!initial_wire_size_)return false;
+        ModernHandshakeFields received{};
+        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
+        return decode_initial_negotiation(std::span{initial_wire_}.first(initial_wire_size_),scratch,received)&&
+            same_bytes(beta,received.beta)&&same_bytes(omega,std::span{received.omega}.first(received.omega_size))&&
+            same_bytes(license,std::span{received.license}.first(received.license_size))&&
+            same_bytes(proof,std::span{received.proof}.first(received.proof_size));
     }
     [[nodiscard]] bool same_init_identity(const Identity& identity) const noexcept
     {PublicPoint point{};return identity.public_point(point)&&point==init_identity_;}
@@ -544,6 +577,7 @@ private:
     {
         OPENSSL_cleanse(init_alpha_.data(),init_alpha_.size());init_identity_.fill(0);identity_reply_=false;
         init_attempt_deadline_={};owned_deadline_ms_.reset();owned_last_ms_=0;owned_mode_.reset();
+        OPENSSL_cleanse(initial_wire_.data(),initial_wire_.size());initial_wire_size_=0;
         initial_candidate_=initial_ack_sent_=false;
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
@@ -551,7 +585,7 @@ private:
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
         std::string_view clientinit) noexcept
     {
-        if(initial_candidate_&&!initial_ack_sent_){abort_init();return std::nullopt;}
+        if(owned_mode_&&(!initial_candidate_||!initial_ack_sent_)){abort_init();return std::nullopt;}
         const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_ack_sent_);
         if(!result)abort_init();else clear_identity_reply();
         return result;
@@ -575,6 +609,8 @@ private:
     PublicPoint init_identity_{};
     bool identity_reply_=false;
     bool initial_candidate_=false,initial_ack_sent_=false;
+    std::array<std::uint8_t,normal_outgoing_limit> initial_wire_{};
+    std::size_t initial_wire_size_=0;
     std::optional<ClientHandshakeMode> owned_mode_;
     InitTime init_attempt_deadline_{};
     std::optional<std::uint64_t> owned_deadline_ms_;

@@ -125,7 +125,7 @@ void loopback_init_exchange(unsigned identity_mode=0)
         expect(driver.owned_handshake_deadline(attempt)==10000&&
             !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
             "original deadline retained, stale timer isolated");
-        if(identity_mode==6){
+        if(identity_mode==6||identity_mode==10){
             using N=UdpNegotiationInput;
             std::array<char,108> omega{};
             const auto omega_size=server.public_base64(omega);
@@ -170,7 +170,15 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 ack_view->header.client_id==0&&ack_view->size==2&&read_be16(scratch.data())==0,
                 "initial ACK uses public bootstrap key and correct counter");
         }
-        if(identity_mode==7){
+        if(identity_mode==9){
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                !driver.activate_prepared(attempt,3000,10000,init)&&driver.fd()==fd,
+                "owned mode requires an admitted and acknowledged candidate");
+        }else if(identity_mode==10){
+            fields.beta[0]^=1;
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
+                "substituted beta after ACK closes attempt");
+        }else if(identity_mode==7){
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
                 "configured modern profile refuses legacy negotiation and closes");
         }else if(identity_mode==3){
@@ -491,5 +499,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

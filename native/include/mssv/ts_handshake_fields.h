@@ -123,12 +123,14 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
 }
 // Narrow initial single-datagram negotiation profile. The dummy EAX
 // key is public: a decoded command is only an untrusted candidate.
-// Fragmented/compressed negotiation and reliable bootstrap ACK/counter
-// handoff require separate integration. Never use as a session fallback.
+// Fragmented/compressed negotiation requires separate integration.
+// This provisional profile uses the normal 500-byte wire bound.
+// Never use as a session fallback.
 namespace handshake_detail {
 [[nodiscard]] inline std::optional<std::string_view> open_initial_command(
     std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
 {
+    if(raw.size()>normal_outgoing_limit)return std::nullopt;
     const auto packet=parse_datagram(Direction::server_to_client,raw);
     if(!packet||packet->header.type!=Type::command||packet->header.packet_id!=0||
         (packet->header.flags!=0&&packet->header.flags!=static_cast<std::uint8_t>(Flag::new_protocol))||

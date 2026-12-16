@@ -73,6 +73,9 @@ void handshake_fields()
         expect(size&&!decode_initial_negotiation(std::span{raw}.first(*size),scratch,fields)&&
             fields.omega_size==0,"reject wrong initial header");
     }
+    std::array<std::uint8_t,normal_outgoing_limit+1> oversized_wire{};
+    expect(!decode_initial_negotiation(oversized_wire,scratch,fields)&&fields.omega_size==0,
+        "oversized initial datagram rejected");
     const auto modern_size=seal(Header{0,0,Type::command,static_cast<std::uint8_t>(Flag::new_protocol)},modern);
     expect(modern_size&&decode_initial_negotiation(std::span{raw}.first(*modern_size),scratch,m)&&
         m.license_size==1&&!decode_initial_negotiation(std::span{raw}.first(*modern_size),scratch,fields),
