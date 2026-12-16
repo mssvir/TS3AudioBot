@@ -1,5 +1,6 @@
 #include "mssv/opus_stream.h"
 #include "mssv/ts_voice_decoder_pool.h"
+#include "mssv/ts_voice_mix_session.h"
 #include <opus.h>
 
 #include <algorithm>
@@ -165,6 +166,42 @@ void voice_decoder_pool()
     expect(pool.close(1)&&!pool.begin(1)&&pool.begin(2)&&pool.size()==0&&
         pool.decode(1,voice,7,pcm).status==R::stale_epoch,"session isolation");
 }
+
+void voice_mix_session()
+{
+    using namespace mssv::ts;
+    using R=VoiceMixInput;
+    int error=OPUS_OK;
+    Encoder encoder(opus_encoder_create(48000,1,OPUS_APPLICATION_VOIP,&error),opus_encoder_destroy);
+    expect(encoder&&error==OPUS_OK,"mix fixture encoder");
+    std::array<opus_int16,960> input{};
+    for(std::size_t i=0;i<input.size();++i)
+        input[i]=static_cast<opus_int16>(static_cast<int>(i%100)*100-5000);
+    std::array<uint8_t,MSSV_OPUS_PACKET_CAPACITY> packet{};
+    const auto n=opus_encode(encoder.get(),input.data(),960,packet.data(),packet.size());
+    expect(n>0,"mix fixture packet");
+    IncomingVoiceView voice{0,1,VoiceCodec::opus_voice,false,
+        std::span<const uint8_t>(packet).first(static_cast<std::size_t>(n))};
+    VoiceMixSession<2,2048> session;
+    std::array<uint8_t,MSSV_OPUS_DECODE_PCM_CAPACITY> scratch{},out{};
+    expect(session.push(1,voice,0,scratch)==R::stale_epoch&&session.begin(1)&&
+        !session.begin(2),"mix epoch");
+    expect(session.push(1,voice,1,scratch)==R::queued&&session.size()==1,"decode to mixer");
+    const auto expected=scratch;
+    expect(session.pull(1,std::span{out}.first(3840))==3840&&
+        std::equal(expected.begin(),expected.begin()+3840,out.begin()),"single sender PCM parity");
+    expect(session.push(1,voice,2,scratch)==R::queued&&session.push(1,voice,3,scratch)==R::queued&&
+        session.push(1,voice,4,scratch)==R::overflow,"bounded ring, drop whole decoded frame");
+    voice.sender_id=2;
+    expect(session.push(1,voice,5,scratch)==R::queued&&session.size()==2,"second sender");
+    voice.sender_id=3;
+    expect(session.push(1,voice,6,scratch)==R::capacity&&session.size()==2,"shared capacity");
+    expect(session.expire(1,7,4)==1&&session.size()==1,"overflow does not refresh idle");
+    expect(!session.remove(2,2)&&session.remove(1,2)&&session.pull(1,out)==0,"prune queued PCM with decoder");
+    expect(session.push(1,voice,8,scratch)==R::queued&&session.close(1)&&
+        !session.pull(1,out)&&!session.begin(1)&&session.begin(2)&&session.pull(2,out)==0&&
+        session.push(1,voice,9,scratch)==R::stale_epoch,"teardown and stale data isolation");
+}
 }
 
 int main()
@@ -177,6 +214,7 @@ int main()
         expect(mssv_opus_create(3, 32000, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid channels");
         expect(mssv_opus_create(2, 0, &raw) == MSSV_OPUS_BAD_ARGUMENT && !raw, "invalid bitrate");
         voice_decoder_pool();
+        voice_mix_session();
         compare_decode(1);
         compare_decode(2);
         mssv_opus_decoder* bad_decoder=nullptr;
