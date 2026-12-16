@@ -27,6 +27,8 @@ public:
     explicit UdpCommandDriver(std::span<char> body_storage,bool keepalive=false) noexcept
         :session_(body_storage,keepalive){}
     [[nodiscard]] int fd() const noexcept {return socket_.fd();}
+    // Transport attempt is distinct from the authenticated session epoch.
+    [[nodiscard]] std::uint64_t attempt() const noexcept {return fd()>=0?attempt_:0;}
     [[nodiscard]] bool ready() const noexcept {return session_.ready();}
     [[nodiscard]] std::uint64_t epoch() const noexcept {return session_.epoch();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
@@ -36,8 +38,9 @@ public:
     [[nodiscard]] int open(const sockaddr* peer,socklen_t length) noexcept
     {
         if(session_.active())return EALREADY;
+        if(attempt_==std::numeric_limits<std::uint64_t>::max())return EOVERFLOW;
         const int error=socket_.open(peer,length);
-        if(!error){init_.reset();init_active_=init_used_=false;}
+        if(!error){++attempt_;init_.reset();init_active_=init_used_=false;clientek_accepted_=false;}
         return error;
     }
     void close_bootstrap() noexcept
@@ -151,6 +154,43 @@ public:
         if(!result)socket_.close();
         return result;
     }
+    // Send canonical clientek via the actual connected transport, once.
+    // The external owner prepares the proof with pinned modern material.
+    // Would-block leaves acceptance false; caller retries identical text.
+    [[nodiscard]] UdpSocket::Result send_clientek(std::uint64_t attempt_id,
+        std::string_view command) noexcept
+    {
+        using S=UdpSocket::State;
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_)
+            return {S::invalid,0,EBUSY};
+        ParsedCommandText p{};
+        if(!parse_command_text(command,CommandTextKind::named,p)||p.name!="clientek"||
+            p.row_count!=1||p.field_count!=2||p.option_count||
+            !((p.fields[0].key=="ek"&&p.fields[1].key=="proof")||
+              (p.fields[1].key=="ek"&&p.fields[0].key=="proof"))||
+            p.fields[0].value.empty()||p.fields[1].value.empty())
+            return {S::invalid,0,EINVAL};
+        std::array<std::uint8_t,normal_outgoing_limit> wire{};
+        const auto size=seal_bootstrap_packet(Direction::client_to_server,
+            Header{1,0,Type::command,static_cast<std::uint8_t>(Flag::new_protocol)},
+            {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},wire);
+        if(!size)return {S::invalid,0,EINVAL};
+        const auto result=bootstrap_send(std::span{wire}.first(*size));
+        if(result.state==S::ok)clientek_accepted_=true;
+        return result;
+    }
+    // Preferred attempt-checked handoff. No external send attestation.
+    // The owner still must prepare keys for this exact attempt.
+    [[nodiscard]] std::optional<std::uint64_t> activate_pending(std::uint64_t attempt_id,
+        PendingSessionKeys& pending,std::uint64_t now,std::uint64_t deadline,
+        std::string_view clientinit) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||!pending.ready())
+            return std::nullopt;
+        if((pending.mode()==ClientHandshakeMode::modern)!=clientek_accepted_)
+            return std::nullopt;
+        return begin_pending(pending,clientek_accepted_,now,deadline,clientinit);
+    }
     // Explicit one-shot key handoff. The owner must bind pending keys to
     // this endpoint and attempt, and attest actual clientek acceptance in
     // modern mode. Application readiness still requires EAX initserver.
@@ -244,7 +284,8 @@ private:
     }
     UdpSocket socket_;
     InitWireExchange init_;
-    bool init_active_=false,init_used_=false;
+    std::uint64_t attempt_=0;
+    bool init_active_=false,init_used_=false,clientek_accepted_=false;
     ClientCommandSession<SendCapacity,AckCapacity> session_;
 };
 } // namespace mssv::ts

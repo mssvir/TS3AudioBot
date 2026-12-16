@@ -72,6 +72,58 @@ void loopback_init_exchange()
         driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
         driver.fd()==-1,"terminal deadline closes bootstrap");
 }
+void modern_transport_handoff()
+{
+    using S=UdpSocket::State;
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"modern peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"modern bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"modern address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==1,
+        "first transport attempt");
+    driver.close_bootstrap();
+    expect(driver.attempt()==0&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
+        driver.attempt()==2,"fresh transport attempt");
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    PendingSessionKeys pending;
+    expect(pending.initialize(alpha,beta,shared),"synthetic modern inputs");
+    const std::string_view init="clientinit client_nickname=bot";
+    const std::string_view ek="clientek ek=AAAA proof=AQ==";
+    expect(!driver.activate_pending(2,pending,0,100,init)&&pending.ready(),
+        "modern activation requires transport acceptance");
+    expect(driver.send_clientek(1,ek).state==S::invalid&&
+        driver.send_clientek(2,"clientek ek=AAAA").state==S::invalid,
+        "stale attempt and malformed command");
+    expect(driver.send_clientek(2,ek).state==S::ok&&
+        driver.send_clientek(2,ek).state==S::invalid,"one accepted clientek");
+    readable(peer.fd);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    auto n=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(n>0,"clientek datagram");
+    const auto decoded=open_bootstrap_packet(Direction::client_to_server,
+        std::span{raw}.first(static_cast<std::size_t>(n)),scratch);
+    expect(decoded&&decoded->header.packet_id==1&&decoded->header.type==Type::command&&
+        std::string_view(reinterpret_cast<const char*>(scratch.data()),decoded->size)==ek,
+        "exact bootstrap clientek wire");
+    expect(!driver.activate_pending(1,pending,0,100,init)&&pending.ready()&&
+        driver.activate_pending(2,pending,0,100,init)==1&&!pending.ready()&&!driver.ready(),
+        "attempt-checked modern activation");
+    expect(driver.poll_send(1,1)==ReliablePoll::sent,"modern clientinit sent");
+    readable(peer.fd);n=recv(peer.fd,raw.data(),raw.size(),0);
+    CryptoMaterial server;
+    expect(n>0&&server.initialize(alpha,beta,shared),"modern material");
+    const auto opened=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(n)),scratch);
+    expect(opened&&opened->header.packet_id==2&&opened->header.type==Type::command,
+        "modern counter continues after clientek");
+    expect(driver.close(1)&&driver.attempt()==0,"close modern endpoint");
+}
 void loopback_command_session()
 {
     using I=UdpCommandInput;using P=ReliablePoll;using O=SessionGateOutput;
@@ -164,5 +216,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();modern_transport_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
