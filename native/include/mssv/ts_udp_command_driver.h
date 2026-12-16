@@ -7,6 +7,8 @@
 #include "mssv/ts_pending_keys.h"
 #include "mssv/ts_clientek_exchange.h"
 #include "mssv/ts_modern_key.h"
+#include "mssv/ts_handshake_fields.h"
+#include <openssl/rand.h>
 
 namespace mssv::ts {
 struct UdpInitInput {
@@ -42,7 +44,7 @@ public:
         if(session_.active())return EALREADY;
         if(attempt_==std::numeric_limits<std::uint64_t>::max())return EOVERFLOW;
         const int error=socket_.open(peer,length);
-        if(!error){++attempt_;init_.reset();clientek_.reset();owned_pending_.reset();init_active_=init_used_=false;clientek_accepted_=false;}
+        if(!error){++attempt_;init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
         return error;
     }
     void close_bootstrap() noexcept
@@ -119,6 +121,28 @@ public:
         if(!init_.check_time(now)){abort_init();return false;}
         return init_.prepare_reply(command,now);
     }
+    // Generate the Init1 alpha inside the current transport and serialize
+    // the same identity that must subsequently derive/sign the session.
+    // No raw alpha accessor. The peer must echo the legacy alpha; modern
+    // preparation must use these same inputs. Randomness failure is terminal.
+    [[nodiscard]] bool prepare_identity_reply(std::uint64_t attempt_id,
+        const Identity& identity,InitTime now) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!init_active_||identity_reply_)return false;
+        if(!init_.check_time(now)){abort_init();return false;}
+        if(init_.phase()!=InitPhase::solution_ready)return false;
+        std::array<char,init_client_payload_limit-init_reply_prefix_size> command{};
+        if(!identity.public_point(init_identity_)||
+            RAND_bytes(init_alpha_.data(),static_cast<int>(init_alpha_.size()))!=1){
+            abort_init();return false;
+        }
+        const auto size=build_clientinitiv_command(identity,init_alpha_,command);
+        if(!size||!init_.prepare_reply(
+            {reinterpret_cast<const std::uint8_t*>(command.data()),*size},now)){
+            abort_init();return false;
+        }
+        identity_reply_=true;return true;
+    }
     // End Init1 retries after actual step4 acceptance. External owner now
     // drives key negotiation on this same fd under its own deadline.
     // No identity proof or session activation is implied by this handoff.
@@ -131,7 +155,7 @@ public:
     }
     [[nodiscard]] UdpSocket::Result bootstrap_send(std::span<const std::uint8_t> raw) noexcept
     {
-        if(session_.active()||init_active_||clientek_.active()||owned_pending_.ready())
+        if(session_.active()||init_active_||clientek_.active()||owned_pending_.ready()||identity_reply_)
             return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.send(raw);
         if(result.state==UdpSocket::State::failed)abort_init();
@@ -152,10 +176,8 @@ public:
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
         std::string_view clientinit) noexcept
     {
-        if(fd()<0||session_.active()||init_active_||clientek_.active()||owned_pending_.ready())return std::nullopt;
-        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
-        if(!result)abort_init();
-        return result;
+        if(fd()<0||session_.active()||init_active_||clientek_.active()||owned_pending_.ready()||identity_reply_)return std::nullopt;
+        return activate_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
     }
     // Legacy preparation directly into this transport's private one-shot
     // storage. The callback validates the peer and derives fresh inputs;
@@ -166,9 +188,23 @@ public:
     [[nodiscard]] bool prepare_pending(std::uint64_t attempt_id,Prepare&& prepare) noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||
-            clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
+            clientek_.active()||clientek_accepted_||owned_pending_.ready()||identity_reply_)return false;
         if(!prepare(owned_pending_)||owned_pending_.mode()!=ClientHandshakeMode::legacy){
             owned_pending_.reset();return false;
+        }
+        return true;
+    }
+    // Preferred legacy negotiation following the identity-owned Init1.
+    // Trust must be provisioned independently of the untrusted wire fields.
+    [[nodiscard]] bool prepare_legacy_from_init(std::uint64_t attempt_id,
+        const Identity& identity,const PublicPoint& pinned,
+        const LegacyHandshakeFields& fields) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!identity_reply_||session_.active()||
+            init_active_||clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
+        if(!same_init_identity(identity)||
+            !prepare_pinned_legacy_session(identity,init_alpha_,pinned,fields,owned_pending_)){
+            abort_init();return false;
         }
         return true;
     }
@@ -188,6 +224,10 @@ public:
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||
             clientek_.active()||clientek_accepted_||owned_pending_.ready()||
             deadline<=now||deadline-now>ClientEkExchange::max_duration_ms)return false;
+        if(identity_reply_&&(!same_init_identity(identity)||alpha.size()!=init_alpha_.size()||
+            !std::equal(alpha.begin(),alpha.end(),init_alpha_.begin()))){
+            temporary.reset();abort_init();return false;
+        }
         ClientEkProof proof{};
         std::array<char,320> command{};
         if(!prepare_modern_session(temporary,identity,pinned_point,presented_der,license,
@@ -201,6 +241,24 @@ public:
         }
         return true;
     }
+    // No externally supplied alpha for the preferred identity-owned path.
+    [[nodiscard]] bool prepare_modern_from_init(std::uint64_t attempt_id,
+        std::uint64_t now,std::uint64_t deadline,TemporaryKey& temporary,
+        const Identity& identity,const PublicPoint& pinned,
+        const ModernHandshakeFields& fields,std::uint64_t unix_seconds) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!identity_reply_||init_active_||
+            session_.active()||clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
+        if(!fields.omega_size||fields.omega_size>fields.omega.size()||
+            !fields.license_size||fields.license_size>fields.license.size()||
+            !fields.proof_size||fields.proof_size>fields.proof.size()){
+            temporary.reset();abort_init();return false;
+        }
+        return prepare_modern_and_stage(attempt_id,now,deadline,temporary,identity,pinned,
+            std::span{fields.omega}.first(fields.omega_size),
+            std::span{fields.license}.first(fields.license_size),
+            std::span{fields.proof}.first(fields.proof_size),unix_seconds,init_alpha_,fields.beta);
+    }
     [[nodiscard]] std::optional<std::uint64_t> activate_prepared(std::uint64_t attempt_id,
         std::uint64_t now,std::uint64_t deadline,std::string_view clientinit) noexcept
     {return activate_pending(attempt_id,owned_pending_,now,deadline,clientinit);}
@@ -209,7 +267,7 @@ public:
         std::uint64_t deadline,std::string_view command) noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_||
-            owned_pending_.ready())
+            owned_pending_.ready()||identity_reply_)
             return false;
         return clientek_.stage(attempt_id,now,deadline,command);
     }
@@ -230,7 +288,7 @@ public:
         std::string_view command) noexcept
     {
         using S=UdpSocket::State;
-        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_||clientek_.active()||owned_pending_.ready())
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_||clientek_.active()||owned_pending_.ready()||identity_reply_)
             return {S::invalid,0,EBUSY};
         ParsedCommandText p{};
         if(!parse_command_text(command,CommandTextKind::named,p)||p.name!="clientek"||
@@ -255,7 +313,7 @@ public:
         std::string_view clientinit) noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||!pending.ready()||
-            (owned_pending_.ready()&& &pending!=&owned_pending_))
+            ((owned_pending_.ready()||identity_reply_)&& &pending!=&owned_pending_))
             return std::nullopt;
         if(clientek_.active()){
             if(pending.mode()!=ClientHandshakeMode::modern)return std::nullopt;
@@ -277,14 +335,14 @@ public:
         std::string_view clientinit) noexcept
     {
         if(fd()<0||session_.active()||init_active_||clientek_.active()||!pending.ready()||
-            (owned_pending_.ready()&& &pending!=&owned_pending_))return std::nullopt;
+            ((owned_pending_.ready()||identity_reply_)&& &pending!=&owned_pending_))return std::nullopt;
         return pending.consume([&](ClientHandshakeMode mode,
             std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
             std::span<const std::uint8_t> shared) noexcept -> std::optional<std::uint64_t> {
             if((mode==ClientHandshakeMode::modern)!=clientek_sent){
                 abort_init();return std::nullopt;
             }
-            return begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
+            return activate_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
         });
     }
     [[nodiscard]] bool close(std::uint64_t id) noexcept
@@ -350,8 +408,21 @@ public:
         return result;
     }
 private:
+    [[nodiscard]] bool same_init_identity(const Identity& identity) const noexcept
+    {PublicPoint point{};return identity.public_point(point)&&point==init_identity_;}
+    void clear_identity_reply() noexcept
+    {OPENSSL_cleanse(init_alpha_.data(),init_alpha_.size());init_identity_.fill(0);identity_reply_=false;}
+    [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
+        std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
+        std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
+        std::string_view clientinit) noexcept
+    {
+        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
+        if(!result)abort_init();else clear_identity_reply();
+        return result;
+    }
     void abort_init() noexcept
-    {init_.reset();clientek_.reset();owned_pending_.reset();init_active_=false;clientek_accepted_=false;socket_.close();}
+    {init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=false;clientek_accepted_=false;socket_.close();}
     [[nodiscard]] bool matches(std::uint64_t id) const noexcept
     {return fd()>=0&&session_.active()&&id==epoch();}
     static WireSend send_wire(void* context,std::span<const std::uint8_t> raw) noexcept
@@ -365,6 +436,9 @@ private:
     InitWireExchange init_;
     ClientEkExchange clientek_;
     PendingSessionKeys owned_pending_;
+    InitAlpha init_alpha_{};
+    PublicPoint init_identity_{};
+    bool identity_reply_=false;
     std::uint64_t attempt_=0;
     bool init_active_=false,init_used_=false,clientek_accepted_=false;
     ClientCommandSession<SendCapacity,AckCapacity> session_;

@@ -11,7 +11,7 @@ void readable(int fd)
 {
     pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
 }
-void loopback_init_exchange()
+void loopback_init_exchange(unsigned identity_mode=0)
 {
     using namespace std::chrono_literals;
     using P=ReliablePoll;using I=InitInput;using S=UdpSocket::State;
@@ -29,6 +29,7 @@ void loopback_init_exchange()
     std::array<std::uint8_t,receive_buffer_limit> raw{};
     std::array<std::uint8_t,normal_outgoing_limit> wire{};
     sockaddr_in client{};socklen_t client_len=sizeof(client);
+    InitAlpha wire_alpha{};
     const auto read_step=[&](std::uint8_t step){
         readable(peer.fd);
         const auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,
@@ -37,6 +38,13 @@ void loopback_init_exchange()
         const auto packet=open_init1_packet(Direction::client_to_server,
             std::span{raw}.first(static_cast<std::size_t>(n)));
         expect(packet&&packet->payload.size()>=5&&packet->payload[4]==step,"init step");
+        if(step==4&&identity_mode){
+            const auto payload=packet->payload.subspan(init_reply_prefix_size);
+            ParsedCommandText p{};
+            expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()),
+                "clientinitiv",4,p)&&handshake_detail::decode(handshake_detail::field(p,"alpha"),wire_alpha)==wire_alpha.size(),
+                "identity-owned alpha from actual step4");
+        }
     };
     const auto reply=[&](std::span<const std::uint8_t> payload){
         const auto n=seal_init1_packet(Direction::server_to_client,
@@ -57,7 +65,12 @@ void loopback_init_exchange()
     expect(driver.receive_init_one(start+2s,raw).protocol==I::accepted&&
         driver.advance_init(3,start+2s).status==ChallengeStatus::complete,"puzzle complete");
     const std::array<std::uint8_t,3> cmd{'a','b','c'};
-    expect(driver.prepare_init_reply(cmd,start+2s)&&!driver.finish_init(start+2s)&&
+    Identity identity;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    if(identity_mode)expect(identity.import_scalar(scalar),"identity fixture");
+    const bool prepared=identity_mode?driver.prepare_identity_reply(driver.attempt(),identity,start+2s):
+        driver.prepare_init_reply(cmd,start+2s);
+    expect(prepared&&!driver.finish_init(start+2s)&&
         driver.poll_init_send(start+2s)==P::sent,"step4 accepted");read_step(4);
     const std::array<std::uint8_t,1> next{42};
     expect(sendto(peer.fd,next.data(),next.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==1,
@@ -67,6 +80,45 @@ void loopback_init_exchange()
         driver.finish_init(start+3s)&&driver.fd()==fd&&
         !driver.begin_init(1,3,start+3s,start+10s)&&
         driver.bootstrap_receive(raw).size==1&&raw[0]==42,"handoff preserves socket and next packet");
+    if(identity_mode){
+        Identity server;
+        scalar.back()=2;
+        PublicPoint pin{};
+        LegacyHandshakeFields fields{};
+        expect(server.import_scalar(scalar)&&server.public_point(pin),"legacy server fixture");
+        const auto size=server.public_der(fields.omega);
+        expect(size.has_value(),"legacy public DER");
+        fields.omega_size=*size;fields.alpha=wire_alpha;fields.beta.fill(7);
+        const auto attempt=driver.attempt();
+        const std::string_view init="clientinit client_nickname=bot";
+        const std::array<std::uint8_t,20> shared{};
+        expect(driver.bootstrap_send(next).state==S::invalid&&
+            !driver.begin_trusted(ClientHandshakeMode::legacy,0,100,wire_alpha,fields.beta,shared,init)&&
+            !driver.prepare_pending(attempt,[&](PendingSessionKeys& keys) noexcept {
+                return keys.initialize(wire_alpha,fields.beta,shared);
+            })&&!driver.prepare_legacy_from_init(attempt+1,identity,pin,fields),
+            "identity-owned reply excludes external handoff");
+        if(identity_mode==2){
+            fields.alpha[0]^=1;
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields)&&driver.fd()<0,
+                "wrong echoed alpha closes endpoint");
+        }else{
+            expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields)&&
+                driver.activate_prepared(attempt,0,100,init)==1&&!driver.ready()&&
+                driver.poll_send(1,1)==P::sent,"legacy negotiation uses emitted alpha");
+            readable(peer.fd);
+            const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+            PublicPoint client_point{};SharedSecret secret{};
+            CryptoMaterial material;
+            expect(n>0&&identity.public_point(client_point)&&server.legacy_shared_secret(client_point,secret)&&
+                material.initialize(wire_alpha,fields.beta,secret),"server reference key");
+            const auto opened=open_encrypted_packet(material,Direction::client_to_server,0,
+                std::span{raw}.first(static_cast<std::size_t>(n)),wire);
+            expect(opened&&opened->header.packet_id==1&&opened->header.type==Type::command,
+                "clientinit uses reference negotiated key");
+            expect(driver.close(1),"legacy identity session close");
+        }
+    }
     driver.close_bootstrap();
     expect(driver.fd()==-1&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
         driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
@@ -322,5 +374,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
