@@ -6,6 +6,7 @@
 #include "mssv/ts_init_wire.h"
 #include "mssv/ts_pending_keys.h"
 #include "mssv/ts_clientek_exchange.h"
+#include "mssv/ts_modern_key.h"
 
 namespace mssv::ts {
 struct UdpInitInput {
@@ -130,7 +131,8 @@ public:
     }
     [[nodiscard]] UdpSocket::Result bootstrap_send(std::span<const std::uint8_t> raw) noexcept
     {
-        if(session_.active()||init_active_||clientek_.active())return {UdpSocket::State::invalid,0,EBUSY};
+        if(session_.active()||init_active_||clientek_.active()||owned_pending_.ready())
+            return {UdpSocket::State::invalid,0,EBUSY};
         const auto result=socket_.send(raw);
         if(result.state==UdpSocket::State::failed)abort_init();
         return result;
@@ -155,7 +157,7 @@ public:
         if(!result)abort_init();
         return result;
     }
-    // Prefer preparing directly into this transport's private one-shot
+    // Legacy preparation directly into this transport's private one-shot
     // storage. The callback validates the peer and derives fresh inputs;
     // it must not throw, retain the reference or reenter the driver.
     // Failed preparation wipes partial inputs. Closing or reopening the
@@ -165,8 +167,37 @@ public:
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||
             clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
-        if(!prepare(owned_pending_)||!owned_pending_.ready()){
+        if(!prepare(owned_pending_)||owned_pending_.mode()!=ClientHandshakeMode::legacy){
             owned_pending_.reset();return false;
+        }
+        return true;
+    }
+    // Modern path (requires the optional libsodium backend when used).
+    // Derive the inputs and sign the matching proof in the same operation,
+    // then seal that exact command privately. No caller-supplied clientek
+    // text, independent proof substitution, or downgrade on failure.
+    // The caller supplies the independently provisioned pin, trusted Unix
+    // time and fresh alpha from this attempt's Init1 exchange.
+    [[nodiscard]] bool prepare_modern_and_stage(std::uint64_t attempt_id,
+        std::uint64_t now,std::uint64_t deadline,TemporaryKey& temporary,
+        const Identity& identity,std::span<const std::uint8_t,65> pinned_point,
+        std::span<const std::uint8_t> presented_der,std::span<const std::uint8_t> license,
+        std::span<const std::uint8_t> server_proof,std::uint64_t unix_seconds,
+        std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||
+            clientek_.active()||clientek_accepted_||owned_pending_.ready()||
+            deadline<=now||deadline-now>ClientEkExchange::max_duration_ms)return false;
+        ClientEkProof proof{};
+        std::array<char,320> command{};
+        if(!prepare_modern_session(temporary,identity,pinned_point,presented_der,license,
+            server_proof,unix_seconds,alpha,beta,owned_pending_,proof)){
+            abort_init();return false;
+        }
+        const auto size=build_clientek_command(proof,command);
+        if(!size||!clientek_.stage(attempt_id,now,deadline,
+            std::string_view(command.data(),*size))){
+            abort_init();return false;
         }
         return true;
     }
@@ -178,7 +209,7 @@ public:
         std::uint64_t deadline,std::string_view command) noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||clientek_accepted_||
-            (owned_pending_.ready()&&owned_pending_.mode()!=ClientHandshakeMode::modern))
+            owned_pending_.ready())
             return false;
         return clientek_.stage(attempt_id,now,deadline,command);
     }

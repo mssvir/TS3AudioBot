@@ -3,6 +3,11 @@
 #include "mssv/ts_crypto.h"
 #include "mssv/ts_identity.h"
 #include "mssv/ts_pending_keys.h"
+#ifdef __linux__
+#include "mssv/ts_udp_command_driver.h"
+#include "mssv/ts_handshake_fields.h"
+#include <poll.h>
+#endif
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -139,6 +144,67 @@ void exercise()
     })==1&&!handoff.ready()&&
         handed.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
         actual.key==wanted.key&&actual.nonce==wanted.nonce,"handoff material matches reference");
+#ifdef __linux__
+    // Exercise the same signed fixture through an actual connected UDP
+    // transport. The proof and key material cannot be staged separately.
+    struct Fd {int fd;~Fd(){if(fd>=0)(void)::close(fd);}};
+    Fd udp_peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(udp_peer.fd>=0,"modern owned socket");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(udp_peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"modern owned bind");
+    socklen_t address_size=sizeof(address);
+    expect(getsockname(udp_peer.fd,reinterpret_cast<sockaddr*>(&address),&address_size)==0,
+        "modern owned address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    const auto stage=[&](std::uint64_t attempt,std::uint64_t now,std::uint64_t deadline){
+        return driver.prepare_modern_and_stage(attempt,now,deadline,client,client_identity,
+            pin,presented,license,server_proof,license_epoch+1,alpha,beta);
+    };
+    const std::string_view init="clientinit client_nickname=bot";
+    expect(driver.open(endpoint,address_size)==0&&client.import_clamped(scalar)&&
+        !stage(2,0,100)&&client.ready()&&stage(1,0,100)&&!client.ready(),
+        "modern owned preparation matches attempt");
+    expect(!driver.stage_clientek(1,0,100,"clientek ek=AAAA proof=AQ==")&&
+        driver.bootstrap_send(alpha).state==UdpSocket::State::invalid&&
+        !driver.activate_prepared(1,0,100,init),"modern proof cannot be substituted or activated early");
+    expect(driver.poll_clientek(1,0)==ReliablePoll::sent,"modern owned wire acceptance");
+    pollfd poller{udp_peer.fd,POLLIN,0};
+    expect(poll(&poller,1,1000)==1&&(poller.revents&POLLIN),"modern owned proof readable");
+    std::array<std::uint8_t,receive_buffer_limit> raw{},plain{};
+    const auto received=recv(udp_peer.fd,raw.data(),raw.size(),0);
+    expect(received>0,"modern owned proof datagram");
+    const auto decoded=open_bootstrap_packet(Direction::client_to_server,
+        std::span{raw}.first(static_cast<std::size_t>(received)),plain);
+    ParsedCommandText parsed{};
+    expect(decoded&&decoded->header.packet_id==1&&decoded->header.type==Type::command&&
+        handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(plain.data()),decoded->size),
+            "clientek",2,parsed),"modern owned proof command");
+    LicenseKey wire_key{};
+    std::array<std::uint8_t,72> wire_proof{};
+    const auto wire_size=handshake_detail::decode(handshake_detail::field(parsed,"proof"),wire_proof);
+    transcript.back()^=1; // restore exact beta from the earlier tamper check
+    expect(handshake_detail::decode(handshake_detail::field(parsed,"ek"),wire_key)==wire_key.size()&&
+        wire_key==point&&wire_size&&*wire_size&&
+        Identity::verify(client_point,transcript,std::span{wire_proof}.first(*wire_size)),
+        "wire proof binds this public key and beta");
+    expect(driver.activate_prepared(1,0,100,init)==1&&!driver.ready()&&
+        driver.poll_send(1,1)==ReliablePoll::sent,"modern owned session activated once");
+    poller.revents=0;
+    expect(poll(&poller,1,1000)==1&&(poller.revents&POLLIN),"modern owned init readable");
+    const auto init_bytes=recv(udp_peer.fd,raw.data(),raw.size(),0);
+    expect(init_bytes>0,"modern owned init datagram");
+    const auto opened=open_encrypted_packet(reference,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(init_bytes)),plain);
+    expect(opened&&opened->header.packet_id==2&&opened->header.type==Type::command,
+        "wire proof and negotiated material agree");
+    expect(driver.close(1)&&driver.open(endpoint,address_size)==0&&client.import_clamped(scalar),
+        "modern owned new attempt");
+    proof[0]^=1;
+    expect(!stage(2,0,100)&&!client.ready()&&driver.fd()<0,"bad proof closes attempt without downgrade");
+    proof[0]^=1;
+#endif
     expect(client.import_clamped(scalar),"new expired attempt");
     pending.reset();
     expect(!prepare(license_epoch+3,beta)&&!client.ready()&&!pending.ready()&&

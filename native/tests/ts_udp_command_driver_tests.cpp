@@ -207,13 +207,19 @@ void owned_pending_handoff()
     expect(!driver.prepare_pending(1,[&](PendingSessionKeys& keys) noexcept {
         (void)prepare(keys);return false;
     })&&calls==1,"failed preparation discards initialized keys");
+    const std::array<std::uint8_t,54> modern_beta{};
+    const std::array<std::uint8_t,64> modern_shared{};
+    expect(!driver.prepare_pending(1,[&](PendingSessionKeys& keys) noexcept {
+        return keys.initialize(alpha,modern_beta,modern_shared);
+    })&&!driver.activate_prepared(1,0,100,init),"generic preparation rejects modern inputs");
     expect(!driver.activate_prepared(1,0,100,init)&&driver.prepare_pending(1,prepare)&&
         !driver.prepare_pending(1,prepare)&&calls==2,"prepare once per live pending state");
     PendingSessionKeys external;
     expect(external.initialize(alpha,beta,shared)&&
         !driver.begin_pending(external,false,0,100,init)&&external.ready()&&
         !driver.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,init)&&
-        !driver.stage_clientek(1,0,100,"clientek ek=AAAA proof=AQ=="),
+        !driver.stage_clientek(1,0,100,"clientek ek=AAAA proof=AQ==")&&
+        driver.bootstrap_send(alpha).state==UdpSocket::State::invalid,
         "owned legacy preparation excludes external handoff and clientek");
     driver.close_bootstrap();
     expect(driver.open(endpoint,len)==0&&driver.attempt()==2&&
