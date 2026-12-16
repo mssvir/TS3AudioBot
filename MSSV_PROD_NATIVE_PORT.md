@@ -441,3 +441,7 @@ Reject overlapping input and scratch ranges before UDP consumption or authentica
 ## Passive post-key reactor readiness (source-only)
 
 Expose a side-effect-free command I/O schedule through the UDP driver: pending send/ACK or due retry requests writable readiness; future retry, hard send/ACK expiry, handshake, authenticated idle and tracked response deadlines supply the earliest independent timer. Once a retry is due, use writable readiness rather than repeatedly waking on the old retry deadline. The caller must recompute after mutations, service expired timers even without writable readiness, drain received records, and manage separate bootstrap readiness. No shared event loop, ping/pong or reconnect owner yet. UDP loopback CTest source adds pending-init, waiting-handshake, retry, hard expiry and stale-epoch cases; not executed. No production modification.
+
+## Initial handshake wire exchange (source-only)
+
+Add InitWireExchange over InitState and explicit Init1 wire codecs. Stage exact datagrams, gate each inbound phase on actual preceding send acceptance, expose writable interest plus hard deadline, and retry identical bytes with a provisional fixed one-second interval. Reject wrong prefix; no automatic restart or peer authentication. Owner still binds endpoint, supplies fresh random input, schedules bounded puzzle work, and negotiates trusted keys. Existing init state CTest gains synthetic wire, blocked/retried send, premature input, prefix, puzzle and expiry fixtures. No project build/test execution or production change.

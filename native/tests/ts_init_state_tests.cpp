@@ -1,5 +1,5 @@
 // Licensed under the Open Software License v. 3.0.
-#include "mssv/ts_init_state.h"
+#include "mssv/ts_init_wire.h"
 #include <iostream>
 #include <stdexcept>
 namespace {
@@ -56,6 +56,52 @@ void exercise()
     state.reset();expect(!state.error_code()&&state.begin(1,5,start,deadline),"reset clears error");
     expect(!state.check_time(start-1s)&&state.phase()==P::failed,"clock rollback fails");
 }
+void wire_exchange()
+{
+    using I=InitInput;using P=InitPhase;
+    const InitState::Time start{};
+    const auto deadline=start+10s;
+    InitWireExchange exchange;
+    std::array<std::uint8_t,normal_outgoing_limit> outgoing{},retry{},incoming{};
+    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;
+    const auto make_incoming=[&](std::span<const std::uint8_t> payload){
+        const auto n=seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,incoming);
+        expect(n.has_value(),"synthetic init wire");
+        return std::span<const std::uint8_t>(incoming).first(*n);
+    };
+    expect(exchange.begin(1,2,start,deadline)&&exchange.write_interest(start)&&
+        exchange.next_deadline(start)==deadline,"initial write interest");
+    const auto echo_wire=make_incoming(echo);
+    expect(exchange.receive(echo_wire,start)==I::ignored,"no echo before accepted step0");
+    const auto n=exchange.prepare_datagram(start,outgoing);
+    expect(n&&exchange.prepare_datagram(start,retry)==n&&outgoing==retry,"blocked exact retry");
+    expect(exchange.commit_send(start)&&!exchange.write_interest(start)&&
+        exchange.next_deadline(start)==start+1s,"retry deadline after accepted send");
+    expect(!exchange.prepare_datagram(start+500ms,retry),"no early retry");
+    expect(exchange.prepare_datagram(start+1s,retry)==n&&outgoing==retry&&
+        exchange.commit_send(start+1s),"exact accepted retransmission");
+    incoming[0]^=1;
+    expect(exchange.receive(echo_wire,start+2s)==I::ignored,"reject invalid init prefix");
+    incoming[0]^=1;
+    expect(exchange.receive(echo_wire,start+2s)==I::accepted&&exchange.phase()==P::waiting_challenge,
+        "valid echo stages step2");
+    std::array<std::uint8_t,init_challenge_size> challenge{};
+    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;
+    const auto challenge_wire=make_incoming(challenge);
+    expect(exchange.receive(challenge_wire,start+2s)==I::ignored,"no challenge before accepted step2");
+    expect(exchange.prepare_datagram(start+2s,outgoing)&&exchange.commit_send(start+2s)&&
+        exchange.receive(challenge_wire,start+3s)==I::accepted&&exchange.phase()==P::solving,
+        "accepted step2 and challenge");
+    expect(!exchange.write_interest(start+3s)&&exchange.advance(3,start+4s).status==
+        ChallengeStatus::complete,"solve without socket polling");
+    const std::array<std::uint8_t,3> cmd{'a','b','c'};
+    expect(exchange.prepare_reply(cmd,start+4s)&&!exchange.reply_sent()&&
+        exchange.prepare_datagram(start+4s,outgoing)&&exchange.commit_send(start+4s)&&
+        exchange.reply_sent(),"step4 actual wire acceptance");
+    expect(!exchange.check_time(deadline)&&!exchange.reply_sent()&&
+        !exchange.next_deadline(deadline),"terminal expiry clears send state");
 }
-int main(){try{exercise();std::cout<<"mssv init state tests: ok\n";return 0;}
+}
+int main(){try{exercise();wire_exchange();std::cout<<"mssv init state tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
