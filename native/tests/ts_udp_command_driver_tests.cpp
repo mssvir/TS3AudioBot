@@ -164,7 +164,7 @@ void loopback_init_exchange(unsigned identity_mode=0)
         expect(driver.owned_handshake_deadline(attempt)==10000&&
             !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
             "original deadline retained, stale timer isolated");
-        if(identity_mode==6||identity_mode==10||identity_mode==11){
+        if(identity_mode==6||identity_mode==10||identity_mode==11||identity_mode==12){
             using N=UdpNegotiationInput;
             std::array<char,108> omega{};
             const auto omega_size=server.public_base64(omega);
@@ -187,12 +187,16 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 driver.receive_owned_negotiation(attempt,3000,raw,scratch,other)==N::invalid&&
                 driver.receive_owned_negotiation(attempt,3000,raw,raw,decoded)==N::invalid,
                 "stale mode and alias do not consume candidate");
-            expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
+            if(identity_mode==12){
+                expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch)==N::candidate&&
+                    !driver.ready(),"owned decode needs no external fields");
+            }else expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
                 decoded.alpha==wire_alpha&&decoded.beta==fields.beta&&decoded.omega==fields.omega&&
                 !driver.ready(),"decode actual UDP candidate without readiness");
             expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::invalid&&
                 decoded.omega_size==0,"candidate closes initial receive lane");
-            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+            expect(!driver.prepare_owned_negotiation(attempt,3000,identity,pin,0)&&
+                !driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
                 !driver.initial_ack_schedule(attempt+1,3000)&&
                 driver.poll_initial_ack(attempt+1,10000)==P::failed&&driver.fd()==fd,
                 "key prep waits for ACK, stale ACK cannot close");
@@ -235,7 +239,7 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 const auto count=recv(peer.fd,raw.data(),raw.size(),0);
                 expect(count==ack&&count>0&&std::equal(raw.begin(),raw.begin()+count,initial_ack.begin()),
                     "retry preserves exact ACK bytes and ID");
-                expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields,4000)&&
+                expect(driver.prepare_owned_negotiation(attempt,4000,identity,pin,0)&&
                     driver.activate_prepared(attempt,4000,20000,init)==1,
                     "retransmit does not consume another counter");
                 expect(driver.close(1),"retry session close");
@@ -243,7 +247,8 @@ void loopback_init_exchange(unsigned identity_mode=0)
             }
         }
         if(identity_mode==9){
-            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+            expect(!driver.prepare_owned_negotiation(attempt,3000,identity,pin,0)&&
+                !driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
                 !driver.activate_prepared(attempt,3000,10000,init)&&driver.fd()==fd,
                 "owned mode requires an admitted and acknowledged candidate");
         }else if(identity_mode==10){
@@ -268,8 +273,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
                 "wrong echoed alpha closes endpoint");
         }else{
-            expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
-                driver.activate_prepared(attempt,3000,20000,init)==1&&!driver.ready()&&
+            const bool keys=strict?driver.prepare_owned_negotiation(attempt,3000,identity,pin,0):
+                driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000);
+            expect(keys&&driver.activate_prepared(attempt,3000,20000,init)==1&&!driver.ready()&&
                 driver.schedule(1,3000)&&driver.schedule(1,3000)->deadline_ms==10000&&
                 driver.poll_send(1,3001)==P::sent,"legacy negotiation uses emitted alpha");
             readable(peer.fd);
@@ -282,7 +288,7 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 std::span{raw}.first(static_cast<std::size_t>(n)),wire);
             expect(opened&&opened->header.packet_id==1&&opened->header.type==Type::command,
                 "clientinit uses reference negotiated key");
-            if(identity_mode==6){
+            if(identity_mode==6||identity_mode==12){
                 std::array<std::uint8_t,receive_buffer_limit> scratch{};
                 const std::string_view confirm="initserver aclid=7";
                 const auto send_confirm=[&](std::uint16_t id){
@@ -670,5 +676,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);stale_init_after_reopen();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

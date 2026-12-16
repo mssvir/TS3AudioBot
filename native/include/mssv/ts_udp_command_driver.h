@@ -272,6 +272,21 @@ public:
         std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
         ModernHandshakeFields& fields) noexcept
     {return receive_negotiation(attempt_id,now,raw,scratch,ClientHandshakeMode::modern,fields);}
+    // Preferred receive path for a connection owner that needs no borrowed
+    // negotiation fields. The configured mode selects the decoder, and
+    // only the retained bounded transcript is authoritative.
+    [[nodiscard]] UdpNegotiationInput receive_owned_negotiation(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt())return UdpNegotiationInput::stale;
+        if(!owned_mode_)return UdpNegotiationInput::invalid;
+        if(*owned_mode_==ClientHandshakeMode::legacy){
+            LegacyHandshakeFields fields{};
+            return receive_owned_negotiation(attempt_id,now,raw,scratch,fields);
+        }
+        ModernHandshakeFields fields{};
+        return receive_owned_negotiation(attempt_id,now,raw,scratch,fields);
+    }
     // Only before modern clientek staging or session activation: an exact
     // duplicate of the retained initial wire can request a retransmission.
     // No reparse, replacement, new counter or additional key preparation.
@@ -430,6 +445,35 @@ public:
             std::span{fields.omega}.first(fields.omega_size),
             std::span{fields.license}.first(fields.license_size),
             std::span{fields.proof}.first(fields.proof_size),unix_seconds,init_alpha_,fields.beta);
+    }
+    // Preferred owned preparation: no caller-supplied negotiation fields
+    // or temporary private key. The pin and wall time remain independent
+    // trusted inputs. Run this bounded crypto work off the shared reactor
+    // while preserving exclusive serialized ownership of this driver.
+    [[nodiscard]] bool prepare_owned_negotiation(std::uint64_t attempt_id,
+        std::uint64_t now,const Identity& identity,const PublicPoint& pinned,
+        std::uint64_t unix_seconds) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!owned_mode_||!identity_reply_||
+            init_active_||session_.active()||owned_pending_.ready()||
+            clientek_.active()||clientek_accepted_)return false;
+        if(!check_owned_handshake(attempt_id,now))return false;
+        if(!initial_candidate_||!initial_ack_sent_)return false;
+        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
+        const auto raw=std::span{initial_wire_}.first(initial_wire_size_);
+        if(*owned_mode_==ClientHandshakeMode::legacy){
+            LegacyHandshakeFields fields{};
+            if(!decode_initial_negotiation(raw,scratch,fields)){abort_init();return false;}
+            return prepare_legacy_from_init(attempt_id,identity,pinned,fields,now);
+        }
+        ModernHandshakeFields fields{};
+        TemporaryKey temporary;
+        if(!modern_key_available()||!decode_initial_negotiation(raw,scratch,fields)||
+            !temporary.generate()){
+            abort_init();return false;
+        }
+        const auto deadline=now+std::min(ClientEkExchange::max_duration_ms,*owned_deadline_ms_-now);
+        return prepare_modern_from_init(attempt_id,now,deadline,temporary,identity,pinned,fields,unix_seconds);
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_prepared(std::uint64_t attempt_id,
         std::uint64_t now,std::uint64_t deadline,std::string_view clientinit) noexcept
