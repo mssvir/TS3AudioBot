@@ -34,6 +34,8 @@ public:
     // changing state. Owner must bound retransmissions and call check_time.
     [[nodiscard]] std::span<const std::uint8_t> outbound() const noexcept
     {return std::span{outbound_}.first(outbound_size_);}
+    [[nodiscard]] bool time_valid(Time now) const noexcept
+    {return now>=last_time_&&now<deadline_;}
     [[nodiscard]] bool check_time(Time now) noexcept;
 private:
     void clear_work() noexcept;

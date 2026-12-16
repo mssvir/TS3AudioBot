@@ -98,7 +98,18 @@ void loopback_init_exchange(unsigned identity_mode=0)
         !driver.check_init_time(init_attempt+1,start+10s)&&
         !driver.close_bootstrap(init_attempt+1)&&driver.fd()==fd,
         "untagged and stale callbacks cannot send or expire owned exchange");
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start);
+        expect(plan&&plan->phase==UdpOwnedPhase::init1&&!plan->read_interest&&plan->write_interest&&
+            plan->deadline==start+10s&&!driver.owned_bootstrap_plan(init_attempt+1,start),
+            "initial plan writes only and rejects stale attempt");
+    }
     expect(send(start)==P::sent,"step0 sent");read_step(0);
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start);
+        expect(plan&&plan->phase==UdpOwnedPhase::init1&&plan->read_interest&&!plan->write_interest&&
+            plan->deadline==start+1s,"sent init plan waits for input or retry");
+    }
     std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;reply(echo);
     if(strict)expect(driver.receive_init_one(start+10s,raw).transport==S::invalid&&
         driver.receive_init_one(init_attempt+1,start+10s,raw).transport==S::invalid&&
@@ -112,6 +123,11 @@ void loopback_init_exchange(unsigned identity_mode=0)
         driver.advance_init(init_attempt+1,3,start+10s).status==ChallengeStatus::invalid&&
         driver.fd()==fd,"stale worker cannot expire or solve current challenge");
     expect(advance(start+2s).status==ChallengeStatus::complete,"puzzle complete");
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start+2s);
+        expect(plan&&plan->phase==UdpOwnedPhase::identity_reply&&!plan->read_interest&&
+            !plan->write_interest,"identity work is not socket readiness");
+    }
     const std::array<std::uint8_t,3> cmd{'a','b','c'};
     Identity identity;
     std::array<std::uint8_t,32> scalar{};scalar.back()=1;
@@ -121,6 +137,11 @@ void loopback_init_exchange(unsigned identity_mode=0)
         driver.prepare_init_reply(cmd,start+2s);
     expect(prepared&&!finish(start+2s)&&
         send(start+2s)==P::sent,"step4 accepted");read_step(4);
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start+2s);
+        expect(plan&&plan->phase==UdpOwnedPhase::finish_init&&!plan->read_interest&&!plan->write_interest,
+            "leave negotiation datagrams queued for finish handoff");
+    }
     const std::array<std::uint8_t,1> next{42};
     expect(sendto(peer.fd,next.data(),next.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==1,
         "queued next-phase input");
@@ -131,6 +152,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
         finish(start+3s)&&driver.fd()==fd&&
         !driver.begin_init(1,3,start+3s,start+10s),"handoff preserves socket");
     if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start+3s);
+        expect(plan&&plan->phase==UdpOwnedPhase::negotiation&&plan->read_interest&&!plan->write_interest&&
+            plan->deadline==start+10s,"owned negotiation plan");
         expect(driver.bootstrap_receive(raw).state==S::invalid&&
             driver.receive_owned_bootstrap(driver.attempt()+1,10000,raw).state==S::invalid&&
             driver.receive_owned_bootstrap(driver.attempt(),3000,std::span{raw}.first(1)).state==S::invalid,
@@ -200,6 +224,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 !driver.initial_ack_schedule(attempt+1,3000)&&
                 driver.poll_initial_ack(attempt+1,10000)==P::failed&&driver.fd()==fd,
                 "key prep waits for ACK, stale ACK cannot close");
+            const auto ack_plan=driver.owned_bootstrap_plan(attempt,start+3s);
+            expect(ack_plan&&ack_plan->phase==UdpOwnedPhase::initial_ack&&ack_plan->write_interest,
+                "initial ACK plan requests writable readiness");
             const auto ack_schedule=driver.initial_ack_schedule(attempt,3000);
             expect(ack_schedule&&ack_schedule->write_interest&&ack_schedule->deadline_ms==10000&&
                 driver.poll_initial_ack(attempt,3000)==P::sent&&
@@ -273,11 +300,22 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
                 "wrong echoed alpha closes endpoint");
         }else{
+            if(strict){
+                const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
+                expect(plan&&plan->phase==UdpOwnedPhase::prepare_keys&&!plan->write_interest,
+                    "key preparation is owner work");
+            }
             const bool keys=strict?driver.prepare_owned_negotiation(attempt,3000,identity,pin,0):
                 driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000);
+            if(strict){
+                const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
+                expect(plan&&plan->phase==UdpOwnedPhase::activate,"prepared key activation plan");
+            }
             expect(keys&&driver.activate_prepared(attempt,3000,20000,init)==1&&!driver.ready()&&
+                !driver.read_interest(1)&&!driver.owned_bootstrap_plan(attempt,start+3s)&&
                 driver.schedule(1,3000)&&driver.schedule(1,3000)->deadline_ms==10000&&
-                driver.poll_send(1,3001)==P::sent,"legacy negotiation uses emitted alpha");
+                driver.poll_send(1,3001)==P::sent&&driver.read_interest(1),
+                "legacy negotiation uses emitted alpha; reads enabled only after send");
             readable(peer.fd);
             const auto n=recv(peer.fd,raw.data(),raw.size(),0);
             PublicPoint client_point{};SharedSecret secret{};

@@ -18,6 +18,13 @@ struct UdpInitInput {
 };
 enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,duplicate,failed };
 enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,bootstrap_ack,invalid,stale,failed };
+enum class UdpOwnedPhase { init1,solve,identity_reply,finish_init,negotiation,
+    initial_ack,prepare_keys,clientek,activate,expired };
+struct UdpOwnedPlan {
+    UdpOwnedPhase phase=UdpOwnedPhase::expired;
+    bool read_interest=false,write_interest=false;
+    InitState::Time deadline{};
+};
 // Linux single-owner connected UDP adapter. The same socket is used for
 // externally driven initial bootstrap and the post-key command session.
 // Kernel endpoint filtering is NOT peer authentication. External owner
@@ -92,6 +99,57 @@ public:
         owned_mode_=mode;return true;
     }
     [[nodiscard]] InitPhase init_phase() const noexcept {return init_.phase();}
+    // Passive bootstrap plan for the configured owned path, with one
+    // steady-clock deadline domain. Recompute after each operation.
+    // solve/identity_reply/prepare_keys are explicit owner work, not
+    // POLLOUT interest; serialize and do bounded crypto off the reactor.
+    // A snapshot does not advance timers or mutate the socket.
+    [[nodiscard]] std::optional<UdpOwnedPlan> owned_bootstrap_plan(
+        std::uint64_t attempt_id,InitTime now) const noexcept
+    {
+        using P=UdpOwnedPhase;
+        if(!attempt_id||attempt_id!=attempt()||!owned_mode_||session_.active())
+            return std::nullopt;
+        if(init_active_){
+            if(!init_.time_valid(now))return UdpOwnedPlan{P::expired,false,false,now};
+            const auto deadline=init_.next_deadline(now);
+            if(!deadline)return UdpOwnedPlan{P::expired,false,false,now};
+            if(init_.reply_sent())return UdpOwnedPlan{P::finish_init,false,false,init_attempt_deadline_};
+            if(init_.phase()==InitPhase::solving)return UdpOwnedPlan{P::solve,false,false,*deadline};
+            if(init_.phase()==InitPhase::solution_ready)
+                return UdpOwnedPlan{P::identity_reply,false,false,*deadline};
+            return UdpOwnedPlan{P::init1,init_.read_interest(),init_.write_interest(now),*deadline};
+        }
+        const auto count=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        if(count<0||!owned_deadline_ms_)return UdpOwnedPlan{P::expired,false,false,now};
+        const auto ms=static_cast<std::uint64_t>(count);
+        if(ms<owned_last_ms_||ms>=*owned_deadline_ms_)
+            return UdpOwnedPlan{P::expired,false,false,now};
+        // Every bootstrap deadline below is bounded by the original
+        // steady-clock deadline, whose millisecond conversion was checked.
+        const auto time=[](std::uint64_t value){
+            using Ms=std::chrono::milliseconds;
+            return InitTime{std::chrono::duration_cast<InitTime::duration>(
+                Ms{static_cast<Ms::rep>(value)})};
+        };
+        const auto limit=time(*owned_deadline_ms_);
+        if(!initial_candidate_)return UdpOwnedPlan{P::negotiation,true,false,limit};
+        if(!initial_ack_sent_){
+            const auto ack=initial_ack_schedule(attempt_id,ms);
+            return ack?UdpOwnedPlan{P::initial_ack,true,ack->write_interest,
+                time(ack->deadline_ms.value_or(*owned_deadline_ms_))}:
+                UdpOwnedPlan{P::expired,false,false,now};
+        }
+        if(clientek_.active()){
+            const auto ek=clientek_.schedule(attempt_id,ms);
+            if(!ek)return UdpOwnedPlan{P::expired,false,false,now};
+            const auto due=time(ek->deadline_ms.value_or(*owned_deadline_ms_));
+            if(!ek->write_interest&&due<=now)return UdpOwnedPlan{P::expired,false,false,now};
+            if(clientek_.accepted())return UdpOwnedPlan{P::activate,false,false,limit};
+            return UdpOwnedPlan{P::clientek,false,ek->write_interest,due};
+        }
+        return UdpOwnedPlan{owned_pending_.ready()?P::activate:P::prepare_keys,false,false,limit};
+    }
     // Untagged compatibility methods cannot service an explicitly owned
     // exchange. Reactor callbacks use the captured attempt, not a fresh
     // attempt() lookup when an old event happens to arrive.
@@ -573,6 +631,8 @@ public:
     }
     // Post-key readiness only; external bootstrap has separate timers.
     // Do not register POLLOUT unconditionally for a UDP socket.
+    [[nodiscard]] bool read_interest(std::uint64_t id) const noexcept
+    {return matches(id)&&session_.read_interest();}
     [[nodiscard]] std::optional<CommandIoSchedule> schedule(std::uint64_t id,
         std::uint64_t now) const noexcept
     {return matches(id)?session_.schedule(id,now):std::nullopt;}

@@ -31,6 +31,9 @@ public:
         if(state_.check_time(now))return true;
         sent_=prepared_=false;return false;
     }
+    [[nodiscard]] bool time_valid(Time now) const noexcept {return state_.time_valid(now);}
+    [[nodiscard]] bool read_interest() const noexcept
+    {return sent_&&(phase()==InitPhase::waiting_echo||phase()==InitPhase::waiting_challenge);}
     [[nodiscard]] bool write_interest(Time now) const noexcept
     {return now<deadline_&&!state_.outbound().empty()&&now>=retry_at_;}
     // Due sends use writable readiness; the hard deadline remains armed.
