@@ -30,26 +30,21 @@ template<typename T>
     return value;
 }
 }
-// Parse one notification, not a command response. Require a nonzero
-// client ID and the target channel for enter/move. Other fields remain
-// optional; leave can represent disconnection with no visible target.
-// Unknown well-formed fields are ignored. No client table mutation.
-[[nodiscard]] inline std::optional<ClientEventView> parse_client_event(
-    std::string_view wire) noexcept
+namespace client_event_detail {
+[[nodiscard]] inline std::optional<ClientEventKind> kind(NotificationKind notification) noexcept
 {
-    ParsedCommandText parsed{};
-    const auto classified=classify_incoming_command(wire,parsed);
-    if(classified.kind!=IncomingCommandKind::notification||parsed.row_count!=1)
-        return std::nullopt;
-    ClientEventView result{};
-    switch(classified.notification){
-    case NotificationKind::ClientEnterView:result.kind=ClientEventKind::enter;break;
-    case NotificationKind::ClientLeftView:result.kind=ClientEventKind::leave;break;
-    case NotificationKind::ClientMoved:result.kind=ClientEventKind::move;break;
+    switch(notification){
+    case NotificationKind::ClientEnterView:return ClientEventKind::enter;
+    case NotificationKind::ClientLeftView:return ClientEventKind::leave;
+    case NotificationKind::ClientMoved:return ClientEventKind::move;
     default:return std::nullopt;
     }
-    for(std::size_t i=0;i<parsed.field_count;++i){
-        const auto& f=parsed.fields[i];
+}
+[[nodiscard]] inline std::optional<ClientEventView> parse_fields(
+    ClientEventKind kind,std::span<const CommandField> fields) noexcept
+{
+    ClientEventView result{};result.kind=kind;
+    for(const auto& f:fields){
         if(f.key=="clid"||f.key=="invokerid"){
             const auto v=client_event_detail::decimal<std::uint16_t>(f.value);
             if(!v)return std::nullopt;
@@ -73,6 +68,46 @@ template<typename T>
     if(!result.client_id||
         (result.kind!=ClientEventKind::leave&&!result.target_channel))return std::nullopt;
     return result;
+}
+}
+// Parse one notification, not a command response. Preserve the existing
+// single-row contract; callers wanting multi-row events use the batch API.
+[[nodiscard]] inline std::optional<ClientEventView> parse_client_event(
+    std::string_view wire) noexcept
+{
+    ParsedCommandText parsed{};
+    const auto classified=classify_incoming_command(wire,parsed);
+    if(classified.kind!=IncomingCommandKind::notification||parsed.row_count!=1)
+        return std::nullopt;
+    const auto kind=client_event_detail::kind(classified.notification);
+    if(!kind)return std::nullopt;
+    return client_event_detail::parse_fields(*kind,std::span{parsed.fields}.first(parsed.field_count));
+}
+// Atomic typed batch output with managed shared leading-field semantics.
+// Reject duplicate IDs, malformed rows and insufficient caller storage.
+// Names/UIDs remain borrowed escaped views; no client table mutation.
+[[nodiscard]] inline std::optional<std::size_t> parse_client_events(
+    std::string_view wire,std::span<ClientEventView> out) noexcept
+{
+    ParsedCommandText parsed{};
+    const auto classified=classify_incoming_command(wire,parsed);
+    if(classified.kind!=IncomingCommandKind::notification||!parsed.row_count||
+        parsed.row_count>out.size())return std::nullopt;
+    const auto kind=client_event_detail::kind(classified.notification);
+    if(!kind)return std::nullopt;
+    std::array<ClientEventView,command_row_limit> staged{};
+    std::array<CommandField,command_field_limit> fields{};
+    for(std::size_t row=0;row<parsed.row_count;++row){
+        const auto n=expand_shared_command_row(parsed,row,fields);
+        if(!n)return std::nullopt;
+        const auto item=client_event_detail::parse_fields(*kind,std::span{fields}.first(*n));
+        if(!item)return std::nullopt;
+        for(std::size_t i=0;i<row;++i)
+            if(staged[i].client_id==item->client_id)return std::nullopt;
+        staged[row]=*item;
+    }
+    std::copy_n(staged.begin(),parsed.row_count,out.begin());
+    return parsed.row_count;
 }
 } // namespace mssv::ts
 #endif

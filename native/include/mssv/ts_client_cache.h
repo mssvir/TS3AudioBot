@@ -65,6 +65,31 @@ public:
         }
         return R::invalid;
     }
+
+    // Atomic single-notification batch. Keep the existing single-event
+    // API semantics; this stricter path refuses updates to an incomplete
+    // cache until resync. Snapshot cost is O(Capacity) temporary storage.
+    [[nodiscard]] ClientCacheResult apply_batch(std::uint64_t epoch,
+        std::span<const ClientEventView> events) noexcept
+    {
+        using R=ClientCacheResult;
+        if(!active_||epoch!=epoch_)return R::stale_epoch;
+        if(incomplete_)return R::invalid;
+        if(events.empty()||events.size()>command_row_limit){incomplete_=true;return R::invalid;}
+        auto staged=*this;
+        R result=R::unchanged;
+        for(std::size_t i=0;i<events.size();++i){
+            if(events[i].kind!=events.front().kind){incomplete_=true;return R::invalid;}
+            for(std::size_t j=0;j<i;++j)
+                if(events[i].client_id==events[j].client_id){incomplete_=true;return R::invalid;}
+            const auto status=staged.apply(epoch,events[i]);
+            if(status==R::invalid||status==R::capacity||status==R::missing||status==R::stale_epoch){
+                incomplete_=true;return status;
+            }
+            if(status!=R::unchanged)result=status;
+        }
+        *this=staged;return result;
+    }
     // Managed Book removes all visible clients from an unsubscribed
     // channel. Call only for an admitted channel-unsubscribe event.
     [[nodiscard]] std::optional<std::size_t> unsubscribe(std::uint64_t epoch,std::uint64_t channel) noexcept

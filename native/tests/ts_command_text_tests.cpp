@@ -484,6 +484,42 @@ void visible_client_cache()
 }
 
 
+
+void typed_client_batches()
+{
+    using K=ClientEventKind;using R=ClientCacheResult;
+    std::array<ClientEventView,3> out{};
+    expect(parse_client_events(R"(notifycliententerview cfid=0 ctid=7 clid=2 client_nickname=A\sB|clid=1 client_nickname=C)",out)==2&&
+        out[0].kind==K::enter&&out[0].client_id==2&&out[0].source_channel==0&&out[0].target_channel==7&&
+        out[0].nickname==R"(A\sB)"&&out[1].client_id==1&&out[1].target_channel==7&&out[1].nickname=="C",
+        "shared client fields and borrowed names");
+    expect(!parse_client_event("notifyclientleftview clid=1|clid=2"),"preserve single-row API");
+    expect(!parse_client_events("notifyclientleftview clid=1|clid=0",out)&&
+        !parse_client_events("notifyclientleftview clid=1|clid=1",out)&&
+        !parse_client_events("notifyclientleftview clid=1|clid=65536",out)&&
+        !parse_client_events("notifyclientleftview clid=1|clid=2",std::span{out}.first(1))&&
+        out[0].kind==K::enter&&out[0].client_id==2&&out[1].client_id==1,"atomic rejected output");
+    ClientCache<3> cache;
+    expect(cache.begin(1)&&cache.apply_batch(1,std::span{out}.first(2))==R::inserted&&
+        cache.size()==2,"batch inserts");
+    expect(parse_client_events("notifyclientmoved ctid=9 clid=1|clid=2",out)==2&&
+        cache.apply_batch(2,std::span{out}.first(2))==R::stale_epoch&&
+        cache.apply_batch(1,std::span{out}.first(2))==R::updated,"batch moves");
+    const auto moved=cache.find(1);
+    expect(moved&&moved->channel_id==9,"moved channel");
+    expect(parse_client_events("notifyclientmoved ctid=8 clid=1|clid=99",out)==2&&
+        cache.apply_batch(1,std::span{out}.first(2))==R::missing&&cache.incomplete()&&
+        cache.find(1)&&cache.find(1)->channel_id==moved->channel_id,"rollback on missing client");
+    expect(parse_client_events("notifyclientleftview clid=1|clid=2",out)==2&&
+        cache.apply_batch(1,std::span{out}.first(2))==R::invalid&&cache.size()==2,"resync required");
+    expect(cache.close(1)&&cache.begin(2)&&!cache.incomplete(),"fresh client epoch");
+    expect(parse_client_events("notifycliententerview ctid=7 clid=1|clid=2",out)==2&&
+        cache.apply_batch(2,std::span{out}.first(2))==R::inserted,"new list");
+    expect(parse_client_events("notifycliententerview ctid=7 clid=3|clid=4",out)==2&&
+        cache.apply_batch(2,std::span{out}.first(2))==R::capacity&&!cache.find(3)&&
+        cache.size()==2&&cache.incomplete(),"capacity rollback");
+}
+
 void typed_channel_events()
 {
     using K=ChannelEventKind;
@@ -648,5 +684,5 @@ void exercise()
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
