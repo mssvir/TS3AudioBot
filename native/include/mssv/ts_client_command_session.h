@@ -132,8 +132,9 @@ public:
         }
         return result;
     }
-    // Caller passes only datagrams from the bound endpoint. No bootstrap
-    // ACKs; optional cleartext control has a separate result. Only fresh admitted
+    // Caller passes only datagrams from the bound endpoint. The optional
+    // one-shot early bootstrap ACK and cleartext control are distinct from
+    // session admission. Only fresh admitted
     // command traffic or a matched fresh EAX ACK refreshes the idle clock.
     [[nodiscard]] CommandSessionInput receive(std::uint64_t id,std::uint64_t now,
         std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept

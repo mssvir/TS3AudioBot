@@ -6,6 +6,7 @@
 #include "mssv/ts_identity.h"
 #include "mssv/ts_license.h"
 #include "mssv/ts_pending_keys.h"
+#include "mssv/ts_quicklz.h"
 #include <openssl/evp.h>
 
 namespace mssv::ts {
@@ -123,7 +124,8 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
 }
 // Narrow initial single-datagram negotiation profile. The dummy EAX
 // key is public: a decoded command is only an untrusted candidate.
-// Fragmented/compressed negotiation requires separate integration.
+// Fragmented negotiation requires separate integration. A single
+// compressed datagram is decoded with a strict handshake text bound.
 // This provisional profile uses the normal 500-byte wire bound.
 // Never use as a session fallback.
 namespace handshake_detail {
@@ -133,26 +135,42 @@ namespace handshake_detail {
     if(raw.size()>normal_outgoing_limit)return std::nullopt;
     const auto packet=parse_datagram(Direction::server_to_client,raw);
     if(!packet||packet->header.type!=Type::command||packet->header.packet_id!=0||
-        (packet->header.flags!=0&&packet->header.flags!=static_cast<std::uint8_t>(Flag::new_protocol))||
+        (packet->header.flags&~(static_cast<unsigned>(Flag::new_protocol)|
+            static_cast<unsigned>(Flag::compressed)))!=0||
         packet->payload.empty())return std::nullopt;
     const auto decoded=open_bootstrap_packet(Direction::server_to_client,raw,scratch);
     if(!decoded)return std::nullopt;
     return std::string_view(reinterpret_cast<const char*>(scratch.data()),decoded->size);
 }
+// Worst case escaped base64 is twice the padded encoded size. Allow
+// enough room for the capped license, public DER, beta, proof and names;
+// never allocate based on the untrusted QuickLZ length declaration.
+inline constexpr std::size_t initial_text_limit=12288;
+template<class Fields,class Parse>
+[[nodiscard]] inline bool parse_initial_fields(std::span<const std::uint8_t> raw,
+    std::span<std::uint8_t> scratch,Fields& fields,Parse parse) noexcept
+{
+    fields={};
+    const auto text=open_initial_command(raw,scratch);
+    if(!text)return false;
+    const auto flags=raw[mac_size+header_size(Direction::server_to_client)-1];
+    if((flags&static_cast<std::uint8_t>(Flag::compressed))==0)return parse(*text,fields);
+    std::array<std::uint8_t,initial_text_limit> expanded{};
+    const auto decoded=QuickLzDecoder::decode(
+        std::span<const std::uint8_t>(scratch).first(text->size()),expanded);
+    if(decoded.status!=QuickLzDecoder::Status::ok||!decoded.size)return false;
+    return parse(std::string_view(reinterpret_cast<const char*>(expanded.data()),decoded.size),fields);
+}
 }
 [[nodiscard]] inline bool decode_initial_negotiation(std::span<const std::uint8_t> raw,
     std::span<std::uint8_t> scratch,LegacyHandshakeFields& fields) noexcept
 {
-    fields={};
-    const auto text=handshake_detail::open_initial_command(raw,scratch);
-    return text&&parse_legacy_handshake(*text,fields);
+    return handshake_detail::parse_initial_fields(raw,scratch,fields,parse_legacy_handshake);
 }
 [[nodiscard]] inline bool decode_initial_negotiation(std::span<const std::uint8_t> raw,
     std::span<std::uint8_t> scratch,ModernHandshakeFields& fields) noexcept
 {
-    fields={};
-    const auto text=handshake_detail::open_initial_command(raw,scratch);
-    return text&&parse_modern_handshake(*text,fields);
+    return handshake_detail::parse_initial_fields(raw,scratch,fields,parse_modern_handshake);
 }
 // Bind legacy ECDH to this attempt's alpha and independently provisioned
 // server P-256 point. Caller owns/wipes the secret and must still prove

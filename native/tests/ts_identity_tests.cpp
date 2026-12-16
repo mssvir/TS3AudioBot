@@ -80,6 +80,30 @@ void handshake_fields()
     expect(modern_size&&decode_initial_negotiation(std::span{raw}.first(*modern_size),scratch,m)&&
         m.license_size==1&&!decode_initial_negotiation(std::span{raw}.first(*modern_size),scratch,fields),
         "modern wire candidate with no legacy fallback");
+    std::array<std::uint8_t,1024> compressed{};
+    const auto seal_compressed=[&](std::string_view command){
+        const auto packed=QuickLzEncoder::encode(
+            {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},compressed);
+        expect(packed.status==QuickLzEncoder::Status::ok,"QuickLZ fixture");
+        return seal_bootstrap_packet(Direction::server_to_client,
+            Header{0,0,Type::command,static_cast<std::uint8_t>(
+                static_cast<unsigned>(Flag::compressed)|static_cast<unsigned>(Flag::new_protocol))},
+            std::span{compressed}.first(packed.size),raw);
+    };
+    const auto compressed_legacy=seal_compressed(legacy);
+    expect(compressed_legacy&&decode_initial_negotiation(std::span{raw}.first(*compressed_legacy),
+        scratch,fields)&&fields.alpha==alpha&&fields.omega_size!=0,
+        "compressed legacy candidate");
+    const auto compressed_modern=seal_compressed(modern);
+    expect(compressed_modern&&decode_initial_negotiation(std::span{raw}.first(*compressed_modern),
+        scratch,m)&&m.license_size==1&&m.license[0]==255&&
+        !decode_initial_negotiation(std::span{raw}.first(*compressed_modern),scratch,fields),
+        "compressed modern candidate preserves selected mode");
+    const std::array<std::uint8_t,9> excessive{0x46,9,0,0,0,1,0x30,0,0};
+    const auto excessive_size=seal_bootstrap_packet(Direction::server_to_client,
+        Header{0,0,Type::command,static_cast<std::uint8_t>(Flag::compressed)},excessive,raw);
+    expect(excessive_size&&!decode_initial_negotiation(std::span{raw}.first(*excessive_size),
+        scratch,m)&&m.omega_size==0,"reject expanded length beyond fixed bound");
 }
 void exercise()
 {
