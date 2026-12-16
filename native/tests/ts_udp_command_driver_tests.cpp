@@ -71,17 +71,47 @@ void loopback_init_exchange(unsigned identity_mode=0)
     const bool begun=strict?driver.begin_owned_init(driver.attempt(),
         identity_mode==7?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,1,start,start+10s):
         driver.begin_init(1,2,start,start+10s);
-    expect(begun&&driver.init_write_interest(start)&&
-        !driver.finish_init(start)&&driver.bootstrap_receive(raw).state==S::invalid,
+    const auto init_attempt=driver.attempt();
+    const auto interest=[&](InitState::Time now){
+        return strict?driver.init_write_interest(init_attempt,now):driver.init_write_interest(now);
+    };
+    const auto finish=[&](InitState::Time now){
+        return strict?driver.finish_init(init_attempt,now):driver.finish_init(now);
+    };
+    const auto send=[&](InitState::Time now){
+        return strict?driver.poll_init_send(init_attempt,now):driver.poll_init_send(now);
+    };
+    const auto receive=[&](InitState::Time now){
+        return strict?driver.receive_init_one(init_attempt,now,raw):driver.receive_init_one(now,raw);
+    };
+    const auto advance=[&](InitState::Time now){
+        return strict?driver.advance_init(init_attempt,3,now):driver.advance_init(3,now);
+    };
+    expect(begun&&interest(start)&&
+        !finish(start)&&driver.bootstrap_receive(raw).state==S::invalid,
         "exclusive Init1 ownership");
-    expect(driver.poll_init_send(start)==P::sent,"step0 sent");read_step(0);
+    if(strict)expect(!driver.init_write_interest(start)&&!driver.init_deadline(start)&&
+        !driver.init_deadline(init_attempt+1,start)&&
+        driver.init_deadline(init_attempt,start)==start+10s&&
+        driver.poll_init_send(start+10s)==P::failed&&
+        driver.poll_init_send(init_attempt+1,start+10s)==P::failed&&
+        !driver.check_init_time(init_attempt+1,start+10s)&&
+        !driver.close_bootstrap(init_attempt+1)&&driver.fd()==fd,
+        "untagged and stale callbacks cannot send or expire owned exchange");
+    expect(send(start)==P::sent,"step0 sent");read_step(0);
     std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;reply(echo);
-    expect(driver.receive_init_one(start+1s,raw).protocol==I::accepted,"echo admitted");
-    expect(driver.poll_init_send(start+1s)==P::sent,"step2 sent");read_step(2);
+    if(strict)expect(driver.receive_init_one(start+10s,raw).transport==S::invalid&&
+        driver.receive_init_one(init_attempt+1,start+10s,raw).transport==S::invalid&&
+        driver.fd()==fd,"stale receive leaves echo queued");
+    expect(receive(start+1s).protocol==I::accepted,"echo admitted");
+    expect(send(start+1s)==P::sent,"step2 sent");read_step(2);
     std::array<std::uint8_t,init_challenge_size> challenge{};
     challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;reply(challenge);
-    expect(driver.receive_init_one(start+2s,raw).protocol==I::accepted&&
-        driver.advance_init(3,start+2s).status==ChallengeStatus::complete,"puzzle complete");
+    expect(receive(start+2s).protocol==I::accepted,"challenge admitted");
+    if(strict)expect(driver.advance_init(3,start+10s).status==ChallengeStatus::invalid&&
+        driver.advance_init(init_attempt+1,3,start+10s).status==ChallengeStatus::invalid&&
+        driver.fd()==fd,"stale worker cannot expire or solve current challenge");
+    expect(advance(start+2s).status==ChallengeStatus::complete,"puzzle complete");
     const std::array<std::uint8_t,3> cmd{'a','b','c'};
     Identity identity;
     std::array<std::uint8_t,32> scalar{};scalar.back()=1;
@@ -89,14 +119,16 @@ void loopback_init_exchange(unsigned identity_mode=0)
     if(strict)expect(!driver.prepare_init_reply(cmd,start+2s),"owned init rejects raw step4");
     const bool prepared=identity_mode?driver.prepare_identity_reply(driver.attempt(),identity,start+2s):
         driver.prepare_init_reply(cmd,start+2s);
-    expect(prepared&&!driver.finish_init(start+2s)&&
-        driver.poll_init_send(start+2s)==P::sent,"step4 accepted");read_step(4);
+    expect(prepared&&!finish(start+2s)&&
+        send(start+2s)==P::sent,"step4 accepted");read_step(4);
     const std::array<std::uint8_t,1> next{42};
     expect(sendto(peer.fd,next.data(),next.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==1,
         "queued next-phase input");
     readable(fd);
-    expect(driver.receive_init_one(start+3s,raw).transport==S::invalid&&
-        driver.finish_init(start+3s)&&driver.fd()==fd&&
+    if(strict)expect(!driver.finish_init(start+10s)&&!driver.finish_init(init_attempt+1,start+10s)&&
+        driver.fd()==fd,"stale or untagged finish cannot expire live transport");
+    expect(receive(start+3s).transport==S::invalid&&
+        finish(start+3s)&&driver.fd()==fd&&
         !driver.begin_init(1,3,start+3s,start+10s),"handoff preserves socket");
     if(strict){
         expect(driver.bootstrap_receive(raw).state==S::invalid&&
@@ -255,6 +287,33 @@ void loopback_init_exchange(unsigned identity_mode=0)
     expect(driver.fd()==-1&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
         driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
         driver.fd()==-1,"terminal deadline closes bootstrap");
+}
+void stale_init_after_reopen()
+{
+    using namespace std::chrono_literals;
+    const InitState::Time now{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"reopen peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"reopen bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"reopen address");
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    std::array<char,64> body{};
+    std::array<std::uint8_t,receive_buffer_limit> raw{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(endpoint,len)==0&&driver.begin_owned_init(1,ClientHandshakeMode::legacy,1,now,now+1s)&&
+        driver.close_bootstrap(1)&&driver.open(endpoint,len)==0&&
+        driver.begin_owned_init(2,ClientHandshakeMode::legacy,2,now,now+2s),"fresh attempt after close");
+    expect(!driver.close_bootstrap(1)&&!driver.check_init_time(1,now+2s)&&
+        driver.poll_init_send(1,now+2s)==ReliablePoll::failed&&
+        driver.receive_init_one(1,now+2s,raw).transport==UdpSocket::State::invalid&&
+        driver.advance_init(1,1,now+2s).status==ChallengeStatus::invalid&&
+        !driver.finish_init(1,now+2s)&&driver.attempt()==2&&
+        driver.init_phase()==InitPhase::waiting_echo,"old attempt events do not touch replacement");
+    expect(driver.check_init_time(2,now+1s)&&!driver.check_init_time(2,now+2s)&&driver.fd()<0,
+        "current timer closes without socket readiness");
+    pollfd p{peer.fd,POLLIN,0};expect(poll(&p,1,0)==0,"timer and stale callbacks send nothing");
 }
 void unavailable_modern_backend()
 {
@@ -539,5 +598,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);stale_init_after_reopen();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

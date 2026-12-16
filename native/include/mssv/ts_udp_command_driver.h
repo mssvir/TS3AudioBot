@@ -49,8 +49,15 @@ public:
         if(!error){++attempt_;init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
         return error;
     }
+    // Unconditional administrative shutdown by the serialized owner.
+    // Deferred callbacks must use the attempt-checked overload.
     void close_bootstrap() noexcept
     {if(!session_.active())abort_init();}
+    [[nodiscard]] bool close_bootstrap(std::uint64_t attempt_id) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||session_.active())return false;
+        abort_init();return true;
+    }
     using InitTime=InitWireExchange::Time;
     // Opt-in Init1 exchange on this socket. Existing externally driven
     // bootstrap remains available for compatibility. No automatic restart
@@ -85,16 +92,31 @@ public:
         owned_mode_=mode;return true;
     }
     [[nodiscard]] InitPhase init_phase() const noexcept {return init_.phase();}
+    // Untagged compatibility methods cannot service an explicitly owned
+    // exchange. Reactor callbacks use the captured attempt, not a fresh
+    // attempt() lookup when an old event happens to arrive.
     [[nodiscard]] bool init_write_interest(InitTime now) const noexcept
-    {return init_active_&&init_.write_interest(now);}
+    {return !owned_mode_&&init_write_interest(attempt(),now);}
+    [[nodiscard]] bool init_write_interest(std::uint64_t attempt_id,InitTime now) const noexcept
+    {return matches_init(attempt_id)&&init_.write_interest(now);}
     [[nodiscard]] std::optional<InitTime> init_deadline(InitTime now) const noexcept
-    {return init_active_?init_.next_deadline(now):std::nullopt;}
+    {return owned_mode_?std::nullopt:init_deadline(attempt(),now);}
+    [[nodiscard]] std::optional<InitTime> init_deadline(std::uint64_t attempt_id,InitTime now) const noexcept
+    {return matches_init(attempt_id)?init_.next_deadline(now):std::nullopt;}
+    // A hard timeout must be serviced even without read/write readiness.
+    [[nodiscard]] bool check_init_time(std::uint64_t attempt_id,InitTime now) noexcept
+    {
+        if(!matches_init(attempt_id))return false;
+        if(!init_.check_time(now)){abort_init();return false;}
+        return true;
+    }
     // One whole datagram. The send and commit occur without intervening
     // owner operations. Retry on writable readiness, not a spin loop.
     [[nodiscard]] ReliablePoll poll_init_send(InitTime now) noexcept
+    {return owned_mode_?ReliablePoll::failed:poll_init_send(attempt(),now);}
+    [[nodiscard]] ReliablePoll poll_init_send(std::uint64_t attempt_id,InitTime now) noexcept
     {
-        if(!init_active_)return ReliablePoll::failed;
-        if(!init_.check_time(now)){abort_init();return ReliablePoll::failed;}
+        if(!check_init_time(attempt_id,now))return ReliablePoll::failed;
         if(!init_.write_interest(now))return ReliablePoll::wait;
         std::array<std::uint8_t,normal_outgoing_limit> raw{};
         const auto size=init_.prepare_datagram(now,raw);
@@ -109,8 +131,14 @@ public:
     [[nodiscard]] UdpInitInput receive_init_one(InitTime now,
         std::span<std::uint8_t> raw) noexcept
     {
+        if(owned_mode_)return {UdpSocket::State::invalid,InitInput::ignored,{}};
+        return receive_init_one(attempt(),now,raw);
+    }
+    [[nodiscard]] UdpInitInput receive_init_one(std::uint64_t attempt_id,InitTime now,
+        std::span<std::uint8_t> raw) noexcept
+    {
         using S=UdpSocket::State;
-        if(!init_active_)return {S::invalid,InitInput::ignored,{}};
+        if(!matches_init(attempt_id))return {S::invalid,InitInput::ignored,{}};
         if(!init_.check_time(now)){
             const auto result=init_.phase()==InitPhase::expired?InitInput::expired:InitInput::failed;
             abort_init();return {S::invalid,result,{}};
@@ -132,8 +160,14 @@ public:
     [[nodiscard]] ChallengeProgress advance_init(std::size_t budget,InitTime now,
         std::stop_token stop={}) noexcept
     {
-        if(!init_active_)return {ChallengeStatus::invalid,0,0};
-        if(!init_.check_time(now)){abort_init();return {ChallengeStatus::cancelled,0,0};}
+        if(owned_mode_)return {ChallengeStatus::invalid,0,0};
+        return advance_init(attempt(),budget,now,stop);
+    }
+    [[nodiscard]] ChallengeProgress advance_init(std::uint64_t attempt_id,
+        std::size_t budget,InitTime now,std::stop_token stop={}) noexcept
+    {
+        if(!matches_init(attempt_id))return {ChallengeStatus::invalid,0,0};
+        if(!check_init_time(attempt_id,now))return {ChallengeStatus::cancelled,0,0};
         const auto result=init_.advance(budget,now,stop);
         if(init_.phase()==InitPhase::failed||init_.phase()==InitPhase::expired)abort_init();
         return result;
@@ -173,9 +207,10 @@ public:
     // uint64_t times in that profile are milliseconds since steady_clock epoch.
     // No identity proof or session activation is implied by this handoff.
     [[nodiscard]] bool finish_init(InitTime now) noexcept
+    {return !owned_mode_&&finish_init(attempt(),now);}
+    [[nodiscard]] bool finish_init(std::uint64_t attempt_id,InitTime now) noexcept
     {
-        if(!init_active_)return false;
-        if(!init_.check_time(now)){abort_init();return false;}
+        if(!check_init_time(attempt_id,now))return false;
         if(!init_.reply_sent()||(owned_mode_&&!identity_reply_))return false;
         if(identity_reply_){
             const auto current=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
@@ -524,6 +559,8 @@ public:
         return result;
     }
 private:
+    [[nodiscard]] bool matches_init(std::uint64_t attempt_id) const noexcept
+    {return init_active_&&attempt_id&&attempt_id==attempt();}
     template<class Fields>
     [[nodiscard]] UdpNegotiationInput receive_negotiation(std::uint64_t attempt_id,
         std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
