@@ -164,7 +164,7 @@ void loopback_init_exchange(unsigned identity_mode=0)
         expect(driver.owned_handshake_deadline(attempt)==10000&&
             !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
             "original deadline retained, stale timer isolated");
-        if(identity_mode==6||identity_mode==10){
+        if(identity_mode==6||identity_mode==10||identity_mode==11){
             using N=UdpNegotiationInput;
             std::array<char,108> omega{};
             const auto omega_size=server.public_base64(omega);
@@ -208,6 +208,39 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.packet_id==0&&
                 ack_view->header.client_id==0&&ack_view->size==2&&read_be16(scratch.data())==0,
                 "initial ACK uses public bootstrap key and correct counter");
+            if(identity_mode==11){
+                const auto initial_ack=raw;
+                const auto repeat=[&](std::span<const std::uint8_t> packet){
+                    expect(sendto(peer.fd,packet.data(),packet.size(),0,
+                        reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(packet.size()),
+                        "repeat initial packet");
+                    readable(fd);
+                };
+                auto changed=wire;changed[0]^=1;
+                repeat(std::span{changed}.first(*n));
+                expect(driver.receive_initial_retry(attempt,3001,raw)==N::ignored&&
+                    driver.poll_initial_ack(attempt,3001)==P::idle,"modified packet cannot request retry");
+                repeat(std::span{wire}.first(*n));repeat(std::span{wire}.first(*n));
+                expect(driver.receive_initial_retry(attempt+1,10000,raw)==N::stale&&
+                    driver.receive_initial_retry(attempt,3001,std::span{raw}.first(1))==N::invalid&&
+                    driver.receive_initial_retry(attempt,3001,raw)==N::duplicate&&
+                    driver.receive_initial_retry(attempt,3001,raw)==N::duplicate,
+                    "exact duplicate retry coalesced; invalid calls leave input queued");
+                const auto retry=driver.initial_ack_schedule(attempt,3001);
+                expect(retry&&!retry->write_interest&&retry->deadline_ms==4000&&
+                    driver.poll_initial_ack(attempt,3999)==P::wait&&
+                    driver.poll_initial_ack(attempt,4000)==P::sent&&
+                    driver.poll_initial_ack(attempt,4000)==P::idle,"rate limited retry");
+                readable(peer.fd);
+                const auto count=recv(peer.fd,raw.data(),raw.size(),0);
+                expect(count==ack&&count>0&&std::equal(raw.begin(),raw.begin()+count,initial_ack.begin()),
+                    "retry preserves exact ACK bytes and ID");
+                expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields,4000)&&
+                    driver.activate_prepared(attempt,4000,20000,init)==1,
+                    "retransmit does not consume another counter");
+                expect(driver.close(1),"retry session close");
+                return;
+            }
         }
         if(identity_mode==9){
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
@@ -598,5 +631,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);stale_init_after_reopen();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);stale_init_after_reopen();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

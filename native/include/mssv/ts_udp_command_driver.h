@@ -16,7 +16,7 @@ struct UdpInitInput {
     InitInput protocol=InitInput::ignored;
     std::optional<std::uint32_t> server_error;
 };
-enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,failed };
+enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,duplicate,failed };
 enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,invalid,stale,failed };
 // Linux single-owner connected UDP adapter. The same socket is used for
 // externally driven initial bootstrap and the post-key command session.
@@ -272,23 +272,47 @@ public:
         std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
         ModernHandshakeFields& fields) noexcept
     {return receive_negotiation(attempt_id,now,raw,scratch,ClientHandshakeMode::modern,fields);}
+    // Only before modern clientek staging or session activation: an exact
+    // duplicate of the retained initial wire can request a retransmission.
+    // No reparse, replacement, new counter or additional key preparation.
+    // Do not drain input here once clientek may have produced an early ACK.
+    [[nodiscard]] UdpNegotiationInput receive_initial_retry(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw) noexcept
+    {
+        using R=UdpNegotiationInput;using S=UdpSocket::State;
+        if(!attempt_id||attempt_id!=attempt())return R::stale;
+        if(!initial_candidate_||session_.active()||clientek_.active()||clientek_accepted_)
+            return R::invalid;
+        if(!check_owned_handshake(attempt_id,now))return R::failed;
+        if(raw.size()<receive_buffer_limit)return R::invalid;
+        const auto input=socket_.receive(raw.first(receive_buffer_limit));
+        if(input.state==S::would_block)return R::would_block;
+        if(input.state==S::failed){abort_init();return R::failed;}
+        if(input.state!=S::ok||!same_bytes(raw.first(input.size),
+            std::span{initial_wire_}.first(initial_wire_size_)))return R::ignored;
+        initial_ack_pending_=true;return R::duplicate;
+    }
     // One fixed initial ACK on the same socket, using the public bootstrap
     // key. Would-block leaves the transition pending; successful local
-    // transport acceptance consumes outgoing ACK ID 0. No peer proof.
+    // transport acceptance consumes outgoing ACK ID 0 only once. Exact
+    // duplicate-triggered retries are coalesced and rate limited. No peer proof.
     [[nodiscard]] std::optional<CommandIoSchedule> initial_ack_schedule(
         std::uint64_t attempt_id,std::uint64_t now) const noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||!owned_deadline_ms_||
             session_.active())return std::nullopt;
         if(now<owned_last_ms_||now>=*owned_deadline_ms_)return CommandIoSchedule{false,now};
-        return CommandIoSchedule{!initial_ack_sent_,*owned_deadline_ms_};
+        if(initial_ack_pending_&&now<initial_ack_next_ms_)
+            return CommandIoSchedule{false,std::min(initial_ack_next_ms_,*owned_deadline_ms_)};
+        return CommandIoSchedule{initial_ack_pending_,*owned_deadline_ms_};
     }
     [[nodiscard]] ReliablePoll poll_initial_ack(std::uint64_t attempt_id,std::uint64_t now) noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||session_.active())
             return ReliablePoll::failed;
         if(!check_owned_handshake(attempt_id,now))return ReliablePoll::failed;
-        if(initial_ack_sent_)return ReliablePoll::idle;
+        if(!initial_ack_pending_)return ReliablePoll::idle;
+        if(now<initial_ack_next_ms_)return ReliablePoll::wait;
         const auto payload=encode_ack(0);
         std::array<std::uint8_t,mac_size+header_size(Direction::client_to_server)+2> wire{};
         const auto size=seal_bootstrap_packet(Direction::client_to_server,
@@ -297,7 +321,9 @@ public:
         const auto result=socket_.send(std::span{wire}.first(*size));
         if(result.state==UdpSocket::State::would_block)return ReliablePoll::blocked;
         if(result.state!=UdpSocket::State::ok){abort_init();return ReliablePoll::failed;}
-        initial_ack_sent_=true;return ReliablePoll::sent;
+        initial_ack_sent_=true;initial_ack_pending_=false;
+        initial_ack_next_ms_=now+std::min(std::uint64_t{1000},*owned_deadline_ms_-now);
+        return ReliablePoll::sent;
     }
     // Called only after external bootstrap completes on THIS socket.
     // Modern mode requires clientek already committed externally.
@@ -585,7 +611,8 @@ private:
         // Keep only the bounded wire transcript. Caller-owned parsed
         // storage may be overwritten after return; it is not authority.
         std::copy_n(raw.begin(),input.size,initial_wire_.begin());
-        initial_wire_size_=input.size;initial_candidate_=true;return R::candidate;
+        initial_wire_size_=input.size;initial_candidate_=initial_ack_pending_=true;
+        initial_ack_next_ms_=now;return R::candidate;
     }
     static bool same_bytes(std::span<const std::uint8_t> a,
         std::span<const std::uint8_t> b) noexcept
@@ -619,7 +646,7 @@ private:
         OPENSSL_cleanse(init_alpha_.data(),init_alpha_.size());init_identity_.fill(0);identity_reply_=false;
         init_attempt_deadline_={};owned_deadline_ms_.reset();owned_last_ms_=0;owned_mode_.reset();
         OPENSSL_cleanse(initial_wire_.data(),initial_wire_.size());initial_wire_size_=0;
-        initial_candidate_=initial_ack_sent_=false;
+        initial_candidate_=initial_ack_sent_=initial_ack_pending_=false;initial_ack_next_ms_=0;
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
@@ -649,7 +676,8 @@ private:
     InitAlpha init_alpha_{};
     PublicPoint init_identity_{};
     bool identity_reply_=false;
-    bool initial_candidate_=false,initial_ack_sent_=false;
+    bool initial_candidate_=false,initial_ack_sent_=false,initial_ack_pending_=false;
+    std::uint64_t initial_ack_next_ms_=0;
     std::array<std::uint8_t,normal_outgoing_limit> initial_wire_{};
     std::size_t initial_wire_size_=0;
     std::optional<ClientHandshakeMode> owned_mode_;
