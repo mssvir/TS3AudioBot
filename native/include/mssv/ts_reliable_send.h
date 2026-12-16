@@ -21,7 +21,7 @@ public:
     explicit ReliableCommandSender(bool adaptive=false) noexcept :queue_(adaptive){}
     ReliableCommandSender(const ReliableCommandSender&)=delete;
     ReliableCommandSender& operator=(const ReliableCommandSender&)=delete;
-    void reset() noexcept {sender_.reset();queue_.reset();pending_since_=0;seen_=false;last_now_=0;}
+    void reset() noexcept {sender_.reset();queue_.reset();pending_since_=0;seen_=false;last_now_=0;sent_ping_.reset();}
     [[nodiscard]] bool ready() const noexcept {return sender_.ready();}
     [[nodiscard]] std::size_t outstanding() const noexcept {return queue_.count();}
     [[nodiscard]] bool initialize(Direction direction,SendStart start,
@@ -40,6 +40,23 @@ public:
             out.include_deadline(pending_since_+Queue::timeout_ms);
         }
         return out;
+    }
+    [[nodiscard]] bool has_pending() const noexcept {return sender_.pending().has_value();}
+    [[nodiscard]] std::optional<Sequence> sent_ping() const noexcept {return sent_ping_;}
+    [[nodiscard]] std::optional<DatagramView> incoming_control(
+        std::span<const std::uint8_t> raw) const noexcept {return sender_.incoming_control(raw);}
+    [[nodiscard]] bool stage_ping(std::uint16_t client_id,std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(now)||has_pending())return false;
+        if(!sender_.stage_ping(client_id)){if(!sender_.ready())reset();return false;}
+        pending_since_=now;return true;
+    }
+    [[nodiscard]] bool stage_pong(std::uint16_t client_id,const DatagramView& ping,
+        std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(now)||has_pending())return false;
+        if(!sender_.stage_pong(client_id,ping)){if(!sender_.ready())reset();return false;}
+        pending_since_=now;return true;
     }
     // Reserve capacity before sealing. A single unsent staged command owns
     // the remaining slot until transport accepts it. A blocked send never
@@ -81,6 +98,7 @@ public:
     // take priority; no deadline is moved on would-block.
     [[nodiscard]] ReliablePoll poll(std::uint64_t now,WireSendFunction send,void* context) noexcept
     {
+        sent_ping_.reset();
         if(!ready()||!send||!observe(now))return ReliablePoll::failed;
         const auto decision=queue_.poll(now);
         if(decision.action==Queue::Action::timeout||decision.action==Queue::Action::invalid_time){
@@ -106,7 +124,9 @@ public:
             queue_.insert({Type::command,packet->sequence.id},packet->wire,now)!=Queue::Insert::accepted){
             reset();return ReliablePoll::failed;
         }
+        const auto ping=packet->header.type==Type::ping?std::optional<Sequence>{packet->sequence}:std::nullopt;
         if(!sender_.mark_sent()){reset();return ReliablePoll::failed;}
+        sent_ping_=ping;
         return ReliablePoll::sent;
     }
     // Call ONLY from the fresh EAX-authenticated normal ACK admission
@@ -132,6 +152,7 @@ private:
     Queue queue_;
     std::uint64_t pending_since_=0,last_now_=0;
     bool seen_=false;
+    std::optional<Sequence> sent_ping_;
 };
 } // namespace mssv::ts
 #endif

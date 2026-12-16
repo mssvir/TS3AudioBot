@@ -103,6 +103,11 @@ public:
         if(!initialized_)return std::nullopt;
         return last_message_+idle_timeout_ms;
     }
+    [[nodiscard]] std::optional<std::uint64_t> ping_deadline() const noexcept
+    {
+        if(!initialized_)return std::nullopt;
+        return last_ping_+ping_interval_ms;
+    }
     [[nodiscard]] bool authenticated_input(std::uint64_t now) noexcept
     {
         if(!observe(now)||check_expired(now))return false;

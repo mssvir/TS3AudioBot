@@ -6,7 +6,7 @@
 #include "mssv/ts_tracked_send.h"
 
 namespace mssv::ts {
-enum class CommandSessionInput { ignored,admitted,duplicate,failed,stale };
+enum class CommandSessionInput { ignored,admitted,duplicate,control,failed,stale };
 struct CommandSessionMessage {
     SessionGateOutput status=SessionGateOutput::invalid;
     std::size_t size=0;
@@ -17,15 +17,16 @@ struct CommandSessionMessage {
 // The caller MUST establish independent peer trust, negotiate fresh keys,
 // retain the same connected endpoint throughout, and (modern mode) have
 // actually sent clientek using the bootstrap path before begin_trusted.
-// No DNS, initial handshake, voice, ping/pong, or implicit fallback.
+// No DNS, initial handshake, voice, or implicit fallback. Legacy cleartext
+// keepalive is explicitly opt-in and never renews authenticated idle.
 // All scratch spans are disjoint; callbacks may not retain/reenter.
 // On failure the owner clears protocol state; caller must close transport
 // and consume any abandoned request before starting a fresh connection.
 template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
 class ClientCommandSession final {
 public:
-    explicit ClientCommandSession(std::span<char> body_storage) noexcept
-        :response_(body_storage){}
+    explicit ClientCommandSession(std::span<char> body_storage,bool keepalive=false) noexcept
+        :response_(body_storage),keepalive_(keepalive){}
     ClientCommandSession(const ClientCommandSession&)=delete;
     ClientCommandSession& operator=(const ClientCommandSession&)=delete;
     [[nodiscard]] bool active() const noexcept {return active_;}
@@ -36,6 +37,11 @@ public:
     [[nodiscard]] std::size_t queued_acks() const noexcept {return acks_.size();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
     {const auto request=abandoned_;abandoned_.reset();return request;}
+    [[nodiscard]] std::optional<UnauthenticatedPingRtt> take_ping_rtt(std::uint64_t id) noexcept
+    {
+        if(!ready()||id!=epoch())return std::nullopt;
+        const auto result=ping_rtt_;ping_rtt_.reset();return result;
+    }
     // clientinit must be a prebuilt canonical single-packet command.
     // Preparation failure never leaves an active partially keyed session.
     [[nodiscard]] std::optional<std::uint64_t> begin_trusted(ClientHandshakeMode mode,
@@ -45,7 +51,8 @@ public:
     {
         constexpr auto cap=normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);
         if(active_||abandoned_||now<last_now_||clientinit.size()>cap||
-            now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms)
+            now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms||
+            (keepalive_&&now>std::numeric_limits<std::uint64_t>::max()/1000))
             return std::nullopt;
         ParsedCommandText parsed{};
         if(!parse_command_text(clientinit,CommandTextKind::named,parsed)||parsed.name!="clientinit"||
@@ -78,13 +85,19 @@ public:
         std::uint64_t now) const noexcept
     {
         if(!active_||id!=epoch())return std::nullopt;
-        if(now<last_now_||now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms)
+        if(now<last_now_||now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms||
+            (keepalive_&&now>std::numeric_limits<std::uint64_t>::max()/1000))
             return CommandIoSchedule{false,now};
         auto out=sender_.schedule(now);
         out.write_interest=out.write_interest||acks_.size()!=0;
         out.include_deadline(acks_.deadline());
         out.include_deadline(response_.deadline());
         out.include_deadline(ready()?clock_.idle_deadline():gate_.handshake_deadline());
+        if(keepalive_&&ready()&&!sender_.has_pending()&&!acks_.size()){
+            const auto due=clock_.ping_deadline();
+            if(due&&now>=*due)out.write_interest=true;
+            else out.include_deadline(due);
+        }
         return out;
     }
     // One datagram per call. Initial clientinit is committed only after
@@ -98,16 +111,27 @@ public:
         if(!init_pending_&&acks_.stage_next(id,client_id(),sender_,now)==AckStage::failed){
             abort();return ReliablePoll::failed;
         }
+        if(keepalive_&&ready()&&!acks_.size()&&!sender_.has_pending()){
+            const auto due=clock_.ping_deadline();
+            if(due&&now>=*due&&!sender_.stage_ping(client_id(),now)){
+                abort();return ReliablePoll::failed;
+            }
+        }
         const auto result=sender_.poll(now,send,context);
         if(result==ReliablePoll::failed){abort();return result;}
+        if(const auto ping=sender_.sent_ping()){
+            if(!clock_.ping_sent(now)||!probe_.record_sent(*ping,now*1000)){
+                abort();return ReliablePoll::failed;
+            }
+        }
         if(init_pending_&&result==ReliablePoll::sent){
             init_pending_=false;
             if(!gate_.clientinit_committed(id,now)){abort();return ReliablePoll::failed;}
         }
         return result;
     }
-    // Caller passes only datagrams from the bound endpoint. No legacy
-    // cleartext input or bootstrap ACKs on this path. Only fresh admitted
+    // Caller passes only datagrams from the bound endpoint. No bootstrap
+    // ACKs; optional cleartext control has a separate result. Only fresh admitted
     // command traffic or a matched fresh EAX ACK refreshes the idle clock.
     [[nodiscard]] CommandSessionInput receive(std::uint64_t id,std::uint64_t now,
         std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
@@ -117,7 +141,26 @@ public:
         if(!observe(id,now))return R::failed;
         if(init_pending_)return R::ignored;
         const auto view=parse_datagram(Direction::server_to_client,raw);
-        if(!view||view->header.has(Flag::unencrypted))return R::ignored;
+        if(!view)return R::ignored;
+        if(view->header.has(Flag::unencrypted)){
+            if(!keepalive_||!ready())return R::ignored;
+            const auto control=sender_.incoming_control(raw);
+            if(!control)return R::ignored;
+            if(control->header.type==Type::pong){
+                const auto sample=probe_.observe_pong(*control,now*1000);
+                if(!sample)return R::ignored;
+                ping_rtt_=sample;return R::control;
+            }
+            // At most one pong staged per second. Drop on backpressure
+            // rather than queue untrusted requests or delay reliable ACKs.
+            if(!make_pong_payload(*control)||acks_.size()||sender_.has_pending()||
+                (last_pong_&&now-*last_pong_<ConnectionClock::ping_interval_ms))return R::ignored;
+            if(!sender_.stage_pong(client_id(),*control,now)){
+                if(!sender_.ready()){abort();return R::failed;}
+                return R::ignored;
+            }
+            last_pong_=now;return R::control;
+        }
         ReceiveStatus status=ReceiveStatus::rejected;
         bool activity=false;
         if(view->header.type==Type::command||view->header.type==Type::command_low){
@@ -178,10 +221,10 @@ private:
     bool observe(std::uint64_t id,std::uint64_t now) noexcept
     {
         if(!active_||id!=epoch())return false;
-        if(now<last_now_||!gate_.check_time(id,now)){abort();return false;}
+        if(now<last_now_||(keepalive_&&now>std::numeric_limits<std::uint64_t>::max()/1000)||!gate_.check_time(id,now)){abort();return false;}
         last_now_=now;
         if(ready()){
-            const auto decision=clock_.poll(now,false); // idle only; ping not integrated
+            const auto decision=clock_.poll(now,false); // authenticated idle remains independent
             if(decision.action==ConnectionClock::Action::timeout||
                 decision.action==ConnectionClock::Action::invalid_time){abort();return false;}
         }
@@ -192,6 +235,7 @@ private:
     {
         (void)gate_.close(epoch());(void)acks_.close(epoch());sender_.reset();
         if(const auto pending=response_.reset_disconnected())abandoned_=pending;
+        probe_.reset();ping_rtt_.reset();last_pong_.reset();
         active_=false;init_pending_=false;
     }
     ClientSessionGate gate_;
@@ -201,6 +245,10 @@ private:
     ConnectionClock clock_;
     std::optional<CommandRequest> abandoned_;
     std::uint64_t last_now_=0;
+    PingProbe probe_;
+    std::optional<UnauthenticatedPingRtt> ping_rtt_;
+    std::optional<std::uint64_t> last_pong_;
+    const bool keepalive_;
     bool active_=false,init_pending_=false;
 };
 } // namespace mssv::ts

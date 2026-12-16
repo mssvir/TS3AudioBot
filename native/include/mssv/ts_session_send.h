@@ -49,6 +49,16 @@ public:
     [[nodiscard]] bool stage_ping(std::uint16_t client_id) noexcept;
     [[nodiscard]] bool stage_pong(std::uint16_t client_id,const DatagramView& ping) noexcept;
     [[nodiscard]] bool stage_ack_low(std::uint16_t client_id,std::uint16_t acknowledged_id) noexcept;
+    // Check the legacy prefix only, never authenticate cleartext input.
+    [[nodiscard]] std::optional<DatagramView> incoming_control(
+        std::span<const std::uint8_t> raw) const noexcept
+    {
+        if(direction_!=Direction::client_to_server)return std::nullopt;
+        const auto packet=open_plain_packet(material_,Direction::server_to_client,raw);
+        if(!packet||(packet->header.type!=Type::ping&&packet->header.type!=Type::pong))
+            return std::nullopt;
+        return packet;
+    }
     [[nodiscard]] std::optional<StagedPacket> pending() const noexcept;
     [[nodiscard]] bool mark_sent() noexcept;
 private:

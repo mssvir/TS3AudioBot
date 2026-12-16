@@ -11,25 +11,27 @@ struct UdpInitInput {
     InitInput protocol=InitInput::ignored;
     std::optional<std::uint32_t> server_error;
 };
-enum class UdpCommandInput { would_block,ignored,admitted,duplicate,invalid,stale,failed };
+enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,invalid,stale,failed };
 // Linux single-owner connected UDP adapter. The same socket is used for
 // externally driven initial bootstrap and the post-key command session.
 // Kernel endpoint filtering is NOT peer authentication. External owner
 // must establish independent trust and fresh keys; optional Init1 wire
-// exchange only, no DNS, key negotiation, voice/ping or reactor here.
+// exchange and optional keepalive only, no DNS, key negotiation, voice or reactor here.
 // No internal polling loop or threads; each I/O call handles one datagram.
 // fd() is borrowed solely for readiness registration; never close,
 // reconnect, read or write it externally.
 template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
 class UdpCommandDriver final {
 public:
-    explicit UdpCommandDriver(std::span<char> body_storage) noexcept
-        :session_(body_storage){}
+    explicit UdpCommandDriver(std::span<char> body_storage,bool keepalive=false) noexcept
+        :session_(body_storage,keepalive){}
     [[nodiscard]] int fd() const noexcept {return socket_.fd();}
     [[nodiscard]] bool ready() const noexcept {return session_.ready();}
     [[nodiscard]] std::uint64_t epoch() const noexcept {return session_.epoch();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
     {return session_.take_abandoned();}
+    [[nodiscard]] std::optional<UnauthenticatedPingRtt> take_ping_rtt(std::uint64_t id) noexcept
+    {return matches(id)?session_.take_ping_rtt(id):std::nullopt;}
     [[nodiscard]] int open(const sockaddr* peer,socklen_t length) noexcept
     {
         if(session_.active())return EALREADY;
@@ -186,6 +188,7 @@ public:
         switch(result){
         case CommandSessionInput::admitted:return R::admitted;
         case CommandSessionInput::duplicate:return R::duplicate;
+        case CommandSessionInput::control:return R::control;
         case CommandSessionInput::ignored:return R::ignored;
         case CommandSessionInput::stale:return R::stale;
         case CommandSessionInput::failed:(void)close(id);return R::failed;

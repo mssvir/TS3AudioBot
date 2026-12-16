@@ -278,6 +278,72 @@ void authenticated_ack_integration()
     expect(result.status==S::admitted&&result.matched&&sender.outstanding()==0,"fresh ACK release");
 }
 
+void keepalive_session()
+{
+    using I=CommandSessionInput;using P=ReliablePoll;
+    std::array<char,64> body{};
+    ClientCommandSession<2,2> session(body,true);
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    CryptoMaterial server;
+    const auto inbound=Direction::server_to_client;
+    const auto outbound=Direction::client_to_server;
+    expect(server.initialize(alpha,beta,shared)&&
+        session.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,
+            "clientinit client_nickname=bot")==1,"keepalive session");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    MockWire transport;
+    const auto encrypted=[&](Type type,std::span<const std::uint8_t> payload){
+        const auto n=seal_encrypted_packet(server,inbound,Header{0,0,type,0},Sequence{0,0},payload,raw);
+        expect(n.has_value(),"encrypted control fixture");
+        return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    const auto plain=[&](Type type,std::uint16_t id,std::span<const std::uint8_t> payload){
+        const auto n=seal_plain_packet(server,inbound,Header{id,0,type,0x80},payload,raw);
+        expect(n.has_value(),"cleartext control fixture");
+        return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    expect(session.receive(1,0,plain(Type::ping,9,{}),scratch)==I::ignored,"preconfirmation ping ignored");
+    expect(session.poll(1,1,MockWire::send,&transport)==P::sent,"init");
+    const auto ack=encode_ack(1);
+    expect(session.receive(1,2,encrypted(Type::ack,ack),scratch)==I::admitted,"init ACK");
+    const std::string_view confirm="initserver aclid=7";
+    expect(session.receive(1,3,encrypted(Type::command,
+        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()}),scratch)==I::admitted&&
+        session.take(1,3,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+        session.poll(1,3,MockWire::send,&transport)==P::sent,"confirmed and ACK sent");
+    const auto wait=session.schedule(1,4);
+    const auto due=session.schedule(1,1003);
+    expect(wait&&!wait->write_interest&&wait->deadline_ms==1003&&
+        due&&due->write_interest&&due->deadline_ms==30003,"keepalive readiness");
+    transport.result=WireSend::would_block;
+    expect(session.poll(1,1003,MockWire::send,&transport)==P::blocked,"blocked ping");
+    const auto saved=transport.last;
+    const auto pong=encode_ack(0);
+    expect(session.receive(1,1003,plain(Type::pong,0,pong),scratch)==I::ignored,"unsent ping not correlated");
+    transport.result=WireSend::accepted;
+    expect(session.poll(1,1004,MockWire::send,&transport)==P::sent&&transport.last==saved,"exact ping retry");
+    const auto sent=open_plain_packet(server,outbound,std::span{transport.last}.first(transport.length));
+    expect(sent&&sent->header.type==Type::ping&&sent->header.packet_id==0&&sent->payload.empty(),"ping wire");
+    expect(session.receive(1,1005,plain(Type::pong,0,pong),scratch)==I::control,"pong diagnostic");
+    const auto sample=session.take_ping_rtt(1);
+    expect(sample&&sample->elapsed_us==1000&&!session.take_ping_rtt(1)&&
+        session.receive(1,1005,plain(Type::pong,0,pong),scratch)==I::ignored,"one diagnostic only");
+    auto ping=plain(Type::ping,9,{});raw[0]^=1;
+    expect(session.receive(1,1006,ping,scratch)==I::ignored,"bad prefix");raw[0]^=1;
+    expect(session.receive(1,1006,ping,scratch)==I::control&&
+        session.receive(1,1006,ping,scratch)==I::ignored&&
+        session.poll(1,1006,MockWire::send,&transport)==P::sent,"bounded pong");
+    const auto response=open_plain_packet(server,outbound,std::span{transport.last}.first(transport.length));
+    expect(response&&response->header.type==Type::pong&&response->payload.size()==2&&
+        read_be16(response->payload.data())==9,"pong wire");
+    expect(session.receive(1,1007,ping,scratch)==I::ignored,"rate limit after send");
+    expect(session.receive(1,30003,plain(Type::ping,10,{}),scratch)==I::failed&&
+        !session.active(),"cleartext cannot extend authenticated idle");
+}
+
 void command_session_owner()
 {
     using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
@@ -344,5 +410,5 @@ void command_session_owner()
         session.close(2)&&!session.active(),"stale epoch isolated");
 }
 }
-int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
