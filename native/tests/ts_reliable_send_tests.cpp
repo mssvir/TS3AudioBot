@@ -2,6 +2,7 @@
 #include "mssv/ts_reliable_send.h"
 #include "mssv/ts_ack_queue.h"
 #include "mssv/ts_ack_receive.h"
+#include "mssv/ts_client_command_session.h"
 #include "mssv/ts_tracked_send.h"
 #include "mssv/ts_session_receive.h"
 #include <algorithm>
@@ -276,6 +277,72 @@ void authenticated_ack_integration()
     result=receive_command_ack(gate,sender,1,8,make_ack(2,2),scratch);
     expect(result.status==S::admitted&&result.matched&&sender.outstanding()==0,"fresh ACK release");
 }
+
+void command_session_owner()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    using T=TrackedSendStatus;
+    std::array<char,64> body{},command{};
+    ClientCommandSession<2,2> session(body);
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    CryptoMaterial server;
+    const auto inbound=Direction::server_to_client;
+    expect(server.initialize(alpha,beta,shared)&&
+        !session.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,"whoami")&&
+        session.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,
+            "clientinit client_nickname=bot")==1,"single owned session");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    const auto packet=[&](Type type,std::uint16_t id,std::span<const std::uint8_t> payload){
+        const auto n=seal_encrypted_packet(server,inbound,Header{id,0,type,0},Sequence{id,0},payload,raw);
+        expect(n.has_value(),"owner fixture seal");return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    const auto message=[&](std::uint16_t id,std::string_view value){
+        return packet(Type::command,id,{reinterpret_cast<const std::uint8_t*>(value.data()),value.size()});
+    };
+    MockWire transport;transport.result=WireSend::would_block;
+    auto wire=message(0,"initserver aclid=7");
+    expect(session.poll(1,1,MockWire::send,&transport)==P::blocked&&
+        session.receive(1,1,wire,scratch)==I::ignored&&!session.ready(),"blocked init cannot activate");
+    transport.result=WireSend::accepted;
+    expect(session.poll(1,2,MockWire::send,&transport)==P::sent&&session.outstanding()==1,"init committed");
+    const auto ack=encode_ack(1);
+    expect(session.receive(1,3,packet(Type::ack,0,ack),scratch)==I::admitted&&
+        session.outstanding()==0,"owned ACK release");
+    wire=message(0,"initserver aclid=7");raw[0]^=1;
+    expect(session.receive(1,4,wire,scratch)==I::ignored&&session.queued_acks()==0,"forged ignored");
+    raw[0]^=1;
+    expect(session.receive(1,4,wire,scratch)==I::admitted&&
+        session.receive(1,4,wire,scratch)==I::duplicate&&session.queued_acks()==1&&
+        session.take(1,4,Type::command,assembled,text).status==O::confirmed&&session.ready(),"confirm and coalesce");
+    expect(session.request(1,4,"whoami",{},9,100,command).status==T::busy&&
+        session.poll(1,4,MockWire::send,&transport)==P::sent&&session.queued_acks()==0,"ACK priority");
+    expect(session.request(1,5,"whoami",{},9,100,command).status==T::staged&&
+        session.poll(1,5,MockWire::send,&transport)==P::sent,"tracked request");
+    expect(session.receive(1,6,message(1,"clid=7"),scratch)==I::admitted&&
+        session.take(1,6,Type::command,assembled,text).response->kind==ResponseInput::body,"response body");
+    expect(session.receive(1,7,message(2,"error id=0 msg=ok return_code=1"),scratch)==I::admitted,"terminal receive");
+    const auto done=session.take(1,7,Type::command,assembled,text);
+    expect(done.response&&done.response->kind==ResponseInput::completed&&done.response->request&&
+        done.response->request->token==9&&done.response->body=="clid=7","owned correlation");
+    expect(session.poll(1,8,MockWire::send,&transport)==P::sent&&
+        session.poll(1,8,MockWire::send,&transport)==P::sent,"drain ACKs");
+    const auto ack2=encode_ack(2);
+    expect(session.receive(1,9,packet(Type::ack,1,ack2),scratch)==I::admitted&&
+        session.request(1,10,"whoami",{},10,5,command).status==T::staged,"next request");
+    expect(session.poll(1,15,MockWire::send,&transport)==P::failed&&!session.active(),"request expiry closes before send");
+    shared[0]=1;
+    expect(!session.begin_trusted(ClientHandshakeMode::legacy,16,100,alpha,beta,shared,
+        "clientinit client_nickname=bot"),"drain abandoned before reconnect");
+    const auto abandoned=session.take_abandoned();
+    expect(abandoned&&abandoned->token==10&&!session.take_abandoned()&&
+        session.begin_trusted(ClientHandshakeMode::legacy,16,100,alpha,beta,shared,
+            "clientinit client_nickname=bot")==2,"fresh epoch");
+    expect(session.receive(1,17,wire,scratch)==I::stale&&session.active()&&
+        session.close(2)&&!session.active(),"stale epoch isolated");
 }
-int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,0 +1,189 @@
+// Licensed under the Open Software License v. 3.0.
+#ifndef MSSV_TS_CLIENT_COMMAND_SESSION_H
+#define MSSV_TS_CLIENT_COMMAND_SESSION_H
+#include "mssv/ts_ack_queue.h"
+#include "mssv/ts_ack_receive.h"
+#include "mssv/ts_tracked_send.h"
+
+namespace mssv::ts {
+enum class CommandSessionInput { ignored,admitted,duplicate,failed,stale };
+struct CommandSessionMessage {
+    SessionGateOutput status=SessionGateOutput::invalid;
+    std::size_t size=0;
+    std::optional<ResponseResult> response;
+};
+// Serialized post-key command owner. One key/epoch binds the sender,
+// receiver, outgoing ACK queue and exclusive tracked-response lane.
+// The caller MUST establish independent peer trust, negotiate fresh keys,
+// retain the same connected endpoint throughout, and (modern mode) have
+// actually sent clientek using the bootstrap path before begin_trusted.
+// No DNS, initial handshake, voice, ping/pong, or implicit fallback.
+// All scratch spans are disjoint; callbacks may not retain/reenter.
+// On failure the owner clears protocol state; caller must close transport
+// and consume any abandoned request before starting a fresh connection.
+template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
+class ClientCommandSession final {
+public:
+    explicit ClientCommandSession(std::span<char> body_storage) noexcept
+        :response_(body_storage){}
+    ClientCommandSession(const ClientCommandSession&)=delete;
+    ClientCommandSession& operator=(const ClientCommandSession&)=delete;
+    [[nodiscard]] bool active() const noexcept {return active_;}
+    [[nodiscard]] std::uint64_t epoch() const noexcept {return gate_.epoch();}
+    [[nodiscard]] bool ready() const noexcept {return active_&&gate_.application_ready();}
+    [[nodiscard]] std::uint16_t client_id() const noexcept {return gate_.client_id();}
+    [[nodiscard]] std::size_t outstanding() const noexcept {return sender_.outstanding();}
+    [[nodiscard]] std::size_t queued_acks() const noexcept {return acks_.size();}
+    [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
+    {const auto request=abandoned_;abandoned_.reset();return request;}
+    // clientinit must be a prebuilt canonical single-packet command.
+    // Preparation failure never leaves an active partially keyed session.
+    [[nodiscard]] std::optional<std::uint64_t> begin_trusted(ClientHandshakeMode mode,
+        std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
+        std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
+        std::string_view clientinit) noexcept
+    {
+        constexpr auto cap=normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);
+        if(active_||abandoned_||now<last_now_||clientinit.size()>cap||
+            now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms)
+            return std::nullopt;
+        ParsedCommandText parsed{};
+        if(!parse_command_text(clientinit,CommandTextKind::named,parsed)||parsed.name!="clientinit"||
+            parsed.row_count!=1||parsed.option_count)return std::nullopt;
+        const auto id=gate_.begin(mode,now,deadline);
+        if(!id)return std::nullopt;
+        active_=true;last_now_=now;
+        const auto start=mode==ClientHandshakeMode::modern?SendStart::modern_client:SendStart::legacy_client;
+        const auto bytes=std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(clientinit.data()),clientinit.size());
+        if(!gate_.prepare_trusted(*id,now,alpha,beta,shared)||
+            (mode==ClientHandshakeMode::modern&&!gate_.clientek_committed(*id,now))||
+            !sender_.initialize(Direction::client_to_server,start,alpha,beta,shared)||
+            !acks_.begin(*id,now)||!sender_.stage(static_cast<std::uint8_t>(Flag::new_protocol),0,bytes,now)){
+            abort();return std::nullopt;
+        }
+        init_pending_=true;return id;
+    }
+    [[nodiscard]] bool close(std::uint64_t id) noexcept
+    {
+        if(!active_||id!=epoch())return false;
+        abort();return true;
+    }
+    // One datagram per call. Initial clientinit is committed only after
+    // transport acceptance, never on a blocked send. No other sends are
+    // admitted before that transition, so the first sent result is init.
+    [[nodiscard]] ReliablePoll poll(std::uint64_t id,std::uint64_t now,
+        WireSendFunction send,void* context) noexcept
+    {
+        if(!observe(id,now))return ReliablePoll::failed;
+        if(!send){abort();return ReliablePoll::failed;}
+        if(!init_pending_&&acks_.stage_next(id,client_id(),sender_,now)==AckStage::failed){
+            abort();return ReliablePoll::failed;
+        }
+        const auto result=sender_.poll(now,send,context);
+        if(result==ReliablePoll::failed){abort();return result;}
+        if(init_pending_&&result==ReliablePoll::sent){
+            init_pending_=false;
+            if(!gate_.clientinit_committed(id,now)){abort();return ReliablePoll::failed;}
+        }
+        return result;
+    }
+    // Caller passes only datagrams from the bound endpoint. No legacy
+    // cleartext input or bootstrap ACKs on this path. Only fresh admitted
+    // command traffic or a matched fresh EAX ACK refreshes the idle clock.
+    [[nodiscard]] CommandSessionInput receive(std::uint64_t id,std::uint64_t now,
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+    {
+        using R=CommandSessionInput;
+        if(!active_||id!=epoch())return R::stale;
+        if(!observe(id,now))return R::failed;
+        if(init_pending_)return R::ignored;
+        const auto view=parse_datagram(Direction::server_to_client,raw);
+        if(!view||view->header.has(Flag::unencrypted))return R::ignored;
+        ReceiveStatus status=ReceiveStatus::rejected;
+        bool activity=false;
+        if(view->header.type==Type::command||view->header.type==Type::command_low){
+            const auto input=gate_.receive(id,now,raw,scratch);
+            status=input.status;activity=status==ReceiveStatus::admitted;
+            if(input.ack_type&&acks_.enqueue(id,input,now)==AckEnqueue::failed){
+                abort();return R::failed;
+            }
+        }else if(view->header.type==Type::ack){
+            const auto ack=receive_command_ack(gate_,sender_,id,now,raw,scratch);
+            status=ack.status;activity=ack.matched;
+        }else return R::ignored;
+        if(!sender_.ready()||(ready()&&activity&&!clock_.authenticated_input(now))){
+            abort();return R::failed;
+        }
+        if(status==ReceiveStatus::admitted)return R::admitted;
+        if(status==ReceiveStatus::authenticated_duplicate)return R::duplicate;
+        return R::ignored;
+    }
+    [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t now,
+        std::string_view command,std::span<const CommandField> fields,
+        std::uint64_t token,std::uint64_t timeout,std::span<char> scratch) noexcept
+    {
+        if(!observe(id,now)||!ready())return {TrackedSendStatus::not_ready,{}};
+        if(acks_.size())return {TrackedSendStatus::busy,{}};
+        const auto result=stage_confirmed_request(gate_,id,sender_,response_,command,fields,
+            token,now,timeout,scratch);
+        if(result.status==TrackedSendStatus::failed){
+            abandoned_=result.request;abort();
+        }
+        return result;
+    }
+    // Pre-confirmation records and low-lane records remain distinct.
+    // Only application normal-lane text is offered to the tracked
+    // response lane. Copy any returned borrowed views synchronously.
+    [[nodiscard]] CommandSessionMessage take(std::uint64_t id,std::uint64_t now,Type lane,
+        std::span<std::uint8_t> assembled,std::span<std::uint8_t> text) noexcept
+    {
+        if(!observe(id,now))return {SessionGateOutput::failed,0,{}};
+        const auto result=gate_.take(id,now,lane,assembled,text);
+        if(result.status==SessionGateOutput::failed){abort();return {result.status,0,{}};}
+        if(result.status==SessionGateOutput::confirmed&&!clock_.reset(now)){
+            abort();return {SessionGateOutput::failed,0,{}};
+        }
+        CommandSessionMessage out{result.status,result.size,{}};
+        if(result.status==SessionGateOutput::application&&lane==Type::command){
+            const std::string_view wire(reinterpret_cast<const char*>(text.data()),result.size);
+            out.response=response_.receive(wire,now);
+            const auto kind=out.response->kind;
+            if(kind==ResponseInput::desynchronized||kind==ResponseInput::expired||kind==ResponseInput::invalid){
+                if(out.response->request)abandoned_=out.response->request;
+                abort();return {SessionGateOutput::failed,0,{}};
+            }
+        }
+        return out;
+    }
+private:
+    bool observe(std::uint64_t id,std::uint64_t now) noexcept
+    {
+        if(!active_||id!=epoch())return false;
+        if(now<last_now_||!gate_.check_time(id,now)){abort();return false;}
+        last_now_=now;
+        if(ready()){
+            const auto decision=clock_.poll(now,false); // idle only; ping not integrated
+            if(decision.action==ConnectionClock::Action::timeout||
+                decision.action==ConnectionClock::Action::invalid_time){abort();return false;}
+        }
+        if(const auto expired=response_.expire(now)){abandoned_=expired;abort();return false;}
+        return true;
+    }
+    void abort() noexcept
+    {
+        (void)gate_.close(epoch());(void)acks_.close(epoch());sender_.reset();
+        if(const auto pending=response_.reset_disconnected())abandoned_=pending;
+        active_=false;init_pending_=false;
+    }
+    ClientSessionGate gate_;
+    ReliableCommandSender<SendCapacity> sender_;
+    AckQueue<AckCapacity> acks_;
+    CommandResponse response_;
+    ConnectionClock clock_;
+    std::optional<CommandRequest> abandoned_;
+    std::uint64_t last_now_=0;
+    bool active_=false,init_pending_=false;
+};
+} // namespace mssv::ts
+#endif
