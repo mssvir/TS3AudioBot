@@ -12,6 +12,7 @@ struct CommandReceiveInput {
     // Request for an ACK, not an actual send or authenticated ACK-low.
     std::optional<Type> ack_type;
     std::uint16_t ack_id=0;
+    std::uint32_t ack_generation=0;
 };
 enum class CommandReceiveOutput { wait,ready,invalid,failed };
 struct CommandReceiveMessage {
@@ -53,6 +54,7 @@ public:
             result.status==ReceiveStatus::authenticated_duplicate)){
             out.ack_type=result.packet->header.type==Type::command?Type::ack:Type::ack_low;
             out.ack_id=result.packet->header.packet_id;
+            out.ack_generation=result.packet->generation;
         }
         return out;
     }

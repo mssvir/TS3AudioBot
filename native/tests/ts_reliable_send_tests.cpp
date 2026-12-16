@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_reliable_send.h"
+#include "mssv/ts_ack_queue.h"
 #include "mssv/ts_tracked_send.h"
 #include "mssv/ts_session_receive.h"
 #include <algorithm>
@@ -179,6 +180,48 @@ void outgoing_receive_ack()
     const auto command=parse_datagram(direction,std::span{transport.last}.first(transport.length));
     expect(command&&command->header.type==Type::command&&command->header.packet_id==1,"only command retried");
 }
+
+void queued_receive_ack()
+{
+    using E=AckEnqueue;using A=AckStage;using P=ReliablePoll;
+    AckQueue<2> queue;Sender sender;CryptoMaterial server;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const auto direction=Direction::client_to_server;
+    expect(queue.begin(1,10)&&sender.initialize(direction,SendStart::legacy_client,alpha,beta,shared)&&
+        server.initialize(alpha,beta,shared),"ACK queue setup");
+    const CommandReceiveInput first{ReceiveStatus::admitted,Type::ack,8,0};
+    const CommandReceiveInput duplicate{ReceiveStatus::authenticated_duplicate,Type::ack,8,0};
+    const CommandReceiveInput second{ReceiveStatus::admitted,Type::ack_low,8,0};
+    expect(queue.enqueue(2,first,10)==E::stale_epoch&&queue.enqueue(1,{},10)==E::ignored&&
+        queue.enqueue(1,first,10)==E::queued&&queue.enqueue(1,duplicate,11)==E::duplicate&&
+        queue.deadline()==30010&&queue.enqueue(1,second,12)==E::queued&&queue.size()==2,
+        "queue coalesces only same lane and generation");
+    const std::array<std::uint8_t,1> cmd{1};
+    MockWire transport;
+    expect(sender.stage(0x20,7,cmd,12)&&queue.stage_next(1,7,sender,12)==A::busy&&queue.size()==2&&
+        sender.poll(12,MockWire::send,&transport)==P::sent,"busy leaves ACK queued");
+    expect(queue.stage_next(1,7,sender,13)==A::staged&&queue.size()==1,"FIFO stage");
+    transport.result=WireSend::would_block;
+    expect(sender.poll(13,MockWire::send,&transport)==P::blocked&&
+        queue.stage_next(1,7,sender,13)==A::busy&&queue.size()==1,"blocked sealed ACK owned by sender");
+    transport.result=WireSend::accepted;
+    expect(sender.poll(14,MockWire::send,&transport)==P::sent&&sender.outstanding()==1,"send normal ACK");
+    std::array<std::uint8_t,32> scratch{};
+    const auto normal=open_encrypted_packet(server,direction,0,std::span{transport.last}.first(transport.length),scratch);
+    expect(normal&&normal->header.type==Type::ack&&read_be16(scratch.data())==8,"FIFO normal wire");
+    expect(queue.stage_next(1,7,sender,15)==A::staged&&sender.poll(15,MockWire::send,&transport)==P::sent&&
+        queue.size()==0&&queue.stage_next(1,7,sender,15)==A::idle,"low ACK stage and drain");
+    const auto low=open_plain_packet(server,direction,std::span{transport.last}.first(transport.length));
+    expect(low&&low->header.type==Type::ack_low&&read_be16(low->payload.data())==8,"FIFO low wire");
+    expect(queue.enqueue(1,first,20)==E::queued&&queue.enqueue(1,second,20)==E::queued&&
+        queue.enqueue(1,{ReceiveStatus::admitted,Type::ack,9,0},20)==E::failed&&queue.failed(),
+        "overflow fails closed");
+    expect(queue.close(1)&&!queue.begin(1,21)&&queue.begin(2,21)&&queue.enqueue(2,first,21)==E::queued&&
+        queue.enqueue(2,{ReceiveStatus::admitted,Type::ack,8,1},22)==E::failed,"wrapped ID ambiguity");
+    expect(queue.close(2)&&queue.begin(3,23)&&queue.enqueue(3,first,23)==E::queued&&
+        queue.enqueue(3,duplicate,30023)==E::failed&&queue.failed(),"duplicate cannot extend deadline");
 }
-int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
