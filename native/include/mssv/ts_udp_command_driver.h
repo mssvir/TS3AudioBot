@@ -73,6 +73,9 @@ public:
             clientek_.active()||clientek_accepted_||owned_pending_.ready()||
             deadline<=now||(mode!=ClientHandshakeMode::legacy&&mode!=ClientHandshakeMode::modern))
             return false;
+        if(mode==ClientHandshakeMode::modern&&!modern_key_available()){
+            abort_init();return false;
+        }
         std::array<std::uint8_t,4> random{};
         if(RAND_bytes(random.data(),static_cast<int>(random.size()))!=1){
             abort_init();return false;
@@ -319,6 +322,7 @@ public:
     {
         if(!attempt_id||attempt_id!=attempt()||session_.active()||init_active_||
             clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
+        if(!modern_key_available()){temporary.reset();abort_init();return false;}
         if(identity_reply_){
             if(!check_owned_handshake(attempt_id,now)){temporary.reset();return false;}
             if(owned_mode_&&*owned_mode_!=ClientHandshakeMode::modern){

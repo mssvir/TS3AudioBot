@@ -61,6 +61,13 @@ void loopback_init_exchange(unsigned identity_mode=0)
     if(strict)expect(!driver.begin_owned_init(driver.attempt()+1,ClientHandshakeMode::legacy,1,start,start+10s)&&
         !driver.begin_owned_init(driver.attempt(),static_cast<ClientHandshakeMode>(99),1,start,start+10s),
         "stale and invalid owned begin rejected");
+    if(identity_mode==7&&!modern_key_available()){
+        expect(!driver.begin_owned_init(driver.attempt(),ClientHandshakeMode::modern,1,start,start+10s)&&
+            driver.fd()<0&&!driver.ready()&&driver.attempt()==0,
+            "unavailable modern backend closes before Init1; no downgrade");
+        pollfd p{peer.fd,POLLIN,0};expect(poll(&p,1,0)==0,"no negotiation datagram sent");
+        return;
+    }
     const bool begun=strict?driver.begin_owned_init(driver.attempt(),
         identity_mode==7?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,1,start,start+10s):
         driver.begin_init(1,2,start,start+10s);
@@ -248,6 +255,39 @@ void loopback_init_exchange(unsigned identity_mode=0)
     expect(driver.fd()==-1&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
         driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
         driver.fd()==-1,"terminal deadline closes bootstrap");
+}
+void unavailable_modern_backend()
+{
+    if(modern_key_available())return;
+    TemporaryKey temporary;
+    LicenseKey point{};point.fill(1);
+    ModernSharedSecret secret{};secret.fill(1);
+    UnverifiedLicenseChain chain{};
+    expect(!temporary.generate()&&!temporary.import_clamped(point)&&!temporary.ready()&&
+        !temporary.public_key(point)&&point==LicenseKey{}&&
+        !temporary.shared_secret(point,secret)&&secret==ModernSharedSecret{},
+        "disabled temporary key operations clear outputs");
+    point.fill(1);
+    expect(!derive_license_key(chain,point)&&point==LicenseKey{},"disabled derivation clears output");
+    Identity identity;
+    PublicPoint pin{};
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    ClientEkProof proof{};
+    proof.proof_size=1;proof.public_key.fill(1);
+    CryptoMaterial material;
+    PendingSessionKeys pending;
+    expect(!prepare_modern_session(temporary,identity,pin,{},{},{},0,alpha,beta,material,proof)&&
+        !material.ready()&&!proof.proof_size&&proof.public_key==LicenseKey{},
+        "disabled modern material preparation links and rejects");
+    expect(pending.initialize(alpha,beta,shared),"independent pending material fixture");
+    proof.proof_size=1;
+    expect(!prepare_modern_session(temporary,identity,pin,{},{},{},0,alpha,beta,pending,proof)&&
+        pending.ready()&&!proof.proof_size,"disabled preparation preserves ready pending material");
+    std::array<char,320> command{};command.fill('x');
+    const auto original=command;
+    expect(!build_clientek_command(proof,command)&&command==original,
+        "disabled serializer leaves storage unchanged");
 }
 void staged_clientek()
 {
@@ -499,5 +539,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -6,10 +6,15 @@
 
 namespace mssv::ts {
 using ModernSharedSecret=std::array<std::uint8_t,64>;
+// True only when the optional backend is built and its initialization succeeds.
+// A false result must never trigger automatic negotiation of a different mode.
+[[nodiscard]] bool modern_key_available() noexcept;
 // Optional libsodium backend (MSSV_ENABLE_TS_ED25519). Mathematical
 // derivation only; a point or successful derivation is NOT proof of trust.
 // Reject empty chains, invalid/small/mixed-order/noncanonical points.
 // Validate signature, pinned identity and time policy independently.
+// Without the optional backend the operations link but fail closed, clear
+// their output where applicable and never derive or activate material.
 [[nodiscard]] bool derive_license_key(const UnverifiedLicenseChain& chain,
     LicenseKey& out) noexcept;
 class TemporaryKey final {

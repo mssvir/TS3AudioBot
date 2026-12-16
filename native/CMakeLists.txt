@@ -270,6 +270,8 @@ if(MSSV_ENABLE_TS_CRYPTO)
         target_link_libraries(mssv_ts_modern_key_tests PRIVATE mssv_ts_crypto)
         list(APPEND MSSV_TEST_TARGETS mssv_ts_modern_key_tests)
         add_test(NAME mssv_ts_modern_key_tests COMMAND mssv_ts_modern_key_tests)
+    else()
+        target_sources(mssv_ts_crypto PRIVATE src/ts_modern_key_unavailable.cpp)
     endif()
 endif()
 

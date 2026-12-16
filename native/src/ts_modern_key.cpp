@@ -48,6 +48,7 @@ bool valid_point(const LicenseKey& p) noexcept
         sodium_memcmp(sum.data(),identity.data(),identity.size())==0;
 }
 }
+bool modern_key_available() noexcept {return sodium_init()>=0;}
 bool derive_license_key(const UnverifiedLicenseChain& chain,LicenseKey& out) noexcept
 {
     out.fill(0);
