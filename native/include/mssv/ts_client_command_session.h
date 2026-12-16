@@ -47,7 +47,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> begin_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
-        std::string_view clientinit) noexcept
+        std::string_view clientinit,bool initial_ack_committed=false) noexcept
     {
         constexpr auto cap=normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);
         if(active_||abandoned_||now<last_now_||clientinit.size()>cap||
@@ -63,9 +63,9 @@ public:
         const auto start=mode==ClientHandshakeMode::modern?SendStart::modern_client:SendStart::legacy_client;
         const auto bytes=std::span<const std::uint8_t>(
             reinterpret_cast<const std::uint8_t*>(clientinit.data()),clientinit.size());
-        if(!gate_.prepare_trusted(*id,now,alpha,beta,shared)||
+        if(!gate_.prepare_trusted(*id,now,alpha,beta,shared,initial_ack_committed)||
             (mode==ClientHandshakeMode::modern&&!gate_.clientek_committed(*id,now))||
-            !sender_.initialize(Direction::client_to_server,start,alpha,beta,shared)||
+            !sender_.initialize(Direction::client_to_server,start,alpha,beta,shared,initial_ack_committed)||
             !acks_.begin(*id,now)||!sender_.stage(static_cast<std::uint8_t>(Flag::new_protocol),0,bytes,now)){
             abort();return std::nullopt;
         }

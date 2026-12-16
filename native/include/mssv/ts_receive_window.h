@@ -127,6 +127,14 @@ public:
         --occupied_;
         return true;
     }
+    // Only at a fresh empty generation-zero lane. A bootstrap owner
+    // consumed command ID 0 under the public key, not the session key.
+    [[nodiscard]] bool skip_initial() noexcept
+    {
+        if(count_||occupied_||window_.base()!=0||window_.generation()!=0||
+            window_.exhausted())return false;
+        return window_.advance(1);
+    }
     void reset() noexcept
     {
         values_ = {};

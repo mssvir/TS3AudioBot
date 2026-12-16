@@ -26,11 +26,11 @@ public:
     [[nodiscard]] std::size_t outstanding() const noexcept {return queue_.count();}
     [[nodiscard]] bool initialize(Direction direction,SendStart start,
         std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-        std::span<const std::uint8_t> shared) noexcept
+        std::span<const std::uint8_t> shared,bool initial_ack_committed=false) noexcept
     {
         if(ready())return false;
         reset();
-        return sender_.initialize(direction,start,alpha,beta,shared);
+        return sender_.initialize(direction,start,alpha,beta,shared,initial_ack_committed);
     }
     [[nodiscard]] CommandIoSchedule schedule(std::uint64_t now) const noexcept
     {

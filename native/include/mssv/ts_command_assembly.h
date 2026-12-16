@@ -107,6 +107,8 @@ public:
         }
         return {Output::ready, first_header, generation, total, compressed};
     }
+    [[nodiscard]] bool skip_initial() noexcept
+    {return lane_==Type::command&&queue_.skip_initial();}
     void reset() noexcept { queue_.reset(); }
 private:
     Type lane_;

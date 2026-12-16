@@ -35,10 +35,10 @@ public:
     }
     [[nodiscard]] bool prepare_trusted(std::uint64_t epoch,std::uint64_t now,
         std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-        std::span<const std::uint8_t> shared) noexcept
+        std::span<const std::uint8_t> shared,bool initial_ack_committed=false) noexcept
     {
         if(!observe(epoch,now)||phase()!=ClientPhase::handshake)return false;
-        if(!receiver_.initialize(alpha,beta,shared)||!lifecycle_.trusted_keys_prepared(epoch)){
+        if(!receiver_.initialize(alpha,beta,shared,initial_ack_committed)||!lifecycle_.trusted_keys_prepared(epoch)){
             (void)close(epoch);return false;
         }
         return true;

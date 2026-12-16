@@ -151,8 +151,24 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
                 decoded.alpha==wire_alpha&&decoded.beta==fields.beta&&decoded.omega==fields.omega&&
                 !driver.ready(),"decode actual UDP candidate without readiness");
-            expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::would_block&&
-                decoded.omega_size==0,"no data clears prior candidate");
+            expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::invalid&&
+                decoded.omega_size==0,"candidate closes initial receive lane");
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                !driver.initial_ack_schedule(attempt+1,3000)&&
+                driver.poll_initial_ack(attempt+1,10000)==P::failed&&driver.fd()==fd,
+                "key prep waits for ACK, stale ACK cannot close");
+            const auto ack_schedule=driver.initial_ack_schedule(attempt,3000);
+            expect(ack_schedule&&ack_schedule->write_interest&&ack_schedule->deadline_ms==10000&&
+                driver.poll_initial_ack(attempt,3000)==P::sent&&
+                driver.poll_initial_ack(attempt,3000)==P::idle,"exactly one bootstrap ACK");
+            readable(peer.fd);
+            const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
+            expect(ack>0,"initial ACK wire");
+            const auto ack_view=open_bootstrap_packet(Direction::client_to_server,
+                std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
+            expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.packet_id==0&&
+                ack_view->header.client_id==0&&ack_view->size==2&&read_be16(scratch.data())==0,
+                "initial ACK uses public bootstrap key and correct counter");
         }
         if(identity_mode==7){
             expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
@@ -186,6 +202,37 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 std::span{raw}.first(static_cast<std::size_t>(n)),wire);
             expect(opened&&opened->header.packet_id==1&&opened->header.type==Type::command,
                 "clientinit uses reference negotiated key");
+            if(identity_mode==6){
+                std::array<std::uint8_t,receive_buffer_limit> scratch{};
+                const std::string_view confirm="initserver aclid=7";
+                const auto send_confirm=[&](std::uint16_t id){
+                    const auto size=seal_encrypted_packet(material,Direction::server_to_client,
+                        Header{id,0,Type::command,0},Sequence{id,0},
+                        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},wire);
+                    expect(size&&sendto(peer.fd,wire.data(),*size,0,
+                        reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(*size),
+                        "encrypted confirmation wire");
+                    readable(fd);
+                };
+                send_confirm(0);
+                expect(driver.receive_one(1,3002,raw,scratch)==UdpCommandInput::ignored&&!driver.ready(),
+                    "consumed bootstrap command ID cannot confirm");
+                send_confirm(1);
+                expect(driver.receive_one(1,3003,raw,scratch)==UdpCommandInput::admitted,
+                    "session command ID continues at one");
+                std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+                std::array<std::uint8_t,command_text_limit> text{};
+                expect(driver.take(1,3003,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+                    driver.ready()&&driver.poll_send(1,3003)==P::sent,"ordered confirmation and ACK");
+                readable(peer.fd);
+                const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
+                expect(ack>0,"session ACK wire");
+                const auto decoded=open_encrypted_packet(material,Direction::client_to_server,0,
+                    std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
+                expect(decoded&&decoded->header.type==Type::ack&&decoded->header.packet_id==1&&
+                    decoded->header.client_id==7&&decoded->size==2&&read_be16(scratch.data())==1,
+                    "encrypted ACK counter continues at one");
+            }
             expect(driver.close(1),"legacy identity session close");
         }
     }

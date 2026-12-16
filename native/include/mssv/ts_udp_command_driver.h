@@ -215,7 +215,7 @@ public:
     {
         using S=UdpSocket::State;
         if(!attempt_id||attempt_id!=attempt()||!owned_mode_||!identity_reply_||
-            init_active_||session_.active())return {S::invalid,0,EBUSY};
+            init_active_||session_.active()||initial_candidate_)return {S::invalid,0,EBUSY};
         if(!check_owned_handshake(attempt_id,now))return {S::failed,0,ETIMEDOUT};
         if(raw.size()<receive_buffer_limit)return {S::invalid,0,EINVAL};
         const auto result=socket_.receive(raw.first(receive_buffer_limit));
@@ -223,8 +223,8 @@ public:
         return result;
     }
     // Optional narrow wire-to-fields receive path for the configured
-    // profile. A candidate does not acknowledge the packet, advance a
-    // reliable counter, establish trust or activate the session.
+    // profile. A candidate stages eligibility for one bootstrap ACK;
+    // it does not establish trust or activate the session.
     [[nodiscard]] UdpNegotiationInput receive_owned_negotiation(std::uint64_t attempt_id,
         std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
         LegacyHandshakeFields& fields) noexcept
@@ -233,6 +233,33 @@ public:
         std::uint64_t now,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
         ModernHandshakeFields& fields) noexcept
     {return receive_negotiation(attempt_id,now,raw,scratch,ClientHandshakeMode::modern,fields);}
+    // One fixed initial ACK on the same socket, using the public bootstrap
+    // key. Would-block leaves the transition pending; successful local
+    // transport acceptance consumes outgoing ACK ID 0. No peer proof.
+    [[nodiscard]] std::optional<CommandIoSchedule> initial_ack_schedule(
+        std::uint64_t attempt_id,std::uint64_t now) const noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||!owned_deadline_ms_||
+            session_.active())return std::nullopt;
+        if(now<owned_last_ms_||now>=*owned_deadline_ms_)return CommandIoSchedule{false,now};
+        return CommandIoSchedule{!initial_ack_sent_,*owned_deadline_ms_};
+    }
+    [[nodiscard]] ReliablePoll poll_initial_ack(std::uint64_t attempt_id,std::uint64_t now) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||session_.active())
+            return ReliablePoll::failed;
+        if(!check_owned_handshake(attempt_id,now))return ReliablePoll::failed;
+        if(initial_ack_sent_)return ReliablePoll::idle;
+        const auto payload=encode_ack(0);
+        std::array<std::uint8_t,mac_size+header_size(Direction::client_to_server)+2> wire{};
+        const auto size=seal_bootstrap_packet(Direction::client_to_server,
+            Header{0,0,Type::ack,0},payload,wire);
+        if(!size){abort_init();return ReliablePoll::failed;}
+        const auto result=socket_.send(std::span{wire}.first(*size));
+        if(result.state==UdpSocket::State::would_block)return ReliablePoll::blocked;
+        if(result.state!=UdpSocket::State::ok){abort_init();return ReliablePoll::failed;}
+        initial_ack_sent_=true;return ReliablePoll::sent;
+    }
     // Called only after external bootstrap completes on THIS socket.
     // Modern mode requires clientek already committed externally.
     // Failure closes the endpoint; no retry with the old negotiated key.
@@ -268,6 +295,7 @@ public:
         if(!attempt_id||attempt_id!=attempt()||!identity_reply_||session_.active()||
             init_active_||clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(!check_owned_handshake(attempt_id,now))return false;
+        if(initial_candidate_&&!initial_ack_sent_)return false;
         if((owned_mode_&&*owned_mode_!=ClientHandshakeMode::legacy)||!same_init_identity(identity)||
             !prepare_pinned_legacy_session(identity,init_alpha_,pinned,fields,owned_pending_)){
             abort_init();return false;
@@ -291,6 +319,7 @@ public:
             clientek_.active()||clientek_accepted_||owned_pending_.ready())return false;
         if(identity_reply_){
             if(!check_owned_handshake(attempt_id,now)){temporary.reset();return false;}
+            if(initial_candidate_&&!initial_ack_sent_)return false;
             if(owned_mode_&&*owned_mode_!=ClientHandshakeMode::modern){
                 temporary.reset();abort_init();return false;
             }
@@ -495,7 +524,7 @@ private:
         fields={};
         if(!attempt_id||attempt_id!=attempt())return R::stale;
         if(!owned_mode_||*owned_mode_!=mode||!identity_reply_||init_active_||
-            session_.active()||owned_pending_.ready()||clientek_.active()||clientek_accepted_)
+            session_.active()||owned_pending_.ready()||clientek_.active()||clientek_accepted_||initial_candidate_)
             return R::invalid;
         if(!check_owned_handshake(attempt_id,now))return R::failed;
         if(raw.size()<receive_buffer_limit||scratch.size()<receive_buffer_limit||
@@ -505,8 +534,9 @@ private:
         if(input.state==S::would_block)return R::would_block;
         if(input.state==S::failed)return R::failed;
         if(input.state!=S::ok)return R::ignored;
-        return decode_initial_negotiation(raw.first(input.size),scratch.first(receive_buffer_limit),fields)?
-            R::candidate:R::ignored;
+        if(!decode_initial_negotiation(raw.first(input.size),scratch.first(receive_buffer_limit),fields))
+            return R::ignored;
+        initial_candidate_=true;return R::candidate;
     }
     [[nodiscard]] bool same_init_identity(const Identity& identity) const noexcept
     {PublicPoint point{};return identity.public_point(point)&&point==init_identity_;}
@@ -514,13 +544,15 @@ private:
     {
         OPENSSL_cleanse(init_alpha_.data(),init_alpha_.size());init_identity_.fill(0);identity_reply_=false;
         init_attempt_deadline_={};owned_deadline_ms_.reset();owned_last_ms_=0;owned_mode_.reset();
+        initial_candidate_=initial_ack_sent_=false;
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
         std::string_view clientinit) noexcept
     {
-        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit);
+        if(initial_candidate_&&!initial_ack_sent_){abort_init();return std::nullopt;}
+        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_ack_sent_);
         if(!result)abort_init();else clear_identity_reply();
         return result;
     }
@@ -542,6 +574,7 @@ private:
     InitAlpha init_alpha_{};
     PublicPoint init_identity_{};
     bool identity_reply_=false;
+    bool initial_candidate_=false,initial_ack_sent_=false;
     std::optional<ClientHandshakeMode> owned_mode_;
     InitTime init_attempt_deadline_{};
     std::optional<std::uint64_t> owned_deadline_ms_;
