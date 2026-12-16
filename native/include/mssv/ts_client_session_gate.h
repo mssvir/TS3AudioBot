@@ -18,6 +18,11 @@ class ClientSessionGate final {
 public:
     [[nodiscard]] std::uint64_t epoch() const noexcept {return lifecycle_.epoch();}
     [[nodiscard]] ClientPhase phase() const noexcept {return lifecycle_.phase();}
+    [[nodiscard]] std::optional<std::uint64_t> handshake_deadline() const noexcept
+    {
+        if(phase()==ClientPhase::disconnected||application_ready())return std::nullopt;
+        return deadline_;
+    }
     [[nodiscard]] std::uint16_t client_id() const noexcept {return lifecycle_.client_id();}
     [[nodiscard]] bool application_ready() const noexcept {return lifecycle_.application_ready();}
     [[nodiscard]] std::optional<std::uint64_t> begin(ClientHandshakeMode mode,

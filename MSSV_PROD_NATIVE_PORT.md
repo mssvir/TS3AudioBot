@@ -437,3 +437,7 @@ UdpCommandDriver owns a kernel-connected nonblocking UDP socket and ClientComman
 ## Receive buffer alias rejection (source-only)
 
 Reject overlapping input and scratch ranges before UDP consumption or authenticated session decryption, and reject overlapping assembly/text output ranges before consuming an ordered command. Adjacent disjoint ranges remain valid. The existing UDP loopback CTest source checks exact and partial alias rejection, preservation of queued datagrams and confirmation, and adjacent output buffers. This is a defensive enforcement of the existing disjoint-buffer contract, not a handshake or live transport expansion. No build/test execution or production change.
+
+## Passive post-key reactor readiness (source-only)
+
+Expose a side-effect-free command I/O schedule through the UDP driver: pending send/ACK or due retry requests writable readiness; future retry, hard send/ACK expiry, handshake, authenticated idle and tracked response deadlines supply the earliest independent timer. Once a retry is due, use writable readiness rather than repeatedly waking on the old retry deadline. The caller must recompute after mutations, service expired timers even without writable readiness, drain received records, and manage separate bootstrap readiness. No shared event loop, ping/pong or reconnect owner yet. UDP loopback CTest source adds pending-init, waiting-handshake, retry, hard expiry and stale-epoch cases; not executed. No production modification.

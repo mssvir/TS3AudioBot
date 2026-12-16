@@ -71,6 +71,22 @@ public:
     }
     [[nodiscard]] bool check_time(std::uint64_t id,std::uint64_t now) noexcept
     {return observe(id,now);}
+    // A reactor must recompute after each mutation, call poll at timer
+    // expiry even without writable readiness, and drain receive output
+    // after admitted input. Snapshot does not advance any clock.
+    [[nodiscard]] std::optional<CommandIoSchedule> schedule(std::uint64_t id,
+        std::uint64_t now) const noexcept
+    {
+        if(!active_||id!=epoch())return std::nullopt;
+        if(now<last_now_||now>std::numeric_limits<std::uint64_t>::max()-ConnectionClock::idle_timeout_ms)
+            return CommandIoSchedule{false,now};
+        auto out=sender_.schedule(now);
+        out.write_interest=out.write_interest||acks_.size()!=0;
+        out.include_deadline(acks_.deadline());
+        out.include_deadline(response_.deadline());
+        out.include_deadline(ready()?clock_.idle_deadline():gate_.handshake_deadline());
+        return out;
+    }
     // One datagram per call. Initial clientinit is committed only after
     // transport acceptance, never on a blocked send. No other sends are
     // admitted before that transition, so the first sent result is init.

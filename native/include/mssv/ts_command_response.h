@@ -26,6 +26,8 @@ public:
     CommandResponse(const CommandResponse&)=delete;
     CommandResponse& operator=(const CommandResponse&)=delete;
     [[nodiscard]] ResponsePhase phase() const noexcept {return phase_;}
+    [[nodiscard]] std::optional<std::uint64_t> deadline() const noexcept
+    {return current_?std::optional<std::uint64_t>{current_->deadline_ms}:std::nullopt;}
     [[nodiscard]] std::optional<PreparedRequest> prepare(std::string_view command,
         std::span<const CommandField> fields,std::uint64_t token,std::uint64_t now_ms,
         std::uint64_t timeout_ms,std::span<char> wire) noexcept

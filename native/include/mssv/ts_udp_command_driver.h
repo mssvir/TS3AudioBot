@@ -63,6 +63,11 @@ public:
         if(!session_.close(id))return false;
         socket_.close();return true;
     }
+    // Post-key readiness only; external bootstrap has separate timers.
+    // Do not register POLLOUT unconditionally for a UDP socket.
+    [[nodiscard]] std::optional<CommandIoSchedule> schedule(std::uint64_t id,
+        std::uint64_t now) const noexcept
+    {return matches(id)?session_.schedule(id,now):std::nullopt;}
     [[nodiscard]] ReliablePoll poll_send(std::uint64_t id,std::uint64_t now) noexcept
     {
         if(!matches(id))return ReliablePoll::failed;

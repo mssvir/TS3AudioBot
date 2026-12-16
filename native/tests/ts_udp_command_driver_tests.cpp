@@ -46,7 +46,11 @@ void loopback_command_session()
             "clientinit client_nickname=bot")==1&&driver.fd()==fd,"post-key same socket");
     expect(driver.bootstrap_send(bootstrap).state==UdpSocket::State::invalid&&
         driver.bootstrap_receive(raw).state==UdpSocket::State::invalid,"bootstrap closed");
+    const auto pending=driver.schedule(1,0);
+    expect(pending&&pending->write_interest&&pending->deadline_ms==100,"pending init readiness");
     expect(driver.poll_send(1,1)==P::sent,"send clientinit");
+    const auto waiting=driver.schedule(1,1);
+    expect(waiting&&!waiting->write_interest&&waiting->deadline_ms==100,"handshake timer without write");
     readable(peer.fd);
     const auto init=recv(peer.fd,raw.data(),raw.size(),0);
     expect(init>0,"init datagram");
@@ -77,6 +81,11 @@ void loopback_command_session()
         O::invalid&&!driver.ready(),"overlap must not consume confirmation");
     expect(driver.take(1,3,Type::command,assembled,text).status==O::confirmed&&driver.ready()&&
         driver.poll_send(1,3)==P::sent,"confirmation and outgoing ACK");
+    const auto retry=driver.schedule(1,3);
+    const auto due=driver.schedule(1,1001);
+    expect(retry&&!retry->write_interest&&retry->deadline_ms==1001&&
+        due&&due->write_interest&&due->deadline_ms==30001,"retry readiness and hard expiry");
+    expect(!driver.schedule(2,3),"stale schedule");
     readable(peer.fd);
     const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
     expect(ack>0,"ack datagram");

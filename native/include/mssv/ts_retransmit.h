@@ -12,6 +12,18 @@
 #include <span>
 
 namespace mssv::ts {
+// Passive readiness snapshot. When write_interest is true, register
+// writable readiness instead of repeatedly polling an already-due retry.
+// deadline_ms remains an independent timer (including hard expiry).
+struct CommandIoSchedule {
+    bool write_interest=false;
+    std::optional<std::uint64_t> deadline_ms;
+    void include_deadline(std::optional<std::uint64_t> value) noexcept
+    {
+        if(value&&(!deadline_ms||*value<*deadline_ms))deadline_ms=value;
+    }
+};
+
 // Bounded single-owner retransmission storage, for already sealed wire
 // datagrams. The caller authenticates ACKs before invoking acknowledge.
 // The same ciphertext must be retried, never encrypted under a reused nonce.
@@ -77,6 +89,21 @@ public:
         if (adaptive_ && !s->retried) (void)rtt_.sample((now_ms-s->first)*1000);
         s->used=false; s->size=0; --count_;
         return true;
+    }
+    // Side-effect-free snapshot for an external readiness reactor.
+    // Once a retry is due, writable interest replaces its retry timer,
+    // but its absolute expiry must still wake the owner on backpressure.
+    [[nodiscard]] CommandIoSchedule schedule(std::uint64_t now_ms) const noexcept
+    {
+        CommandIoSchedule out{};
+        for(const auto& s:slots_){
+            if(!s.used)continue;
+            out.include_deadline(s.first+timeout_ms);
+            const auto due=s.last+std::min(current_retry_ms(),timeout_ms-(s.last-s.first));
+            if(now_ms>=due)out.write_interest=true;
+            else out.include_deadline(due);
+        }
+        return out;
     }
     // Inspect only. A blocked send does not move its retry deadline.
     // Result span is borrowed until the next mutation of this queue.

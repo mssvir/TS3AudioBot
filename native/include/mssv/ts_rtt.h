@@ -98,6 +98,11 @@ public:
         if(now>std::numeric_limits<std::uint64_t>::max()-idle_timeout_ms)return false;
         initialized_=true;expired_=false;last_now_=last_message_=last_ping_=now;return true;
     }
+    [[nodiscard]] std::optional<std::uint64_t> idle_deadline() const noexcept
+    {
+        if(!initialized_)return std::nullopt;
+        return last_message_+idle_timeout_ms;
+    }
     [[nodiscard]] bool authenticated_input(std::uint64_t now) noexcept
     {
         if(!observe(now)||check_expired(now))return false;

@@ -32,6 +32,15 @@ public:
         reset();
         return sender_.initialize(direction,start,alpha,beta,shared);
     }
+    [[nodiscard]] CommandIoSchedule schedule(std::uint64_t now) const noexcept
+    {
+        auto out=queue_.schedule(now);
+        if(sender_.pending()){
+            out.write_interest=true;
+            out.include_deadline(pending_since_+Queue::timeout_ms);
+        }
+        return out;
+    }
     // Reserve capacity before sealing. A single unsent staged command owns
     // the remaining slot until transport accepts it. A blocked send never
     // starts the retransmission timer, but has its own absolute deadline.
