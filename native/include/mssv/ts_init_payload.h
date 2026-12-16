@@ -107,6 +107,9 @@ struct InitChallengePayload {
         command.empty()||command.size()>init_client_payload_limit-init_reply_prefix_size||
         out.size()<init_reply_prefix_size+command.size()||
         std::find(command.begin(),command.end(),0)!=command.end())return std::nullopt;
+    const auto written=out.first(init_reply_prefix_size+command.size());
+    if(byte_spans_overlap(written,challenge)||byte_spans_overlap(written,solution)||
+        byte_spans_overlap(written,command))return std::nullopt;
     init_detail::put32(out.data(),init_version);out[4]=4;
     std::copy(challenge.begin()+1,challenge.end(),out.begin()+5);
     std::copy(solution.begin(),solution.end(),out.begin()+237);

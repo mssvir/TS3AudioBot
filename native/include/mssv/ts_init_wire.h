@@ -67,7 +67,7 @@ public:
         if(!check_time(now))return phase()==InitPhase::expired?InitInput::expired:InitInput::failed;
         if(!sent_)return InitInput::ignored;
         const auto packet=open_init1_packet(Direction::server_to_client,raw);
-        if(!packet)return InitInput::ignored;
+        if(!packet||packet->header.packet_id!=101)return InitInput::ignored;
         const auto result=state_.receive(packet->payload,now);
         if(result!=InitInput::ignored){sent_=prepared_=false;retry_at_=now;}
         return result;

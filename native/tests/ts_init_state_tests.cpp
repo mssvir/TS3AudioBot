@@ -84,6 +84,9 @@ void wire_exchange()
     incoming[0]^=1;
     expect(exchange.receive(echo_wire,start+2s)==I::ignored,"reject invalid init prefix");
     incoming[0]^=1;
+    incoming[9]^=1;
+    expect(exchange.receive(echo_wire,start+2s)==I::ignored,"reject wrong Init1 packet ID");
+    incoming[9]^=1;
     expect(exchange.receive(echo_wire,start+2s)==I::accepted&&exchange.phase()==P::waiting_challenge,
         "valid echo stages step2");
     std::array<std::uint8_t,init_challenge_size> challenge{};

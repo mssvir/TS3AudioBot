@@ -44,6 +44,17 @@ void exercise()
         std::equal(y.begin(),y.end(),output.begin()+237)&&
         std::equal(cmd.begin(),cmd.end(),output.begin()+301),"step4 exact layout");
     const auto canary=output;
+    expect(!build_init_step4(challenge,y,std::span{output}.first(3),output)&&output==canary,
+        "overlapping command rejected atomically");
+    std::array<std::uint8_t,init_client_payload_limit> alias{};
+    std::copy(challenge.begin(),challenge.end(),alias.begin());
+    const auto saved=alias;
+    expect(!build_init_step4(std::span{alias}.first(challenge.size()),y,cmd,alias)&&alias==saved,
+        "overlapping challenge rejected atomically");
+    std::array<std::uint8_t,init_client_payload_limit+3> adjacent{};
+    std::copy(cmd.begin(),cmd.end(),adjacent.begin()+304);
+    expect(build_init_step4(challenge,y,std::span{adjacent}.subspan(304,3),adjacent)==304,
+        "adjacent command accepted");
     expect(!build_init_step4(challenge,y,cmd,std::span{output}.first(303))&&output==canary,
         "short output atomic");
     auto bad=challenge;bad[129]=0xff;
