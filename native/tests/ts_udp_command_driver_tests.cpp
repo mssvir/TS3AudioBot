@@ -585,13 +585,13 @@ void owned_connection_confirmation()
         return *static_cast<const Queue::ClockSample*>(context);
     },&sample);
     const auto async_work=[&](){
-        const auto round=poll_set.wait(start+2s,0,queue.fd());
+        const auto round=queue.wait(start+2s,0);
         expect(!round.error&&round.count==1&&queue.can_submit(),"worker admission round");
         expect(queue.submit(round.items[0],start+2s,3)&&queue.outstanding()==1&&
             !queue.can_submit()&&!queue.submit(round.items[0],start+2s,3)&&
             !poll_set.detach(*handle),"worker exclusive admission and backpressure");
-        const auto waiting=poll_set.wait(start+2s,1000,queue.fd());
-        expect(!waiting.error&&waiting.count==0&&(waiting.control_events&POLLIN),
+        const auto waiting=queue.wait(start+2s,1000);
+        expect(!waiting.error&&waiting.count==0&&(waiting.worker_events&POLLIN)&&!waiting.control_events,
             "leased bot omitted and completion wakes poll");
         expect(queue.drain_wake(),"drain worker wake");
         const auto completion=queue.take();
@@ -799,7 +799,19 @@ void shared_connection_poll_set()
     const char wake='x';
     expect(write(write_end.fd,&wake,1)==1,"poll wake");
     const auto control=set.wait(start+1s,0,read_end.fd);
-    expect(!control.error&&(control.control_events&POLLIN),"poll shared control wake");
+    expect(!control.error&&(control.control_events&POLLIN)&&!control.worker_events,"poll shared control wake");
+    mssv::LinuxWorkerWake completion_wake;
+    expect(completion_wake.fd()>=0&&!completion_wake.error(),"poll worker eventfd");
+    mssv::LinuxWorkerWake::notify(&completion_wake);
+    const auto both=set.wait(start+1s,0,read_end.fd,false,completion_wake.fd());
+    expect(!both.error&&(both.control_events&POLLIN)&&(both.worker_events&POLLIN)&&
+        both.count==control.count,"poll independent application and worker wakes");
+    expect(set.wait(start+1s,0,read_end.fd,true,read_end.fd).error==EINVAL,
+        "poll rejects duplicate wake descriptors");
+    expect(completion_wake.drain(),"poll drains worker wake only");
+    const auto app_only=set.wait(start+1s,0,read_end.fd,false,completion_wake.fd());
+    expect(!app_only.error&&(app_only.control_events&POLLIN)&&!app_only.worker_events,
+        "poll application wake remains independent");
     expect(ra.stop(2)&&rb.stop(1)&&set.detach(*replacement)&&set.detach(*hb),
         "poll explicit teardown");
 }

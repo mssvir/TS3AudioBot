@@ -39,6 +39,13 @@ public:
     [[nodiscard]] bool can_submit() const noexcept
     {return !closed_&&wake_.error()==0&&outstanding_<Jobs;}
     [[nodiscard]] std::size_t outstanding() const noexcept {return outstanding_;}
+    // Register the completion wake and current admission state together.
+    // The optional application control fd remains independently reported.
+    // A finite timeout is required even if the wake descriptor failed;
+    // the owner still drains and collects all available completions.
+    [[nodiscard]] typename PollSet::Round wait(Time now,int max_wait_ms,
+        int control_fd=-1) noexcept
+    {return set_.wait(now,max_wait_ms,control_fd,can_submit(),fd());}
     // Capacity includes completed but uncollected jobs. Failed admission
     // returns ownership immediately. A bounded budget applies to one step.
     [[nodiscard]] bool submit(const ConnectionPollItem& item,Time now,std::size_t budget)

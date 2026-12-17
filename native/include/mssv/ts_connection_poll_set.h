@@ -60,6 +60,7 @@ public:
         std::size_t count=0;
         int error=0;
         short control_events=0;
+        short worker_events=0;
     };
     [[nodiscard]] std::optional<ConnectionPollHandle> attach(Bot& bot) noexcept
     {
@@ -150,7 +151,8 @@ public:
             slots_[lease.handle.slot].work_ticket!=lease.ticket)return false;
         slots_[lease.handle.slot].work_ticket=0;return true;
     }
-    // A caller-owned control fd (e.g. eventfd) can wake a blocking round.
+    // Independent application and worker-completion fds can wake a round.
+    // Both are borrowed for polling only; neither is drained here.
     // max_wait_ms is an explicit finite bound; negative values reject.
     // Deadline conversion rounds UP to avoid sub-ms busy polling.
     // When the worker queue cannot admit work, suppress only immediate
@@ -159,15 +161,18 @@ public:
     // use a finite bound and collect worker completions even on timeout.
     // EINTR is reported, not retried with a stale time snapshot.
     [[nodiscard]] Round wait(Time now,int max_wait_ms,int control_fd=-1,
-        bool work_admission=true) noexcept
+        bool work_admission=true,int worker_fd=-1) noexcept
     {
         Round out{};
-        if(now<Time{}||max_wait_ms<0||control_fd< -1){out.error=EINVAL;return out;}
-        std::array<pollfd,Capacity+1> fds{};
+        if(now<Time{}||max_wait_ms<0||control_fd< -1||worker_fd< -1||
+            (control_fd>=0&&control_fd==worker_fd)){out.error=EINVAL;return out;}
+        std::array<pollfd,Capacity+2> fds{};
         std::array<std::size_t,Capacity> mapping{};
         std::size_t nfds=0;
         int timeout=max_wait_ms;
         if(control_fd>=0)fds[nfds++]={control_fd,POLLIN,0};
+        if(worker_fd>=0)fds[nfds++]={worker_fd,POLLIN,0};
+        const std::size_t base=nfds;
         const auto clamp_ms=[&](std::uint64_t delay){
             if(delay<static_cast<std::uint64_t>(timeout))timeout=static_cast<int>(delay);
         };
@@ -192,21 +197,21 @@ public:
                         clamp_ms(static_cast<std::uint64_t>(ms));
                     }
                 }
-                // Even events==0 observes ERR/HUP/NVAL. Control fd must
-                // be independent from every borrowed connection socket.
-                if(t.fd<0||t.fd==control_fd){out.error=EINVAL;return out;}
+                // Even events==0 observes ERR/HUP/NVAL. Wake descriptors
+                // must be independent from every borrowed connection socket.
+                if(t.fd<0||t.fd==control_fd||t.fd==worker_fd){out.error=EINVAL;return out;}
                 short events=0;
                 if(t.read_interest)events|=POLLIN;
                 if(t.write_interest)events|=POLLOUT;
-                mapping[nfds-(control_fd>=0?1:0)]=out.count;
+                mapping[nfds-base]=out.count;
                 fds[nfds++]={t.fd,events,0};
             }
             ++out.count;
         }
         cursor_=(cursor_+1)%Capacity;
         if(::poll(fds.data(),static_cast<nfds_t>(nfds),timeout)<0){out.error=errno;return out;}
-        const std::size_t base=control_fd>=0?1:0;
-        if(base)out.control_events=fds[0].revents;
+        if(control_fd>=0)out.control_events=fds[0].revents;
+        if(worker_fd>=0)out.worker_events=fds[control_fd>=0?1:0].revents;
         for(std::size_t j=base;j<nfds;++j)out.items[mapping[j-base]].revents=fds[j].revents;
         return out;
     }
