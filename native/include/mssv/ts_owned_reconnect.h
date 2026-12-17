@@ -59,6 +59,17 @@ public:
         }
         return out;
     }
+    // Checked transport forwarding for a shared dispatcher. Logical
+    // and transport identifiers must both match the original registration.
+    [[nodiscard]] OwnedConnectionIo service_io(std::uint64_t id,std::uint64_t attempt,Time now,
+        bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+    {
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt())
+            return {OwnedHandshakeStep::stale,{}};
+        if(!valid_time(now))return {OwnedHandshakeStep::invalid,{}};
+        last_now_=now;
+        return connection_.service_io(attempt,now,readable,writable,raw,scratch);
+    }
     [[nodiscard]] bool start(Time now,const ReconnectLaunch& launch) noexcept
     {
         if(phase()!=ReconnectPhase::stopped||connection_.attempt()||connection_.has_abandoned()||

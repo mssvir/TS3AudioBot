@@ -16,6 +16,13 @@ struct ConnectionPollItem {
     OwnedReconnectPlan plan{};
     short revents=0;
 };
+enum class ConnectionDispatchKind {
+    stale,invalid,idle,recover,report_failure,confirm,retry,work,transport_error,io
+};
+struct ConnectionDispatch {
+    ConnectionDispatchKind kind=ConnectionDispatchKind::idle;
+    std::optional<OwnedConnectionIo> io;
+};
 // Shared bounded Linux poll set. All attachments are borrowed and must
 // outlive registration. Serialize attach/detach, wait and subsequent
 // dispatch on one owner; do not mutate connections concurrently in poll.
@@ -62,6 +69,43 @@ public:
             p.transport.has_value()!=item.plan.transport.has_value())return false;
         return !p.transport||(p.transport->attempt==item.plan.transport->attempt&&
             p.transport->fd==item.plan.transport->fd);
+    }
+    // One dispatch per item from a successful poll round, on the same
+    // serialized owner. Recompute plan using fresh time after poll.
+    // Report policy/work actions explicitly; never infer disconnect reason
+    // from a generic I/O result, launch a retry or run puzzle work here.
+    [[nodiscard]] ConnectionDispatch dispatch_one(const ConnectionPollItem& item,Time now,
+        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+    {
+        using K=ConnectionDispatchKind;
+        if(now<Time{})return {K::invalid,{}};
+        if(!current(item,now))return {K::stale,{}};
+        auto* bot=find(item.handle);
+        const auto p=bot->plan(now);
+        if(p.recover)return {K::recover,{}};
+        if(p.report_failure)return {K::report_failure,{}};
+        if(p.confirm)return {K::confirm,{}};
+        if(p.retry_deadline_ms){
+            const auto ms=static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+            if(ms>=*p.retry_deadline_ms)return {K::retry,{}};
+        }
+        if(!p.transport)return {K::idle,{}};
+        const auto& t=*p.transport;
+        // A hard socket error is not readiness. The lifecycle owner
+        // classifies it and closes the matching attempt.
+        if(item.revents&(POLLERR|POLLHUP|POLLNVAL))return {K::transport_error,{}};
+        // Honor both the registered interest and the fresh plan. Never
+        // reuse a readiness bit for a phase that did not request it.
+        const auto& captured=*item.plan.transport;
+        if(t.phase!=captured.phase)return {K::stale,{}};
+        const bool read=captured.read_interest&&t.read_interest&&(item.revents&POLLIN);
+        const bool write=captured.write_interest&&t.write_interest&&(item.revents&POLLOUT);
+        const bool due=t.deadline&&now>=*t.deadline;
+        if(!due&&t.needs_work)return {K::work,{}};
+        if(!due&&!read&&!write)return {K::idle,{}};
+        const auto result=bot->service_io(p.epoch,t.attempt,now,read,write,raw,scratch);
+        return {K::io,result};
     }
     // A caller-owned control fd (e.g. eventfd) can wake a blocking round.
     // max_wait_ms is an explicit finite bound; negative values reject.

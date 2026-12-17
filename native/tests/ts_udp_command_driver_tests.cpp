@@ -687,14 +687,37 @@ void shared_connection_poll_set()
         first.items[1].handle==*hb&&set.current(first.items[0],start)&&
         (first.items[0].revents&POLLOUT)&&(first.items[1].revents&POLLOUT),
         "poll both writable sockets");
+    using K=ConnectionDispatchKind;
+    using H=OwnedHandshakeStep;
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    for(std::size_t i=0;i<first.count;++i){
+        const auto sent=set.dispatch_one(first.items[i],start,raw,scratch);
+        expect(sent.kind==K::io&&sent.io&&sent.io->step==H::progress,
+            "poll dispatch sends each bot initial datagram");
+        readable(peer.fd);
+        const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+        expect(n>0&&open_init1_packet(Direction::client_to_server,
+            std::span{raw}.first(static_cast<std::size_t>(n))),"poll actual bot datagram");
+    }
     const auto second=set.wait(start,0);
     expect(!second.error&&second.items[0].handle==*hb,"poll rotates order");
+    expect(set.dispatch_one(second.items[0],start,raw,scratch).kind==K::idle,
+        "poll no readiness no dispatch");
     expect(ra.failed(1,ReconnectReason::timeout,start)&&!set.current(first.items[0],start),
         "poll old snapshot rejected after transition");
     const auto waiting=set.wait(start+1s,0);
     expect(!waiting.error&&waiting.items[0].plan.retry_deadline_ms==1000&&
         !waiting.items[0].plan.transport&&waiting.items[1].plan.transport,
         "poll retry deadline independent of other socket");
+    expect(set.dispatch_one(first.items[0],start+1s,raw,scratch).kind==K::stale,
+        "poll dispatcher rejects previous lifecycle");
+    expect(set.dispatch_one(waiting.items[0],start+1s,raw,scratch).kind==K::retry,
+        "poll exposes due retry without launching");
+    const auto expired=set.dispatch_one(waiting.items[1],start+1s,raw,scratch);
+    expect(expired.kind==K::io&&expired.io&&expired.io->step==H::failed&&b.attempt()==0,
+        "poll services deadline without socket readiness");
+    const auto failed=rb.plan(start+1s);
+    expect(failed.report_failure,"poll exposes failure for policy classification");
     launch.deadline=start+2s;
     expect(ra.retry(1,start+1s,launch)&&!set.current(waiting.items[0],start+1s),
         "poll retry epoch invalidates waiting snapshot");
