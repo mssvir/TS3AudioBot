@@ -81,6 +81,29 @@ public:
         last_now_=now;
         return connection_.service_work(attempt,now,unix_seconds,puzzle_budget,stop);
     }
+    // Application operations use both logical and transport identity.
+    // Response views borrow caller/connection storage; consume before
+    // further operations. Confirmation itself must be drained before
+    // the owner can mark the lifecycle connected.
+    [[nodiscard]] CommandSessionMessage take(std::uint64_t id,std::uint64_t attempt,Time now,
+        Type lane,std::span<std::uint8_t> assembled,std::span<std::uint8_t> text) noexcept
+    {
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt()||
+            !valid_time(now))return {};
+        last_now_=now;return connection_.take(attempt,now,lane,assembled,text);
+    }
+    [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t attempt,Time now,
+        std::string_view command,std::span<const CommandField> fields,std::uint64_t token,
+        std::uint64_t timeout,std::span<char> scratch) noexcept
+    {
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt()||
+            phase()!=ReconnectPhase::connected||!valid_time(now))return {TrackedSendStatus::not_ready,{}};
+        last_now_=now;return connection_.request(attempt,now,command,fields,token,timeout,scratch);
+    }
+    // Recovery remains available after stop/failure; retries cannot
+    // advance the logical epoch until the abandoned request is drained.
+    [[nodiscard]] std::optional<CommandRequest> recover(std::uint64_t id) noexcept
+    {return id==epoch()&&id?connection_.take_abandoned():std::nullopt;}
     [[nodiscard]] bool start(Time now,const ReconnectLaunch& launch) noexcept
     {
         if(phase()!=ReconnectPhase::stopped||connection_.attempt()||connection_.has_abandoned()||

@@ -99,6 +99,25 @@ public:
         // Unreachable with sole ownership of the private pool.
         std::terminate();
     }
+    // Drain-before-collect in one bounded owner operation, even when
+    // notification failed or a poll returned no worker readiness.
+    // At most Jobs completions can exist; only the owner submits.
+    struct CompletionBatch {
+        std::array<Completion,Jobs> items{};
+        std::size_t count=0;
+        bool wake_ok=false;
+    };
+    [[nodiscard]] CompletionBatch collect()
+    {
+        CompletionBatch batch{};
+        batch.wake_ok=drain_wake();
+        while(batch.count<Jobs){
+            const auto completion=take();
+            if(!completion)break;
+            batch.items[batch.count++]=*completion;
+        }
+        return batch;
+    }
     // Owner joins before returning ownership. Queued jobs may be
     // cancelled without touching the bot; caller consumes completions
     // and decides whether to close or resume each returned connection.

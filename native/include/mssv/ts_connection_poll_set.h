@@ -78,6 +78,34 @@ public:
         if(!find(h)||slots_[h.slot].work_ticket)return false;
         slots_[h.slot].bot=nullptr;return true;
     }
+    // Serialized application/lifecycle boundary. Never touch a leased
+    // connection, even to inspect its logical epoch. No implicit retry,
+    // failure classification or reentrant application callback.
+    [[nodiscard]] CommandSessionMessage take(ConnectionPollHandle h,std::uint64_t epoch,
+        std::uint64_t attempt,Time now,Type lane,std::span<std::uint8_t> assembled,
+        std::span<std::uint8_t> text) noexcept
+    {
+        auto* bot=available(h);
+        return bot?bot->take(epoch,attempt,now,lane,assembled,text):CommandSessionMessage{};
+    }
+    [[nodiscard]] TrackedSendResult request(ConnectionPollHandle h,std::uint64_t epoch,
+        std::uint64_t attempt,Time now,std::string_view command,std::span<const CommandField> fields,
+        std::uint64_t token,std::uint64_t timeout,std::span<char> scratch) noexcept
+    {
+        auto* bot=available(h);
+        return bot?bot->request(epoch,attempt,now,command,fields,token,timeout,scratch):
+            TrackedSendResult{TrackedSendStatus::not_ready,{}};
+    }
+    [[nodiscard]] std::optional<CommandRequest> recover(ConnectionPollHandle h,std::uint64_t epoch) noexcept
+    {auto* bot=available(h);return bot?bot->recover(epoch):std::nullopt;}
+    [[nodiscard]] bool confirm(ConnectionPollHandle h,std::uint64_t epoch,Time now) noexcept
+    {auto* bot=available(h);return bot&&bot->confirmed(epoch,now);}
+    [[nodiscard]] bool fail(ConnectionPollHandle h,std::uint64_t epoch,ReconnectReason reason,Time now) noexcept
+    {auto* bot=available(h);return bot&&bot->failed(epoch,reason,now);}
+    [[nodiscard]] bool retry(ConnectionPollHandle h,std::uint64_t epoch,Time now,const ReconnectLaunch& launch) noexcept
+    {auto* bot=available(h);return bot&&bot->retry(epoch,now,launch);}
+    [[nodiscard]] bool stop(ConnectionPollHandle h,std::uint64_t epoch) noexcept
+    {auto* bot=available(h);return bot&&bot->stop(epoch);}
     // Never dispatch an event solely by fd: the kernel can reuse it.
     [[nodiscard]] bool current(const ConnectionPollItem& item,Time now) const noexcept
     {
@@ -221,6 +249,11 @@ private:
     {
         return h.slot<Capacity&&h.generation&&slots_[h.slot].generation==h.generation?
             slots_[h.slot].bot:nullptr;
+    }
+    [[nodiscard]] Bot* available(ConnectionPollHandle h) const noexcept
+    {
+        auto* bot=find(h);
+        return bot&&!slots_[h.slot].work_ticket?bot:nullptr;
     }
     std::array<Slot,Capacity> slots_{};
     std::size_t cursor_=0;

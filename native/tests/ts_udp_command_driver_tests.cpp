@@ -604,13 +604,20 @@ void owned_connection_confirmation()
         const auto waiting=queue.wait(start+2s,1000);
         expect(!waiting.error&&waiting.count==0&&(waiting.worker_events&POLLIN)&&!waiting.control_events,
             "leased bot omitted and completion wakes poll");
-        expect(queue.drain_wake(),"drain worker wake");
-        const auto completion=queue.take();
-        expect(completion&&completion->released&&completion->handle==*handle&&
-            completion->epoch==1&&completion->attempt==1&&
-            completion->state==mssv::WorkerCompletionState::finished&&completion->step&&
-            queue.outstanding()==0&&!queue.take(),"collect and return ownership");
-        return *completion->step;
+        std::array<std::uint8_t,16> leased_assembled{},leased_text{};
+        std::array<char,64> leased_request{};
+        expect(poll_set.take(*handle,1,1,start+2s,Type::command,leased_assembled,leased_text).status==
+            SessionGateOutput::invalid&&poll_set.request(*handle,1,1,start+2s,"whoami",{},42,5000,
+            leased_request).status==TrackedSendStatus::not_ready&&
+            !poll_set.recover(*handle,1)&&!poll_set.confirm(*handle,1,start+2s)&&
+            !poll_set.stop(*handle,1)&&!poll_set.fail(*handle,1,ReconnectReason::timeout,start+2s),
+            "leased application and lifecycle operations refused");
+        const auto completed=queue.collect();
+        expect(completed.wake_ok&&completed.count==1&&completed.items[0].released&&
+            completed.items[0].handle==*handle&&completed.items[0].epoch==1&&completed.items[0].attempt==1&&
+            completed.items[0].state==mssv::WorkerCompletionState::finished&&completed.items[0].step&&
+            queue.outstanding()==0&&queue.collect().count==0,"collect and return ownership");
+        return *completed.items[0].step;
     };
     expect(async_work()==H::progress,"owner finish Init1 via worker");
     std::array<char,108> omega{};
@@ -652,7 +659,10 @@ void owned_connection_confirmation()
     expect(received.step==H::progress&&received.input==I::admitted&&!owner.ready(),"owner queued confirmation");
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};
-    expect(owner.take(1,start+3s,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+    expect(poll_set.take(*handle,2,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
+        poll_set.take(*handle,1,2,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
+        !owner.ready(),"stale application identities cannot consume confirmation");
+    expect(poll_set.take(*handle,1,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
         owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected,
         "owner confirms only after authenticated ordered initserver");
     // The peer has not ACKed clientinit. At exactly +1000 ms the
@@ -668,20 +678,26 @@ void owned_connection_confirmation()
         read_be16(scratch.data())==1,"owner ACK counter handoff");
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
-    expect(reconnect.confirmed(1,start+3s)&&poll_set.detach(*handle),"confirmation lifecycle and detach");
     std::array<char,normal_outgoing_limit> command_buffer{};
-    const auto request=owner.request(1,start+3s,"whoami",{},42,5000,command_buffer);
+    expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
+        TrackedSendStatus::not_ready&&!poll_set.confirm(*handle,2,start+3s)&&
+        poll_set.confirm(*handle,1,start+3s),"confirmation lifecycle gates application requests");
+    expect(poll_set.request(*handle,1,2,start+3s,"whoami",{},42,5000,command_buffer).status==
+        TrackedSendStatus::not_ready,"stale application request refused");
+    const auto request=poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer);
     expect(request.status==TrackedSendStatus::staged&&request.request,
         "owner stages tracked request");
-    expect(!reconnect.stop(2)&&reconnect.stop(1)&&!owner.ready()&&owner.attempt()==0,
+    expect(!poll_set.stop(*handle,2)&&poll_set.stop(*handle,1)&&!owner.ready()&&owner.attempt()==0,
         "owner closes confirmed session");
     const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
     const std::string_view replacement="clientinit client_nickname=bot";
     expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)&&
         owner.attempt()==0,"owner refuses replacement while old request needs recovery");
-    const auto abandoned=owner.take_abandoned();
+    expect(!poll_set.recover(*handle,2),"stale recovery cannot drain old request");
+    const auto abandoned=poll_set.recover(*handle,1);
     expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
-        !owner.take_abandoned(),"owner returns abandoned request exactly once");
+        !poll_set.recover(*handle,1)&&poll_set.detach(*handle)&&
+        !poll_set.stop(*handle,1),"owner returns abandoned request exactly once");
     expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)==2,
         "owner replacement starts after recovery without consuming an attempt on rejection");
     expect(owner.service_io(1,start+4s,true,true,raw,scratch).step==H::stale&&
@@ -798,7 +814,7 @@ void shared_connection_poll_set()
     const auto failed=rb.plan(start+1s);
     expect(failed.report_failure,"poll exposes failure for policy classification");
     launch.deadline=start+2s;
-    expect(ra.retry(1,start+1s,launch)&&!set.current(waiting.items[0],start+1s),
+    expect(set.retry(*ha,1,start+1s,launch)&&!set.current(waiting.items[0],start+1s),
         "poll retry epoch invalidates waiting snapshot");
     expect(set.detach(*ha)&&!set.detach(*ha),"poll detach once");
     const auto replacement=set.attach(ra);
