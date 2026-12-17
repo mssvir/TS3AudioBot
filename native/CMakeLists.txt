@@ -78,7 +78,14 @@ add_executable(mssv_process_supervision_metrics_tests
 
 target_link_libraries(mssv_process_supervision_metrics_tests PRIVATE mssv_process_supervision)
 
+add_executable(mssv_shared_worker_pool_tests tests/shared_worker_pool_tests.cpp)
+target_include_directories(mssv_shared_worker_pool_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(mssv_shared_worker_pool_tests PRIVATE Threads::Threads)
+add_test(NAME mssv_shared_worker_pool_tests COMMAND mssv_shared_worker_pool_tests)
+set_tests_properties(mssv_shared_worker_pool_tests PROPERTIES TIMEOUT 20)
+
 set(MSSV_TEST_TARGETS
+    mssv_shared_worker_pool_tests
     mssv_process_supervision_tests
     mssv_process_supervision_conformance_tests
     mssv_process_supervisor_failure_injection_tests
