@@ -18,6 +18,10 @@ struct WorkerJob {
 };
 enum class WorkerCompletionState { finished,cancelled };
 struct WorkerCompletion {std::uint64_t token;WorkerCompletionState state;};
+// A nonblocking, noexcept notification after publishing completion(s).
+// Context must outlive the pool, including shutdown. May be called on
+// multiple workers concurrently; must not call back into the pool.
+using WorkerWake=void(*)(void*) noexcept;
 // Fixed outstanding capacity (queued + running + completed). Callbacks
 // must own or borrow valid context until completion is collected. Only the
 // serialized lifecycle owner calls shutdown/destructor; callbacks must not
@@ -28,7 +32,8 @@ template<std::size_t Workers=2,std::size_t Capacity=32>
 class SharedWorkerPool final {
     static_assert(Workers>0&&Workers<=32&&Capacity>=Workers&&Capacity<=1024);
 public:
-    SharedWorkerPool()
+    explicit SharedWorkerPool(WorkerWake wake=nullptr,void* context=nullptr)
+        :wake_(wake),wake_context_(context)
     {
         for(auto& thread:threads_)
             thread=std::jthread([this](std::stop_token stop){worker(stop);});
@@ -65,12 +70,16 @@ public:
     }
     void shutdown()
     {
+        bool cancelled=false;
         {
             std::lock_guard lock(mutex_);
             closing_=true;
-            for(auto& slot:slots_)if(slot.state==State::queued)slot.state=State::cancelled;
+            for(auto& slot:slots_)if(slot.state==State::queued){
+                slot.state=State::cancelled;cancelled=true;
+            }
             queued_=0;
         }
+        if(cancelled)notify_completion();
         for(auto& thread:threads_)thread.request_stop();
         cv_.notify_all();
         for(auto& thread:threads_)if(thread.joinable())thread.join();
@@ -95,8 +104,13 @@ private:
                 std::lock_guard lock(mutex_);
                 slots_[i].state=State::finished;
             }
+            notify_completion();
         }
     }
+    void notify_completion() noexcept
+    {if(wake_)wake_(wake_context_);}
+    const WorkerWake wake_;
+    void* const wake_context_;
     std::mutex mutex_;
     std::condition_variable_any cv_;
     std::array<Slot,Capacity> slots_{};
