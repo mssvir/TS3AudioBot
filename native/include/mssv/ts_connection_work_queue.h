@@ -21,6 +21,11 @@ public:
     using Lease=typename PollSet::WorkLease;
     struct ClockSample {Time steady;std::uint64_t unix_seconds;};
     using SampleClock=ClockSample(*)(void*) noexcept;
+    enum class WorkAdmission { not_requested,submitted,not_admitted,invalid_budget };
+    struct Dispatch {
+        ConnectionDispatch connection;
+        WorkAdmission admission=WorkAdmission::not_requested;
+    };
     struct Completion {
         ConnectionPollHandle handle;
         std::uint64_t epoch,attempt;
@@ -60,6 +65,21 @@ public:
             (void)set_.release_work(*lease);pending={};return false;
         }
         ++outstanding_;return true;
+    }
+    // Route one captured item through the same owner dispatch boundary.
+    // Only explicit handshake work can acquire a lease. A rejected job
+    // leaves the connection with the owner; policy and I/O results remain
+    // visible unchanged. Call once per item with freshly sampled time.
+    [[nodiscard]] Dispatch dispatch_one(const ConnectionPollItem& item,Time now,
+        std::size_t budget,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch)
+    {
+        Dispatch result{set_.dispatch_one(item,now,raw,scratch)};
+        if(result.connection.kind!=ConnectionDispatchKind::work)return result;
+        if(!budget||budget>InitChallenge::max_steps_per_call){
+            result.admission=WorkAdmission::invalid_budget;return result;
+        }
+        result.admission=submit(item,now,budget)?WorkAdmission::submitted:WorkAdmission::not_admitted;
+        return result;
     }
     // Drain BEFORE taking all available completions, even after shutdown.
     // Always collect on a bounded timeout too, including wake failure.

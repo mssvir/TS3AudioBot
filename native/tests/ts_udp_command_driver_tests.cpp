@@ -587,9 +587,20 @@ void owned_connection_confirmation()
     const auto async_work=[&](){
         const auto round=queue.wait(start+2s,0);
         expect(!round.error&&round.count==1&&queue.can_submit(),"worker admission round");
-        expect(queue.submit(round.items[0],start+2s,3)&&queue.outstanding()==1&&
+        using A=Queue::WorkAdmission;
+        using K=ConnectionDispatchKind;
+        const auto invalid=queue.dispatch_one(round.items[0],start+2s,0,raw,scratch);
+        expect(invalid.connection.kind==K::work&&invalid.admission==A::invalid_budget&&
+            !invalid.connection.io&&queue.can_submit()&&queue.outstanding()==0&&
+            poll_set.current(round.items[0],start+2s),"invalid work budget retains ownership");
+        const auto admitted=queue.dispatch_one(round.items[0],start+2s,3,raw,scratch);
+        expect(admitted.connection.kind==K::work&&admitted.admission==A::submitted&&
+            !admitted.connection.io&&queue.outstanding()==1&&
             !queue.can_submit()&&!queue.submit(round.items[0],start+2s,3)&&
             !poll_set.detach(*handle),"worker exclusive admission and backpressure");
+        const auto stale=queue.dispatch_one(round.items[0],start+2s,3,raw,scratch);
+        expect(stale.connection.kind==K::stale&&stale.admission==A::not_requested&&
+            queue.outstanding()==1,"leased snapshot cannot dispatch or admit again");
         const auto waiting=queue.wait(start+2s,1000);
         expect(!waiting.error&&waiting.count==0&&(waiting.worker_events&POLLIN)&&!waiting.control_events,
             "leased bot omitted and completion wakes poll");
