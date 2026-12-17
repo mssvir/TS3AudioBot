@@ -550,3 +550,7 @@ Added `owned_bootstrap_plan`, an attempt-scoped passive state/readiness/deadline
 ## Retain Init1 step4 until typed negotiation admission (source-only)
 
 The explicitly configured owned exchange retains its exact Init1 reply across `finish_init` instead of destroying the only retry source after local UDP acceptance. `poll_owned_init_retry` reuses the same wire and original one-second cadence/deadline until a typed candidate is admitted; admission clears the retained Init1 state. The negotiation readiness plan exposes the due write and next retry deadline while continuing to allow reads. Compatibility handoffs still reset Init1 immediately. Added source checks for a queued unrelated packet, exact step4 retry, stale attempt isolation, retry scheduling and cessation after candidate. No build/test/benchmark, workflow or production changes.
+
+## Enforce readiness at socket receive boundaries (source-only)
+
+Passive readiness is now enforced before reading from the UDP socket: owned Init1 will not consume packets before the corresponding outbound step is accepted, and the post-key receive path leaves queued transition traffic untouched until encrypted clientinit is accepted. Initial public ACK polling is excluded once ClientEK is staged or accepted. The owner still services current attempt/session timeouts before attempting I/O. Added source checks for pre-send receive rejection and an actual early clientek ACK queued before encrypted clientinit, then recognized afterward. No build/test/benchmark, workflow or production changes.

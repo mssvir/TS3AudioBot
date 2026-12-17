@@ -109,6 +109,8 @@ void loopback_init_exchange(unsigned identity_mode=0)
             plan->deadline==start+10s&&!driver.owned_bootstrap_plan(init_attempt+1,start),
             "initial plan writes only and rejects stale attempt");
     }
+    if(strict)expect(receive(start).transport==S::invalid&&driver.fd()==fd,
+        "owned receive disabled before actual step0 acceptance");
     expect(send(start)==P::sent,"step0 sent");read_step(0);
     if(strict){
         const auto plan=driver.owned_bootstrap_plan(init_attempt,start);
@@ -536,7 +538,16 @@ void modern_transport_handoff()
     expect(!driver.activate_pending(1,pending,0,100,init)&&pending.ready()&&
         driver.activate_pending(2,pending,0,100,init)==1&&!pending.ready()&&!driver.ready(),
         "attempt-checked modern activation");
-    expect(driver.poll_send(1,1)==ReliablePoll::sent,"modern clientinit sent");
+    const auto early_payload=encode_ack(1);
+    const auto early_size=seal_bootstrap_packet(Direction::server_to_client,
+        Header{0,0,Type::ack,0},early_payload,raw);
+    expect(early_size&&sendto(peer.fd,raw.data(),*early_size,0,
+        reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(*early_size),
+        "early ACK queued before clientinit");
+    readable(driver.fd());
+    expect(!driver.read_interest(1)&&driver.receive_one(1,0,raw,scratch)==UdpCommandInput::invalid&&
+        driver.fd()>=0,"receive gate leaves early ACK queued");
+    expect(driver.poll_send(1,1)==ReliablePoll::sent&&driver.read_interest(1),"modern clientinit sent");
     readable(peer.fd);n=recv(peer.fd,raw.data(),raw.size(),0);
     CryptoMaterial server;
     expect(n>0&&server.initialize(alpha,beta,shared),"modern material");
@@ -555,12 +566,11 @@ void modern_transport_handoff()
             Header{0,0,Type::ack,0},payload,raw);
         expect(size.has_value(),"early ACK fixture");reply(std::span{raw}.first(*size));
     };
+    expect(driver.receive_one(1,2,raw,scratch)==I::bootstrap_ack&&!driver.ready(),
+        "queued early clientek ACK recognized as untrusted after send");
     bootstrap_ack(2);
     expect(driver.receive_one(1,2,raw,scratch)==I::ignored&&!driver.ready(),
         "public ACK cannot acknowledge encrypted clientinit");
-    bootstrap_ack(1);
-    expect(driver.receive_one(1,2,raw,scratch)==I::bootstrap_ack&&!driver.ready(),
-        "one early clientek ACK recognized as untrusted");
     bootstrap_ack(1);
     expect(driver.receive_one(1,2,raw,scratch)==I::ignored,"early permission consumed");
     const auto payload=encode_ack(2);

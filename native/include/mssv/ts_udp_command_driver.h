@@ -214,7 +214,7 @@ public:
         }
         // After step4 acceptance the next packet may carry key negotiation.
         // Leave it queued for explicit same-socket handoff.
-        if(init_.reply_sent()||raw.size()<receive_buffer_limit)
+        if(init_.reply_sent()||(owned_mode_&&!init_.read_interest())||raw.size()<receive_buffer_limit)
             return {S::invalid,InitInput::ignored,{}};
         const auto input=socket_.receive(raw.first(receive_buffer_limit));
         if(input.state==S::failed){abort_init();return {S::failed,InitInput::failed,{}};}
@@ -386,7 +386,7 @@ public:
         std::uint64_t attempt_id,std::uint64_t now) const noexcept
     {
         if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||!owned_deadline_ms_||
-            session_.active())return std::nullopt;
+            session_.active()||clientek_.active()||clientek_accepted_)return std::nullopt;
         if(now<owned_last_ms_||now>=*owned_deadline_ms_)return CommandIoSchedule{false,now};
         if(initial_ack_pending_&&now<initial_ack_next_ms_)
             return CommandIoSchedule{false,std::min(initial_ack_next_ms_,*owned_deadline_ms_)};
@@ -394,8 +394,8 @@ public:
     }
     [[nodiscard]] ReliablePoll poll_initial_ack(std::uint64_t attempt_id,std::uint64_t now) noexcept
     {
-        if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||session_.active())
-            return ReliablePoll::failed;
+        if(!attempt_id||attempt_id!=attempt()||!initial_candidate_||session_.active()||
+            clientek_.active()||clientek_accepted_)return ReliablePoll::failed;
         if(!check_owned_handshake(attempt_id,now))return ReliablePoll::failed;
         if(!initial_ack_pending_)return ReliablePoll::idle;
         if(now<initial_ack_next_ms_)return ReliablePoll::wait;
@@ -665,6 +665,7 @@ public:
         using R=UdpCommandInput;using S=UdpSocket::State;
         if(!matches(id))return R::stale;
         if(!session_.check_time(id,now)){socket_.close();return R::failed;}
+        if(!session_.read_interest())return R::invalid;
         if(raw.size()<receive_buffer_limit||scratch.size()<receive_buffer_limit||
             byte_spans_overlap(raw.first(receive_buffer_limit),scratch.first(receive_buffer_limit)))
             return R::invalid;
