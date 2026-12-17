@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_connection_poll_set.h"
+#include "mssv/ts_connection_work_queue.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -571,7 +572,29 @@ void owned_connection_confirmation()
     expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(command.data()),command.size()),
         "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
         "owner actual alpha");
-    expect(work(start+2s)==H::progress,"owner finish Init1");
+    using Queue=ConnectionWorkQueue<1,1,1,2,2>;
+    Queue::ClockSample sample{start+2s,0};
+    Queue queue(poll_set,[](void* context) noexcept {
+        return *static_cast<const Queue::ClockSample*>(context);
+    },&sample);
+    const auto async_work=[&](){
+        const auto round=poll_set.wait(start+2s,0,queue.fd());
+        expect(!round.error&&round.count==1&&queue.can_submit(),"worker admission round");
+        expect(queue.submit(round.items[0],start+2s,3)&&queue.outstanding()==1&&
+            !queue.can_submit()&&!queue.submit(round.items[0],start+2s,3)&&
+            !poll_set.detach(*handle),"worker exclusive admission and backpressure");
+        const auto waiting=poll_set.wait(start+2s,1000,queue.fd());
+        expect(!waiting.error&&waiting.count==0&&(waiting.control_events&POLLIN),
+            "leased bot omitted and completion wakes poll");
+        expect(queue.drain_wake(),"drain worker wake");
+        const auto completion=queue.take();
+        expect(completion&&completion->released&&completion->handle==*handle&&
+            completion->epoch==1&&completion->attempt==1&&
+            completion->state==mssv::WorkerCompletionState::finished&&completion->step&&
+            queue.outstanding()==0&&!queue.take(),"collect and return ownership");
+        return *completion->step;
+    };
+    expect(async_work()==H::progress,"owner finish Init1 via worker");
     std::array<char,108> omega{};
     std::array<unsigned char,17> a64{},b64{};
     const auto omega_size=server.public_base64(omega);
@@ -587,7 +610,7 @@ void owned_connection_confirmation()
     const auto ack=open_bootstrap_packet(Direction::client_to_server,receive_peer(),scratch);
     expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==0&&ack->size==2&&
         read_be16(scratch.data())==0,"owner initial ACK");
-    expect(work(start+2s)==H::progress&&work(start+2s)==H::activated&&
+    expect(async_work()==H::progress&&async_work()==H::activated&&
         owner.plan(1,start+2s)->phase==OwnedConnectionPhase::confirming&&!owner.ready()&&
         !owner.plan(1,start+2s)->read_interest,"owner activated but not confirmed");
     expect(io(start+2s,false,true)==H::progress,"owner clientinit");
@@ -613,6 +636,8 @@ void owned_connection_confirmation()
     const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
     expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
         read_be16(scratch.data())==1,"owner ACK counter handoff");
+    queue.shutdown();
+    expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     expect(reconnect.confirmed(1,start+3s)&&poll_set.detach(*handle),"confirmation lifecycle and detach");
     std::array<char,normal_outgoing_limit> command_buffer{};
     const auto request=owner.request(1,start+3s,"whoami",{},42,5000,command_buffer);
