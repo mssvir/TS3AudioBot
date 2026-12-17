@@ -37,6 +37,24 @@ class ConnectionPollSet final {
 public:
     using Time=InitState::Time;
     using Bot=OwnedReconnect<SendCapacity,AckCapacity>;
+    // Owner-issued exclusive handoff. Do not copy into multiple jobs.
+    // The worker may call run once, with freshly sampled clocks. The
+    // reactor must not access the bot or its borrowed state until it
+    // observes synchronized completion (or knows submission failed).
+    struct WorkLease {
+        ConnectionPollHandle handle{};
+        std::uint64_t ticket=0,epoch=0,attempt=0;
+        Bot* bot=nullptr;
+        [[nodiscard]] OwnedHandshakeStep run(Time now,std::uint64_t unix_seconds,
+            std::size_t puzzle_budget,std::stop_token stop={}) const noexcept
+        {
+            if(!bot||!ticket)return OwnedHandshakeStep::stale;
+            return bot->service_work(epoch,attempt,now,unix_seconds,puzzle_budget,stop);
+        }
+    };
+    ConnectionPollSet()=default;
+    ConnectionPollSet(const ConnectionPollSet&)=delete;
+    ConnectionPollSet& operator=(const ConnectionPollSet&)=delete;
     struct Round {
         std::array<ConnectionPollItem,Capacity> items{};
         std::size_t count=0;
@@ -56,14 +74,14 @@ public:
     }
     [[nodiscard]] bool detach(ConnectionPollHandle h) noexcept
     {
-        if(!find(h))return false;
+        if(!find(h)||slots_[h.slot].work_ticket)return false;
         slots_[h.slot].bot=nullptr;return true;
     }
     // Never dispatch an event solely by fd: the kernel can reuse it.
     [[nodiscard]] bool current(const ConnectionPollItem& item,Time now) const noexcept
     {
         const auto* bot=find(item.handle);
-        if(!bot)return false;
+        if(!bot||slots_[item.handle.slot].work_ticket)return false;
         const auto p=bot->plan(now);
         if(p.epoch!=item.plan.epoch||p.phase!=item.plan.phase||
             p.transport.has_value()!=item.plan.transport.has_value())return false;
@@ -107,6 +125,31 @@ public:
         const auto result=bot->service_io(p.epoch,t.attempt,now,read,write,raw,scratch);
         return {K::io,result};
     }
+    // Reserve exactly one handshake work action. From this point wait(),
+    // current(), dispatch_one() and detach() must not inspect or mutate
+    // the borrowed bot until the owner returns the lease after completion.
+    [[nodiscard]] std::optional<WorkLease> acquire_work(const ConnectionPollItem& item,Time now) noexcept
+    {
+        if(now<Time{}||!current(item,now)||
+            next_work_ticket_==std::numeric_limits<std::uint64_t>::max())return std::nullopt;
+        auto* bot=find(item.handle);
+        const auto p=bot->plan(now);
+        if(p.recover||p.report_failure||p.confirm||!p.transport||
+            !p.transport->needs_work||p.transport->phase!=OwnedConnectionPhase::bootstrap||
+            (p.transport->deadline&&now>=*p.transport->deadline)||
+            (item.revents&(POLLERR|POLLHUP|POLLNVAL)))return std::nullopt;
+        const auto ticket=++next_work_ticket_;
+        slots_[item.handle.slot].work_ticket=ticket;
+        return WorkLease{item.handle,ticket,p.epoch,p.transport->attempt,bot};
+    }
+    // Call only AFTER a synchronized worker completion/cancellation or
+    // failed admission. No implicit cancellation or join takes place.
+    [[nodiscard]] bool release_work(const WorkLease& lease) noexcept
+    {
+        if(!lease.ticket||!lease.bot||find(lease.handle)!=lease.bot||
+            slots_[lease.handle.slot].work_ticket!=lease.ticket)return false;
+        slots_[lease.handle.slot].work_ticket=0;return true;
+    }
     // A caller-owned control fd (e.g. eventfd) can wake a blocking round.
     // max_wait_ms is an explicit finite bound; negative values reject.
     // Deadline conversion rounds UP to avoid sub-ms busy polling.
@@ -128,7 +171,7 @@ public:
         for(std::size_t n=0;n<Capacity;++n){
             const auto i=(cursor_+n)%Capacity;
             const auto& s=slots_[i];
-            if(!s.bot)continue;
+            if(!s.bot||s.work_ticket)continue;
             auto& item=out.items[out.count];
             item.handle={i,s.generation};item.plan=s.bot->plan(now);
             const auto& p=item.plan;
@@ -163,7 +206,7 @@ public:
         return out;
     }
 private:
-    struct Slot {Bot* bot=nullptr;std::uint64_t generation=0;};
+    struct Slot {Bot* bot=nullptr;std::uint64_t generation=0,work_ticket=0;};
     [[nodiscard]] Bot* find(ConnectionPollHandle h) const noexcept
     {
         return h.slot<Capacity&&h.generation&&slots_[h.slot].generation==h.generation?
@@ -171,6 +214,7 @@ private:
     }
     std::array<Slot,Capacity> slots_{};
     std::size_t cursor_=0;
+    std::uint64_t next_work_ticket_=0;
 };
 } // namespace mssv::ts
 #endif

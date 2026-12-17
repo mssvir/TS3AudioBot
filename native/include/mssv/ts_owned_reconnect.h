@@ -70,6 +70,17 @@ public:
         last_now_=now;
         return connection_.service_io(attempt,now,readable,writable,raw,scratch);
     }
+    // Only the exclusive connection owner may call this, including when
+    // ownership has temporarily transferred to a worker.
+    [[nodiscard]] OwnedHandshakeStep service_work(std::uint64_t id,std::uint64_t attempt,Time now,
+        std::uint64_t unix_seconds,std::size_t puzzle_budget,std::stop_token stop={}) noexcept
+    {
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt())
+            return OwnedHandshakeStep::stale;
+        if(!valid_time(now))return OwnedHandshakeStep::invalid;
+        last_now_=now;
+        return connection_.service_work(attempt,now,unix_seconds,puzzle_budget,stop);
+    }
     [[nodiscard]] bool start(Time now,const ReconnectLaunch& launch) noexcept
     {
         if(phase()!=ReconnectPhase::stopped||connection_.attempt()||connection_.has_abandoned()||

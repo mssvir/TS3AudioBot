@@ -500,8 +500,14 @@ void owned_connection_confirmation()
     std::array<char,64> body{};
     OwnedConnection<2,2> owner(identity,pin,body);
     std::string init="clientinit client_nickname=bot";
-    expect(owner.start(reinterpret_cast<const sockaddr*>(&address),len,ClientHandshakeMode::legacy,
-        1,start,start+10s,init)==1,"confirmation start");
+    ReconnectConfig reconnect_config;
+    OwnedReconnect<2,2> reconnect(owner,reconnect_config);
+    ConnectionPollSet<1,2,2> poll_set;
+    const auto handle=poll_set.attach(reconnect);
+    expect(handle.has_value(),"confirmation poll registration");
+    const ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,start+10s,init};
+    expect(reconnect.start(start,launch)&&reconnect.transport_attempt()==1,"confirmation start");
     init.assign("clientinit client_nickname=changed");
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     std::array<std::uint8_t,normal_outgoing_limit> wire{};
@@ -528,7 +534,24 @@ void owned_connection_confirmation()
     const auto io=[&](InitState::Time now,bool read,bool write){
         return owner.service_io(1,now,read,write,raw,scratch).step;
     };
-    const auto work=[&](InitState::Time now){return owner.service_work(1,now,0,3);};
+    std::optional<ConnectionPollSet<1,2,2>::WorkLease> old_lease;
+    const auto work=[&](InitState::Time now){
+        const auto round=poll_set.wait(now,0);
+        expect(!round.error&&round.count==1&&
+            poll_set.dispatch_one(round.items[0],now,raw,scratch).kind==ConnectionDispatchKind::work,
+            "confirmation work requested");
+        const auto lease=poll_set.acquire_work(round.items[0],now);
+        expect(lease.has_value()&&!poll_set.current(round.items[0],now)&&
+            !poll_set.acquire_work(round.items[0],now)&&!poll_set.detach(*handle),
+            "confirmation exclusive work lease");
+        expect(poll_set.dispatch_one(round.items[0],now,raw,scratch).kind==ConnectionDispatchKind::stale&&
+            poll_set.wait(now,0).count==0,"confirmation leased bot not polled or dispatched");
+        if(old_lease)expect(!poll_set.release_work(*old_lease),"confirmation stale lease rejected");
+        const auto result=lease->run(now,0,3);
+        expect(poll_set.release_work(*lease)&&!poll_set.release_work(*lease),
+            "confirmation one-shot lease return");
+        old_lease=lease;return result;
+    };
     expect(io(start,false,true)==H::progress,"owner step0");
     auto packet=open_init1_packet(Direction::client_to_server,receive_peer());
     expect(packet&&packet->payload.size()>=5&&packet->payload[4]==0,"owner step0 wire");
@@ -590,11 +613,12 @@ void owned_connection_confirmation()
     const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
     expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
         read_be16(scratch.data())==1,"owner ACK counter handoff");
+    expect(reconnect.confirmed(1,start+3s)&&poll_set.detach(*handle),"confirmation lifecycle and detach");
     std::array<char,normal_outgoing_limit> command_buffer{};
     const auto request=owner.request(1,start+3s,"whoami",{},42,5000,command_buffer);
     expect(request.status==TrackedSendStatus::staged&&request.request,
         "owner stages tracked request");
-    expect(!owner.stop(2)&&owner.stop(1)&&!owner.ready()&&owner.attempt()==0,
+    expect(!reconnect.stop(2)&&reconnect.stop(1)&&!owner.ready()&&owner.attempt()==0,
         "owner closes confirmed session");
     const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
     const std::string_view replacement="clientinit client_nickname=bot";
