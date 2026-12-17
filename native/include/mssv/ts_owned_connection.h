@@ -1,0 +1,174 @@
+// Licensed under the Open Software License v. 3.0.
+#ifndef MSSV_TS_OWNED_CONNECTION_H
+#define MSSV_TS_OWNED_CONNECTION_H
+#include "mssv/ts_owned_handshake_step.h"
+
+namespace mssv::ts {
+enum class OwnedConnectionPhase { bootstrap,confirming,connected };
+struct OwnedConnectionPlan {
+    std::uint64_t attempt=0;
+    int fd=-1;
+    OwnedConnectionPhase phase=OwnedConnectionPhase::bootstrap;
+    bool read_interest=false,write_interest=false,needs_work=false;
+    std::optional<InitState::Time> deadline;
+};
+struct OwnedConnectionIo {
+    OwnedHandshakeStep step=OwnedHandshakeStep::waiting;
+    std::optional<UdpCommandInput> input;
+};
+
+// Single-connection owner, not a thread or polling loop. The identity
+// must outlive this object and remain unchanged; the independent pin and
+// clientinit are copied, not borrowed from network input. All operations
+// are serialized; one captured transport attempt identifies callbacks
+// even after transition to the internal authenticated session epoch.
+template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
+class OwnedConnection final {
+public:
+    using Time=InitState::Time;
+    explicit OwnedConnection(const Identity& identity,const PublicPoint& pin,
+        std::span<char> response_storage,bool keepalive=false) noexcept
+        :identity_(identity),pin_(pin),driver_(response_storage,keepalive){}
+    ~OwnedConnection() noexcept {clear_clientinit();}
+    OwnedConnection(const OwnedConnection&)=delete;
+    OwnedConnection& operator=(const OwnedConnection&)=delete;
+    [[nodiscard]] std::uint64_t attempt() const noexcept {return driver_.attempt();}
+    [[nodiscard]] bool ready() const noexcept {return driver_.ready();}
+
+    [[nodiscard]] std::optional<std::uint64_t> start(const sockaddr* endpoint,socklen_t length,
+        ClientHandshakeMode mode,std::uint32_t timestamp,Time now,Time deadline,
+        std::string_view clientinit) noexcept
+    {
+        if(attempt()||!identity_.ready()||pin_[0]!=4||now<Time{}||deadline<=now||
+            !ticks(now)||!ticks(deadline)||*ticks(deadline)<=*ticks(now)||
+            clientinit.empty()||clientinit.size()>clientinit_.size())return std::nullopt;
+        ParsedCommandText parsed{};
+        if(!parse_command_text(clientinit,CommandTextKind::named,parsed)||parsed.name!="clientinit"||
+            parsed.row_count!=1||parsed.option_count)return std::nullopt;
+        if(driver_.open(endpoint,length)!=0)return std::nullopt;
+        session_epoch_=0;clear_clientinit();
+        const auto id=attempt();
+        if(!driver_.begin_owned_init(id,mode,timestamp,now,deadline)){
+            (void)driver_.close_bootstrap(id);return std::nullopt;
+        }
+        std::copy(clientinit.begin(),clientinit.end(),clientinit_.begin());
+        clientinit_size_=clientinit.size();return id;
+    }
+    [[nodiscard]] std::optional<OwnedConnectionPlan> plan(std::uint64_t id,Time now) const noexcept
+    {
+        if(!id||id!=attempt())return std::nullopt;
+        OwnedConnectionPlan out{};out.attempt=id;out.fd=driver_.fd();
+        if(!session_epoch_){
+            const auto p=driver_.owned_bootstrap_plan(id,now);
+            if(!p)return std::nullopt;
+            using P=UdpOwnedPhase;
+            out.read_interest=p->read_interest;out.write_interest=p->write_interest;
+            out.needs_work=p->phase==P::solve||p->phase==P::identity_reply||
+                p->phase==P::finish_init||p->phase==P::prepare_keys||p->phase==P::activate;
+            out.deadline=p->deadline;return out;
+        }
+        out.phase=ready()?OwnedConnectionPhase::connected:OwnedConnectionPhase::confirming;
+        const auto ms=ticks(now);
+        if(!ms){out.deadline=now;return out;}
+        const auto p=driver_.schedule(session_epoch_,*ms);
+        if(!p)return std::nullopt;
+        out.read_interest=driver_.read_interest(session_epoch_);out.write_interest=p->write_interest;
+        if(p->deadline_ms)out.deadline=time(*p->deadline_ms);
+        return out;
+    }
+    [[nodiscard]] OwnedConnectionIo service_io(std::uint64_t id,Time now,
+        bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+    {
+        using R=OwnedHandshakeStep;using I=UdpCommandInput;
+        if(!id||id!=attempt())return {R::stale,{}};
+        if(!session_epoch_){
+            const auto result=service_owned_handshake_io(driver_,id,now,readable,writable,raw,scratch);
+            if(result==R::failed)clear_clientinit();
+            return {result,{}};
+        }
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return {R::failed,{}};}
+        if(!driver_.check_session_time(session_epoch_,*ms))return {R::failed,{}};
+        const auto p=driver_.schedule(session_epoch_,*ms);
+        if(!p){(void)stop(id);return {R::failed,{}};}
+        // Service hard sender/queue deadlines even without POLLOUT.
+        // On ordinary events the ready send path has priority over reads.
+        if((writable&&p->write_interest)||(p->deadline_ms&&*ms>=*p->deadline_ms)){
+            const auto sent=driver_.poll_send(session_epoch_,*ms);
+            if(sent==ReliablePoll::failed)return {R::failed,{}};
+            return {sent==ReliablePoll::sent?R::progress:R::waiting,{}};
+        }
+        if(!readable||!driver_.read_interest(session_epoch_))return {R::waiting,{}};
+        const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch);
+        switch(input){
+        case I::failed:return {R::failed,input};
+        case I::stale:return {R::stale,input};
+        case I::invalid:return {R::invalid,input};
+        case I::would_block:return {R::waiting,input};
+        default:return {R::progress,input};
+        }
+    }
+    [[nodiscard]] OwnedHandshakeStep service_work(std::uint64_t id,Time now,
+        std::uint64_t unix_seconds,std::size_t puzzle_budget,std::stop_token stop_token={}) noexcept
+    {
+        using R=OwnedHandshakeStep;
+        if(!id||id!=attempt())return R::stale;
+        if(session_epoch_)return R::invalid;
+        const auto result=service_owned_handshake_work(driver_,id,now,identity_,pin_,unix_seconds,
+            std::string_view(clientinit_.data(),clientinit_size_),puzzle_budget,stop_token);
+        if(result==R::activated){session_epoch_=driver_.epoch();clear_clientinit();}
+        else if(result==R::failed)clear_clientinit();
+        return result;
+    }
+    [[nodiscard]] CommandSessionMessage take(std::uint64_t id,Time now,Type lane,
+        std::span<std::uint8_t> assembled,std::span<std::uint8_t> text) noexcept
+    {
+        if(!id||id!=attempt()||!session_epoch_)return {};
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return {SessionGateOutput::failed,0,{}};}
+        return driver_.take(session_epoch_,*ms,lane,assembled,text);
+    }
+    [[nodiscard]] TrackedSendResult request(std::uint64_t id,Time now,std::string_view command,
+        std::span<const CommandField> fields,std::uint64_t token,std::uint64_t timeout,
+        std::span<char> scratch) noexcept
+    {
+        if(!id||id!=attempt()||!session_epoch_)return {TrackedSendStatus::not_ready,{}};
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return {TrackedSendStatus::not_ready,{}};}
+        return driver_.request(session_epoch_,*ms,command,fields,token,timeout,scratch);
+    }
+    // Consume abandoned application work before starting a replacement.
+    [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
+    {return driver_.take_abandoned();}
+    [[nodiscard]] bool stop(std::uint64_t id) noexcept
+    {
+        if(!id||id!=attempt())return false;
+        const bool closed=session_epoch_?driver_.close(session_epoch_):driver_.close_bootstrap(id);
+        if(closed){session_epoch_=0;clear_clientinit();}
+        return closed;
+    }
+private:
+    static std::optional<std::uint64_t> ticks(Time now) noexcept
+    {
+        if(now<Time{})return std::nullopt;
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+    }
+    static Time time(std::uint64_t ms) noexcept
+    {
+        using Ms=std::chrono::milliseconds;
+        const auto max=ticks(Time::max()).value_or(0);
+        if(ms>max)return Time::max();
+        return Time{std::chrono::duration_cast<Time::duration>(Ms{static_cast<Ms::rep>(ms)})};
+    }
+    void clear_clientinit() noexcept
+    {OPENSSL_cleanse(clientinit_.data(),clientinit_.size());clientinit_size_=0;}
+    const Identity& identity_;
+    const PublicPoint pin_;
+    UdpCommandDriver<SendCapacity,AckCapacity> driver_;
+    std::array<char,normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> clientinit_{};
+    std::size_t clientinit_size_=0;
+    std::uint64_t session_epoch_=0;
+};
+} // namespace mssv::ts
+#endif

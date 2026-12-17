@@ -1,5 +1,5 @@
 // Licensed under the Open Software License v. 3.0.
-#include "mssv/ts_owned_handshake_step.h"
+#include "mssv/ts_owned_connection.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -436,6 +436,50 @@ void stale_init_after_reopen()
         "current timer closes without socket readiness");
     pollfd p{peer.fd,POLLIN,0};expect(poll(&p,1,0)==0,"timer and stale callbacks send nothing");
 }
+void owned_connection_lifecycle()
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"owner peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"owner bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"owner address");
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"owner identity");
+    scalar.back()=2;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"owner independent pin");
+    std::array<char,64> body{};
+    OwnedConnection<2,2> owner(identity,pin,body);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    const std::string_view init="clientinit client_nickname=bot";
+    expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,1,start,start+1s,"notclientinit"),
+        "owner validates config before opening");
+    const auto first=owner.start(endpoint,len,ClientHandshakeMode::legacy,1,start,start+1s,init);
+    expect(first==1&&!owner.ready()&&owner.plan(1,start)&&
+        owner.plan(1,start)->phase==OwnedConnectionPhase::bootstrap&&
+        owner.plan(1,start)->write_interest&&!owner.plan(1,start)->needs_work,
+        "owner bootstrap plan");
+    expect(owner.service_io(1,start,false,false,raw,scratch).step==H::waiting&&
+        owner.service_io(1,start,false,true,raw,scratch).step==H::progress,
+        "owner sends only on readiness");
+    readable(peer.fd);
+    const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(n>0&&open_init1_packet(Direction::client_to_server,
+        std::span{raw}.first(static_cast<std::size_t>(n))),"owner actual initial wire");
+    expect(owner.service_io(1,start+1s,false,false,raw,scratch).step==H::failed&&
+        owner.attempt()==0&&!owner.plan(1,start+1s),"owner independent timeout");
+    expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+1s,start+2s,init)==2&&
+        owner.service_io(1,start+2s,true,true,raw,scratch).step==H::stale&&
+        !owner.stop(1)&&owner.attempt()==2,"owner isolates replacement attempt");
+    std::stop_source cancellation;cancellation.request_stop();
+    expect(owner.service_work(2,start+1s,0,3,cancellation.get_token())==H::failed&&
+        owner.attempt()==0,"cancel current owner attempt");
+}
 void unavailable_modern_backend()
 {
     if(modern_key_available())return;
@@ -766,5 +810,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -646,6 +646,12 @@ public:
     // Do not register POLLOUT unconditionally for a UDP socket.
     [[nodiscard]] bool read_interest(std::uint64_t id) const noexcept
     {return matches(id)&&session_.read_interest();}
+    [[nodiscard]] bool check_session_time(std::uint64_t id,std::uint64_t now) noexcept
+    {
+        if(!matches(id))return false;
+        if(!session_.check_time(id,now)){socket_.close();return false;}
+        return true;
+    }
     [[nodiscard]] std::optional<CommandIoSchedule> schedule(std::uint64_t id,
         std::uint64_t now) const noexcept
     {return matches(id)?session_.schedule(id,now):std::nullopt;}
