@@ -138,6 +138,7 @@ public:
         return driver_.request(session_epoch_,*ms,command,fields,token,timeout,scratch);
     }
     // Consume abandoned application work before starting a replacement.
+    [[nodiscard]] bool has_abandoned() const noexcept {return driver_.has_abandoned();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
     {return driver_.take_abandoned();}
     [[nodiscard]] bool stop(std::uint64_t id) noexcept

@@ -1,5 +1,5 @@
 // Licensed under the Open Software License v. 3.0.
-#include "mssv/ts_owned_connection.h"
+#include "mssv/ts_owned_reconnect.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -608,6 +608,55 @@ void owned_connection_confirmation()
     expect(owner.service_io(1,start+4s,true,true,raw,scratch).step==H::stale&&
         !owner.stop(1)&&owner.stop(2),"owner stale callbacks cannot affect recovered replacement");
 }
+void owned_reconnect_lifecycle()
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"retry peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"retry bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"retry address");
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"retry identity");
+    scalar.back()=2;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"retry pin");
+    std::array<char,64> body{};
+    OwnedConnection<2,2> owner(identity,pin,body);
+    ReconnectConfig config;
+    OwnedReconnect<2,2> retry(owner,config);
+    ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,start+1s,"clientinit client_nickname=bot"};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    expect(retry.start(start,launch)&&retry.epoch()==1&&retry.transport_attempt()==1&&
+        retry.phase()==ReconnectPhase::attempt&&!retry.confirmed(1,start),
+        "retry initial attempt not confirmed");
+    expect(owner.service_io(1,start+1s,false,false,raw,scratch).step==H::failed&&
+        owner.attempt()==0,"retry transport already timed out");
+    expect(retry.failed(1,ReconnectReason::timeout,start+1s)&&retry.deadline_ms()==2000&&
+        retry.phase()==ReconnectPhase::waiting,"retry first configured delay");
+    launch.timestamp=2;launch.deadline=start+3s;
+    expect(!retry.retry(1,start+1999ms,launch)&&!retry.retry(2,start+2s,launch)&&
+        retry.retry(1,start+2s,launch)&&retry.epoch()==2&&retry.transport_attempt()==2,
+        "retry timer claimed exactly once");
+    expect(!retry.retry(1,start+2s,launch)&&!retry.failed(1,ReconnectReason::timeout,start+2s)&&
+        !retry.stop(1)&&owner.attempt()==2,"retry stale logical callbacks isolated");
+    expect(retry.failed(2,ReconnectReason::timeout,start+3s)&&retry.deadline_ms()==5000&&
+        owner.attempt()==0,"retry second configured delay and active transport cleanup");
+    launch.timestamp=3;launch.deadline=start+6s;
+    expect(retry.retry(2,start+5s,launch)&&retry.epoch()==3&&
+        retry.failed(3,ReconnectReason::ban,start+5s)&&retry.phase()==ReconnectPhase::stopped&&
+        !retry.deadline_ms()&&owner.attempt()==0,"retry disabled ban strategy");
+    expect(retry.start(start+5s,launch)&&retry.epoch()==4&&
+        retry.failed(4,ReconnectReason::timeout,start+5s)&&retry.deadline_ms()==6000&&
+        retry.stop(4)&&!retry.retry(4,start+6s,launch),"retry cancellation while waiting");
+    launch.deadline=start+7s;launch.clientinit="invalid";
+    expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
+        owner.attempt()==0,"retry invalid launch stops without implicit loop");
+}
 void unavailable_modern_backend()
 {
     if(modern_key_available())return;
@@ -938,5 +987,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation();owned_reconnect_lifecycle();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

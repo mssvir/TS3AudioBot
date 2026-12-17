@@ -44,6 +44,7 @@ public:
     [[nodiscard]] std::uint64_t attempt() const noexcept {return fd()>=0?attempt_:0;}
     [[nodiscard]] bool ready() const noexcept {return session_.ready();}
     [[nodiscard]] std::uint64_t epoch() const noexcept {return session_.epoch();}
+    [[nodiscard]] bool has_abandoned() const noexcept {return session_.has_abandoned();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
     {return session_.take_abandoned();}
     [[nodiscard]] std::optional<UnauthenticatedPingRtt> take_ping_rtt(std::uint64_t id) noexcept

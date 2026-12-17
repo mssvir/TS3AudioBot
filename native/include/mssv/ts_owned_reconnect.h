@@ -1,0 +1,109 @@
+// Licensed under the Open Software License v. 3.0.
+#ifndef MSSV_TS_OWNED_RECONNECT_H
+#define MSSV_TS_OWNED_RECONNECT_H
+#include "mssv/ts_owned_connection.h"
+#include "mssv/ts_reconnect_config.h"
+
+namespace mssv::ts {
+// The caller supplies a freshly resolved, independently trusted endpoint
+// (same configured pin), timestamp and clientinit for each launch. No
+// credentials are retained by the reconnect policy during the wait.
+struct ReconnectLaunch {
+    const sockaddr* endpoint;
+    socklen_t length;
+    ClientHandshakeMode mode;
+    std::uint32_t timestamp;
+    InitState::Time deadline;
+    std::string_view clientinit;
+};
+// Serialized lifecycle adapter. Logical retry epochs are distinct from
+// UDP attempts and authenticated session epochs. Only this adapter may
+// start/stop the borrowed connection while attached; the caller drives
+// its I/O/work/take/request methods, then reports confirmed/failure with
+// the captured logical epoch. No implicit mapping of generic failures to
+// kick, ban, timeout or error. No sleeps, threads, DNS or fallback.
+template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
+class OwnedReconnect final {
+public:
+    using Time=InitState::Time;
+    explicit OwnedReconnect(OwnedConnection<SendCapacity,AckCapacity>& connection,
+        const ReconnectConfig& config) noexcept :connection_(connection),config_(config){}
+    OwnedReconnect(const OwnedReconnect&)=delete;
+    OwnedReconnect& operator=(const OwnedReconnect&)=delete;
+    [[nodiscard]] ReconnectPhase phase() const noexcept {return schedule_.phase();}
+    [[nodiscard]] std::uint64_t epoch() const noexcept {return schedule_.epoch();}
+    [[nodiscard]] std::uint64_t transport_attempt() const noexcept {return transport_attempt_;}
+    [[nodiscard]] std::optional<std::uint64_t> deadline_ms() const noexcept {return schedule_.deadline();}
+    [[nodiscard]] bool start(Time now,const ReconnectLaunch& launch) noexcept
+    {
+        if(phase()!=ReconnectPhase::stopped||connection_.attempt()||connection_.has_abandoned()||
+            !valid_time(now)||epoch()==std::numeric_limits<std::uint64_t>::max())return false;
+        if(!schedule_.start(epoch()+1,*ticks(now)))return false;
+        last_now_=now;return open(now,launch);
+    }
+    // A reactor must capture the waiting epoch when arming its timer.
+    // A duplicate, premature or stale timer cannot consume a new retry.
+    [[nodiscard]] bool retry(std::uint64_t waiting_epoch,Time now,const ReconnectLaunch& launch) noexcept
+    {
+        const auto due=deadline_ms();
+        if(waiting_epoch!=epoch()||!due||connection_.attempt()||connection_.has_abandoned()||
+            !valid_time(now)||*ticks(now)<*due||epoch()==std::numeric_limits<std::uint64_t>::max())return false;
+        if(!schedule_.claim(epoch()+1,*ticks(now)))return false;
+        last_now_=now;return open(now,launch);
+    }
+    [[nodiscard]] bool confirmed(std::uint64_t id,Time now) noexcept
+    {
+        if(id!=epoch()||!valid_time(now)||!transport_attempt_||
+            connection_.attempt()!=transport_attempt_||!connection_.ready())return false;
+        if(!schedule_.connected(id,*ticks(now)))return false;
+        last_now_=now;return true;
+    }
+    // Report the reason independently of the transport's generic failure
+    // result. A connection that already closed itself is accepted; a
+    // different live transport attempt is never closed by this callback.
+    [[nodiscard]] bool failed(std::uint64_t id,ReconnectReason reason,Time now) noexcept
+    {
+        if(id!=epoch()||(phase()!=ReconnectPhase::attempt&&phase()!=ReconnectPhase::connected)||
+            !valid_time(now)||!transport_attempt_)return false;
+        if(connection_.attempt()&&
+            (connection_.attempt()!=transport_attempt_||!connection_.stop(transport_attempt_)))return false;
+        transport_attempt_=0;
+        if(!schedule_.failed(id,reason,*ticks(now),ReconnectConfig::lookup,&config_)){
+            (void)schedule_.stop(id);return false;
+        }
+        last_now_=now;return true;
+    }
+    [[nodiscard]] bool stop(std::uint64_t id) noexcept
+    {
+        if(id!=epoch()||phase()==ReconnectPhase::stopped)return false;
+        if(connection_.attempt()&&
+            (connection_.attempt()!=transport_attempt_||!connection_.stop(transport_attempt_)))return false;
+        transport_attempt_=0;return schedule_.stop(id);
+    }
+private:
+    static std::optional<std::uint64_t> ticks(Time now) noexcept
+    {
+        if(now<Time{})return std::nullopt;
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+    }
+    bool valid_time(Time now) const noexcept {return now>=last_now_&&ticks(now).has_value();}
+    bool open(Time now,const ReconnectLaunch& launch) noexcept
+    {
+        const auto attempt=connection_.start(launch.endpoint,launch.length,launch.mode,
+            launch.timestamp,now,launch.deadline,launch.clientinit);
+        if(!attempt){
+            // Invalid config/local open failures need explicit operator
+            // handling; do not loop or silently retry another mode.
+            transport_attempt_=0;(void)schedule_.stop(epoch());return false;
+        }
+        transport_attempt_=*attempt;return true;
+    }
+    OwnedConnection<SendCapacity,AckCapacity>& connection_;
+    ReconnectConfig config_;
+    ReconnectSchedule schedule_;
+    Time last_now_{};
+    std::uint64_t transport_attempt_=0;
+};
+} // namespace mssv::ts
+#endif
