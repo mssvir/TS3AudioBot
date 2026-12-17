@@ -38,6 +38,7 @@ public:
     [[nodiscard]] std::uint16_t client_id() const noexcept {return gate_.client_id();}
     [[nodiscard]] std::size_t outstanding() const noexcept {return sender_.outstanding();}
     [[nodiscard]] std::size_t queued_acks() const noexcept {return acks_.size();}
+    [[nodiscard]] bool has_abandoned() const noexcept {return abandoned_.has_value();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
     {const auto request=abandoned_;abandoned_.reset();return request;}
     [[nodiscard]] std::optional<UnauthenticatedPingRtt> take_ping_rtt(std::uint64_t id) noexcept

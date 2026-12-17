@@ -590,7 +590,23 @@ void owned_connection_confirmation()
     const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
     expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
         read_be16(scratch.data())==1,"owner ACK counter handoff");
-    expect(!owner.stop(2)&&owner.stop(1)&&!owner.ready()&&owner.attempt()==0,"owner closes confirmed session");
+    std::array<char,normal_outgoing_limit> command_buffer{};
+    const auto request=owner.request(1,start+3s,"whoami",{},42,5000,command_buffer);
+    expect(request.status==TrackedSendStatus::staged&&request.request,
+        "owner stages tracked request");
+    expect(!owner.stop(2)&&owner.stop(1)&&!owner.ready()&&owner.attempt()==0,
+        "owner closes confirmed session");
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    const std::string_view replacement="clientinit client_nickname=bot";
+    expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)&&
+        owner.attempt()==0,"owner refuses replacement while old request needs recovery");
+    const auto abandoned=owner.take_abandoned();
+    expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
+        !owner.take_abandoned(),"owner returns abandoned request exactly once");
+    expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)==2,
+        "owner replacement starts after recovery without consuming an attempt on rejection");
+    expect(owner.service_io(1,start+4s,true,true,raw,scratch).step==H::stale&&
+        !owner.stop(1)&&owner.stop(2),"owner stale callbacks cannot affect recovered replacement");
 }
 void unavailable_modern_backend()
 {

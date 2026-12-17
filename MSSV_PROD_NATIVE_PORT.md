@@ -566,3 +566,7 @@ Added `OwnedConnection` as an opt-in single-connection owner over the handshake 
 ## Full synthetic legacy connection-owner source gate
 
 Added a loopback source test driving the public `OwnedConnection` surface from start through Init1, puzzle/identity work, typed negotiation and bootstrap ACK, internal key preparation, encrypted clientinit, authenticated ordered initserver and encrypted ACK counter handoff. The fixture derives its own independent peer ECDH material and mutates the caller's clientinit string after start to check that the owner retained the original bounded copy. It checks the confirming/connected distinction and attempt-scoped close. This is a new test case, not an executed result; real server compatibility, modern backend, reconnect and shared execution remain separate. No build/test/benchmark, workflow or production changes.
+
+## Abandoned request recovery before reconnect (source-only)
+
+Reject opening a replacement UDP socket while the previous authenticated session has an abandoned tracked request awaiting recovery (EBUSY). This preserves the request until the caller consumes it and avoids an unusable bootstrap attempt that would later fail activation. Extended the synthetic legacy owner fixture with staged request, disconnect, replacement rejection, one-shot recovery and stale callback isolation. No automatic reconnect, build/test execution, workflow change or deployment in this increment.

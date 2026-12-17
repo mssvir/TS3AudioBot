@@ -51,6 +51,8 @@ public:
     [[nodiscard]] int open(const sockaddr* peer,socklen_t length) noexcept
     {
         if(session_.active())return EALREADY;
+        // Recover the old request before allocating a new socket or attempt.
+        if(session_.has_abandoned())return EBUSY;
         if(attempt_==std::numeric_limits<std::uint64_t>::max())return EOVERFLOW;
         const int error=socket_.open(peer,length);
         if(!error){++attempt_;init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
