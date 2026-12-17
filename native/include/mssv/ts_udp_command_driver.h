@@ -133,7 +133,12 @@ public:
                 Ms{static_cast<Ms::rep>(value)})};
         };
         const auto limit=time(*owned_deadline_ms_);
-        if(!initial_candidate_)return UdpOwnedPlan{P::negotiation,true,false,limit};
+        if(!initial_candidate_){
+            if(!init_.reply_sent()||!init_.time_valid(now))
+                return UdpOwnedPlan{P::expired,false,false,now};
+            return UdpOwnedPlan{P::negotiation,true,init_.write_interest(now),
+                std::min(limit,init_.next_deadline(now).value_or(limit))};
+        }
         if(!initial_ack_sent_){
             const auto ack=initial_ack_schedule(attempt_id,ms);
             return ack?UdpOwnedPlan{P::initial_ack,true,ack->write_interest,
@@ -175,16 +180,22 @@ public:
     [[nodiscard]] ReliablePoll poll_init_send(std::uint64_t attempt_id,InitTime now) noexcept
     {
         if(!check_init_time(attempt_id,now))return ReliablePoll::failed;
-        if(!init_.write_interest(now))return ReliablePoll::wait;
-        std::array<std::uint8_t,normal_outgoing_limit> raw{};
-        const auto size=init_.prepare_datagram(now,raw);
-        if(!size){abort_init();return ReliablePoll::failed;}
-        const auto result=socket_.send(std::span{raw}.first(*size));
-        if(result.state==UdpSocket::State::would_block)return ReliablePoll::blocked;
-        if(result.state!=UdpSocket::State::ok||!init_.commit_send(now)){
-            abort_init();return ReliablePoll::failed;
-        }
-        return ReliablePoll::sent;
+        return send_init_datagram(now);
+    }
+    // A lost step4 datagram must not strand the owned negotiation.
+    // Retry the same retained reply, with the original Init1 timer and
+    // identity, only until a typed candidate has been admitted.
+    [[nodiscard]] ReliablePoll poll_owned_init_retry(std::uint64_t attempt_id,InitTime now) noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!owned_mode_||init_active_||
+            !identity_reply_||initial_candidate_||session_.active()||!init_.reply_sent())
+            return ReliablePoll::failed;
+        const auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+        if(ms<0){abort_init();return ReliablePoll::failed;}
+        if(!check_owned_handshake(attempt_id,static_cast<std::uint64_t>(ms)))
+            return ReliablePoll::failed;
+        if(!init_.check_time(now)){abort_init();return ReliablePoll::failed;}
+        return send_init_datagram(now);
     }
     [[nodiscard]] UdpInitInput receive_init_one(InitTime now,
         std::span<std::uint8_t> raw) noexcept
@@ -259,8 +270,9 @@ public:
         }
         identity_reply_=true;return true;
     }
-    // End Init1 retries after actual step4 acceptance. The identity-owned
-    // profile carries the original absolute steady-clock deadline through
+    // Handoff after actual step4 acceptance. The explicitly owned profile
+    // retains the exact reply for retries until typed candidate admission.
+    // The identity-owned profile carries the original absolute deadline through
     // key negotiation, clientek and authenticated initserver. All subsequent
     // uint64_t times in that profile are milliseconds since steady_clock epoch.
     // No identity proof or session activation is implied by this handoff.
@@ -277,7 +289,8 @@ public:
             owned_last_ms_=static_cast<std::uint64_t>(current);
             owned_deadline_ms_=static_cast<std::uint64_t>(limit);
         }
-        init_.reset();init_active_=false;return true;
+        if(!owned_mode_)init_.reset();
+        init_active_=false;return true;
     }
     // Arm this deadline even when no datagram is readable or writable.
     // Stale attempt callbacks cannot close a new transport.
@@ -690,6 +703,19 @@ public:
         return result;
     }
 private:
+    [[nodiscard]] ReliablePoll send_init_datagram(InitTime now) noexcept
+    {
+        if(!init_.write_interest(now))return ReliablePoll::wait;
+        std::array<std::uint8_t,normal_outgoing_limit> raw{};
+        const auto size=init_.prepare_datagram(now,raw);
+        if(!size){abort_init();return ReliablePoll::failed;}
+        const auto result=socket_.send(std::span{raw}.first(*size));
+        if(result.state==UdpSocket::State::would_block)return ReliablePoll::blocked;
+        if(result.state!=UdpSocket::State::ok||!init_.commit_send(now)){
+            abort_init();return ReliablePoll::failed;
+        }
+        return ReliablePoll::sent;
+    }
     [[nodiscard]] bool matches_init(std::uint64_t attempt_id) const noexcept
     {return init_active_&&attempt_id&&attempt_id==attempt();}
     template<class Fields>
@@ -717,7 +743,7 @@ private:
         // storage may be overwritten after return; it is not authority.
         std::copy_n(raw.begin(),input.size,initial_wire_.begin());
         initial_wire_size_=input.size;initial_candidate_=initial_ack_pending_=true;
-        initial_ack_next_ms_=now;return R::candidate;
+        initial_ack_next_ms_=now;init_.reset();return R::candidate;
     }
     static bool same_bytes(std::span<const std::uint8_t> a,
         std::span<const std::uint8_t> b) noexcept

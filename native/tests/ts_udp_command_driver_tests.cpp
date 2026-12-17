@@ -31,6 +31,8 @@ void loopback_init_exchange(unsigned identity_mode=0)
     std::array<std::uint8_t,normal_outgoing_limit> wire{};
     sockaddr_in client{};socklen_t client_len=sizeof(client);
     InitAlpha wire_alpha{};
+    std::array<std::uint8_t,normal_outgoing_limit> step4_wire{};
+    std::size_t step4_size=0;
     const auto read_step=[&](std::uint8_t step){
         readable(peer.fd);
         const auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,
@@ -43,6 +45,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
             init_detail::get32(packet->payload.data()+5)==1&&
             init_detail::get32(packet->payload.data()+9)<=0x7fffffffu,"owned step0 wire profile");
         if(step==4&&identity_mode){
+            expect(static_cast<std::size_t>(n)<=step4_wire.size(),"bounded step4");
+            step4_size=static_cast<std::size_t>(n);
+            std::copy_n(raw.begin(),step4_size,step4_wire.begin());
             const auto payload=packet->payload.subspan(init_reply_prefix_size);
             ParsedCommandText p{};
             expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()),
@@ -153,8 +158,8 @@ void loopback_init_exchange(unsigned identity_mode=0)
         !driver.begin_init(1,3,start+3s,start+10s),"handoff preserves socket");
     if(strict){
         const auto plan=driver.owned_bootstrap_plan(init_attempt,start+3s);
-        expect(plan&&plan->phase==UdpOwnedPhase::negotiation&&plan->read_interest&&!plan->write_interest&&
-            plan->deadline==start+10s,"owned negotiation plan");
+        expect(plan&&plan->phase==UdpOwnedPhase::negotiation&&plan->read_interest&&plan->write_interest&&
+            plan->deadline==start+10s,"owned negotiation plan with due step4 retry");
         expect(driver.bootstrap_receive(raw).state==S::invalid&&
             driver.receive_owned_bootstrap(driver.attempt()+1,10000,raw).state==S::invalid&&
             driver.receive_owned_bootstrap(driver.attempt(),3000,std::span{raw}.first(1)).state==S::invalid,
@@ -166,6 +171,19 @@ void loopback_init_exchange(unsigned identity_mode=0)
         }
         expect(driver.receive_owned_bootstrap(driver.attempt(),3000,raw).size==1&&raw[0]==42,
             "owned attempt receives queued packet");
+        if(identity_mode==12){
+            expect(driver.poll_owned_init_retry(init_attempt+1,start+10s)==P::failed&&
+                driver.poll_owned_init_retry(init_attempt,start+3s)==P::sent&&
+                driver.poll_owned_init_retry(init_attempt,start+3s)==P::wait,
+                "step4 retry is attempt scoped and rate limited");
+            readable(peer.fd);
+            const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+            expect(n>0&&static_cast<std::size_t>(n)==step4_size&&
+                std::equal(raw.begin(),raw.begin()+n,step4_wire.begin()),"exact step4 retry bytes");
+            const auto retry_plan=driver.owned_bootstrap_plan(init_attempt,start+3s);
+            expect(retry_plan&&retry_plan->read_interest&&!retry_plan->write_interest&&
+                retry_plan->deadline==start+4s,"negotiation rearms retry timer");
+        }
     }else expect(driver.bootstrap_receive(raw).size==1&&raw[0]==42,"compatibility read");
     if(identity_mode){
         Identity server;
@@ -214,6 +232,8 @@ void loopback_init_exchange(unsigned identity_mode=0)
             if(identity_mode==12){
                 expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch)==N::candidate&&
                     !driver.ready(),"owned decode needs no external fields");
+                expect(driver.poll_owned_init_retry(attempt,start+3s)==P::failed&&driver.fd()==fd,
+                    "candidate stops step4 retries");
             }else expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
                 decoded.alpha==wire_alpha&&decoded.beta==fields.beta&&decoded.omega==fields.omega&&
                 !driver.ready(),"decode actual UDP candidate without readiness");
