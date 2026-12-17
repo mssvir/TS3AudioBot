@@ -617,7 +617,12 @@ void owned_connection_confirmation()
     SharedSecret secret{};CryptoMaterial material;
     expect(server.legacy_shared_secret(client_point,secret)&&material.initialize(alpha,beta,secret),
         "owner independent negotiated material");
-    const auto clientinit=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
+    const auto clientinit_wire=receive_peer();
+    const auto clientinit_size=clientinit_wire.size();
+    std::array<std::uint8_t,normal_outgoing_limit> original_clientinit{};
+    expect(clientinit_size<=original_clientinit.size(),"owner clientinit wire bound");
+    std::copy(clientinit_wire.begin(),clientinit_wire.end(),original_clientinit.begin());
+    const auto clientinit=open_encrypted_packet(material,Direction::client_to_server,0,clientinit_wire,scratch);
     expect(clientinit&&clientinit->header.packet_id==1&&
         std::string_view(reinterpret_cast<const char*>(scratch.data()),clientinit->size)=="clientinit client_nickname=bot",
         "owner retained original clientinit copy");
@@ -632,6 +637,13 @@ void owned_connection_confirmation()
     expect(owner.take(1,start+3s,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
         owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected,
         "owner confirms only after authenticated ordered initserver");
+    // The peer has not ACKed clientinit. At exactly +1000 ms the
+    // reliable sender must retry its original ciphertext before the new ACK.
+    expect(io(start+3s,false,true)==H::progress,"owner due clientinit retry");
+    const auto retry_wire=receive_peer();
+    expect(retry_wire.size()==clientinit_size&&
+        std::equal(retry_wire.begin(),retry_wire.end(),original_clientinit.begin()),
+        "owner exact clientinit retry before confirmation ACK");
     expect(io(start+3s,false,true)==H::progress,"owner confirmation ACK");
     const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
     expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
