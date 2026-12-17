@@ -1,5 +1,5 @@
 // Licensed under the Open Software License v. 3.0.
-#include "mssv/ts_udp_command_driver.h"
+#include "mssv/ts_owned_handshake_step.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -111,7 +111,14 @@ void loopback_init_exchange(unsigned identity_mode=0)
     }
     if(strict)expect(receive(start).transport==S::invalid&&driver.fd()==fd,
         "owned receive disabled before actual step0 acceptance");
-    expect(send(start)==P::sent,"step0 sent");read_step(0);
+    if(identity_mode==12){
+        using H=OwnedHandshakeStep;
+        expect(service_owned_handshake_io(driver,init_attempt+1,start+10s,true,true,raw,raw)==H::stale&&
+            service_owned_handshake_io(driver,init_attempt,start,false,false,raw,raw)==H::waiting&&
+            service_owned_handshake_io(driver,init_attempt,start,false,true,raw,raw)==H::progress,
+            "dispatcher services only captured ready step");
+    }else expect(send(start)==P::sent,"step0 sent");
+    read_step(0);
     if(strict){
         const auto plan=driver.owned_bootstrap_plan(init_attempt,start);
         expect(plan&&plan->phase==UdpOwnedPhase::init1&&plan->read_interest&&!plan->write_interest&&
@@ -232,8 +239,8 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 driver.receive_owned_negotiation(attempt,3000,raw,raw,decoded)==N::invalid,
                 "stale mode and alias do not consume candidate");
             if(identity_mode==12){
-                expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch)==N::candidate&&
-                    !driver.ready(),"owned decode needs no external fields");
+                expect(service_owned_handshake_io(driver,attempt,start+3s,true,false,raw,scratch)==
+                    OwnedHandshakeStep::progress&&!driver.ready(),"dispatcher admits owned candidate");
                 expect(driver.poll_owned_init_retry(attempt,start+3s)==P::failed&&driver.fd()==fd,
                     "candidate stops step4 retries");
             }else expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
@@ -250,9 +257,12 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(ack_plan&&ack_plan->phase==UdpOwnedPhase::initial_ack&&ack_plan->write_interest,
                 "initial ACK plan requests writable readiness");
             const auto ack_schedule=driver.initial_ack_schedule(attempt,3000);
-            expect(ack_schedule&&ack_schedule->write_interest&&ack_schedule->deadline_ms==10000&&
-                driver.poll_initial_ack(attempt,3000)==P::sent&&
-                driver.poll_initial_ack(attempt,3000)==P::idle,"exactly one bootstrap ACK");
+            expect(ack_schedule&&ack_schedule->write_interest&&ack_schedule->deadline_ms==10000,
+                "initial ACK deadline retained");
+            if(identity_mode==12)expect(service_owned_handshake_io(driver,attempt,start+3s,false,true,
+                raw,scratch)==OwnedHandshakeStep::progress,"dispatcher commits initial ACK");
+            else expect(driver.poll_initial_ack(attempt,3000)==P::sent,"initial ACK sent");
+            expect(driver.poll_initial_ack(attempt,3000)==P::idle,"exactly one bootstrap ACK");
             readable(peer.fd);
             const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
             expect(ack>0,"initial ACK wire");
@@ -327,13 +337,25 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 expect(plan&&plan->phase==UdpOwnedPhase::prepare_keys&&!plan->write_interest,
                     "key preparation is owner work");
             }
-            const bool keys=strict?driver.prepare_owned_negotiation(attempt,3000,identity,pin,0):
+            bool keys=false;
+            if(identity_mode==12){
+                using H=OwnedHandshakeStep;
+                expect(service_owned_handshake_io(driver,attempt,start+3s,true,true,raw,raw)==H::needs_work&&
+                    service_owned_handshake_work(driver,attempt+1,start+10s,identity,pin,0,init,3)==H::stale,
+                    "dispatcher separates work from network and rejects stale jobs");
+                keys=service_owned_handshake_work(driver,attempt,start+3s,identity,pin,0,init,3)==H::progress;
+            }else keys=strict?driver.prepare_owned_negotiation(attempt,3000,identity,pin,0):
                 driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000);
             if(strict){
                 const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
                 expect(plan&&plan->phase==UdpOwnedPhase::activate,"prepared key activation plan");
             }
-            expect(keys&&driver.activate_prepared(attempt,3000,20000,init)==1&&!driver.ready()&&
+            expect(keys,"key preparation succeeded");
+            const bool activated=identity_mode==12?
+                service_owned_handshake_work(driver,attempt,start+3s,identity,pin,0,init,3)==
+                    OwnedHandshakeStep::activated:
+                driver.activate_prepared(attempt,3000,20000,init)==1;
+            expect(activated&&!driver.ready()&&
                 !driver.read_interest(1)&&!driver.owned_bootstrap_plan(attempt,start+3s)&&
                 driver.schedule(1,3000)&&driver.schedule(1,3000)->deadline_ms==10000&&
                 driver.poll_send(1,3001)==P::sent&&driver.read_interest(1),
