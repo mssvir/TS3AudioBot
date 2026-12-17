@@ -480,6 +480,118 @@ void owned_connection_lifecycle()
     expect(owner.service_work(2,start+1s,0,3,cancellation.get_token())==H::failed&&
         owner.attempt()==0,"cancel current owner attempt");
 }
+void owned_connection_confirmation()
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;using I=UdpCommandInput;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"confirmation peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"confirmation bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"confirmation address");
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"confirmation identity");
+    scalar.back()=2;PublicPoint pin{},client_point{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin)&&identity.public_point(client_point),
+        "confirmation independent peer pin");
+    std::array<char,64> body{};
+    OwnedConnection<2,2> owner(identity,pin,body);
+    std::string init="clientinit client_nickname=bot";
+    expect(owner.start(reinterpret_cast<const sockaddr*>(&address),len,ClientHandshakeMode::legacy,
+        1,start,start+10s,init)==1,"confirmation start");
+    init.assign("clientinit client_nickname=changed");
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    const auto receive_peer=[&](){
+        readable(peer.fd);
+        const auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,
+            reinterpret_cast<sockaddr*>(&client),&client_len);
+        expect(n>0,"owner peer receives");
+        return std::span{raw}.first(static_cast<std::size_t>(n));
+    };
+    const auto send_peer=[&](std::span<const std::uint8_t> bytes){
+        expect(sendto(peer.fd,bytes.data(),bytes.size(),0,
+            reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(bytes.size()),
+            "owner peer sends");
+        const auto plan=owner.plan(1,start+2s);
+        expect(plan.has_value(),"owner endpoint still planned");readable(plan->fd);
+    };
+    const auto init_reply=[&](std::span<const std::uint8_t> payload){
+        const auto n=seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,wire);
+        expect(n.has_value(),"owner init wire");send_peer(std::span{wire}.first(*n));
+    };
+    const auto io=[&](InitState::Time now,bool read,bool write){
+        return owner.service_io(1,now,read,write,raw,scratch).step;
+    };
+    const auto work=[&](InitState::Time now){return owner.service_work(1,now,0,3);};
+    expect(io(start,false,true)==H::progress,"owner step0");
+    auto packet=open_init1_packet(Direction::client_to_server,receive_peer());
+    expect(packet&&packet->payload.size()>=5&&packet->payload[4]==0,"owner step0 wire");
+    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;init_reply(echo);
+    expect(io(start+1s,true,false)==H::progress&&io(start+1s,false,true)==H::progress,"owner step2");
+    packet=open_init1_packet(Direction::client_to_server,receive_peer());
+    expect(packet&&packet->payload.size()>=5&&packet->payload[4]==2,"owner step2 wire");
+    std::array<std::uint8_t,init_challenge_size> challenge{};
+    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;init_reply(challenge);
+    expect(io(start+2s,true,false)==H::progress&&owner.plan(1,start+2s)->needs_work&&
+        io(start+2s,true,true)==H::needs_work&&work(start+2s)==H::progress&&
+        work(start+2s)==H::progress&&io(start+2s,false,true)==H::progress,"owner solve and identity");
+    packet=open_init1_packet(Direction::client_to_server,receive_peer());
+    expect(packet&&packet->payload.size()>init_reply_prefix_size&&packet->payload[4]==4,"owner step4 wire");
+    const auto command=packet->payload.subspan(init_reply_prefix_size);
+    ParsedCommandText parsed{};InitAlpha alpha{},beta{};beta.fill(7);
+    expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(command.data()),command.size()),
+        "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
+        "owner actual alpha");
+    expect(work(start+2s)==H::progress,"owner finish Init1");
+    std::array<char,108> omega{};
+    std::array<unsigned char,17> a64{},b64{};
+    const auto omega_size=server.public_base64(omega);
+    expect(omega_size&&EVP_EncodeBlock(a64.data(),alpha.data(),10)==16&&
+        EVP_EncodeBlock(b64.data(),beta.data(),10)==16,"owner negotiation fixture");
+    const std::string negotiation=std::string("initivexpand alpha=")+
+        reinterpret_cast<const char*>(a64.data())+" beta="+reinterpret_cast<const char*>(b64.data())+
+        " omega="+std::string(omega.data(),*omega_size);
+    auto n=seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+        {reinterpret_cast<const std::uint8_t*>(negotiation.data()),negotiation.size()},wire);
+    expect(n.has_value(),"owner candidate wire");send_peer(std::span{wire}.first(*n));
+    expect(io(start+2s,true,false)==H::progress&&io(start+2s,false,true)==H::progress,"owner negotiation ACK");
+    const auto ack=open_bootstrap_packet(Direction::client_to_server,receive_peer(),scratch);
+    expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==0&&ack->size==2&&
+        read_be16(scratch.data())==0,"owner initial ACK");
+    expect(work(start+2s)==H::progress&&work(start+2s)==H::activated&&
+        owner.plan(1,start+2s)->phase==OwnedConnectionPhase::confirming&&!owner.ready()&&
+        !owner.plan(1,start+2s)->read_interest,"owner activated but not confirmed");
+    expect(io(start+2s,false,true)==H::progress,"owner clientinit");
+    SharedSecret secret{};CryptoMaterial material;
+    expect(server.legacy_shared_secret(client_point,secret)&&material.initialize(alpha,beta,secret),
+        "owner independent negotiated material");
+    const auto clientinit=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
+    expect(clientinit&&clientinit->header.packet_id==1&&
+        std::string_view(reinterpret_cast<const char*>(scratch.data()),clientinit->size)=="clientinit client_nickname=bot",
+        "owner retained original clientinit copy");
+    const std::string_view confirm="initserver aclid=7";
+    n=seal_encrypted_packet(material,Direction::server_to_client,Header{1,0,Type::command,0},Sequence{1,0},
+        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},wire);
+    expect(n.has_value(),"owner confirmation wire");send_peer(std::span{wire}.first(*n));
+    const auto received=owner.service_io(1,start+3s,true,false,raw,scratch);
+    expect(received.step==H::progress&&received.input==I::admitted&&!owner.ready(),"owner queued confirmation");
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    expect(owner.take(1,start+3s,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+        owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected,
+        "owner confirms only after authenticated ordered initserver");
+    expect(io(start+3s,false,true)==H::progress,"owner confirmation ACK");
+    const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
+    expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
+        read_be16(scratch.data())==1,"owner ACK counter handoff");
+    expect(!owner.stop(2)&&owner.stop(1)&&!owner.ready()&&owner.attempt()==0,"owner closes confirmed session");
+}
 void unavailable_modern_backend()
 {
     if(modern_key_available())return;
@@ -810,5 +922,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
