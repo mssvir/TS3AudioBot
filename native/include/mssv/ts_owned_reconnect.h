@@ -16,6 +16,15 @@ struct ReconnectLaunch {
     InitState::Time deadline;
     std::string_view clientinit;
 };
+// Passive snapshot; recover/report/confirm are owner actions, not socket
+// readiness. A due retry is suppressed until abandoned work is recovered.
+struct OwnedReconnectPlan {
+    std::uint64_t epoch=0;
+    ReconnectPhase phase=ReconnectPhase::stopped;
+    std::optional<OwnedConnectionPlan> transport;
+    std::optional<std::uint64_t> retry_deadline_ms;
+    bool recover=false,report_failure=false,confirm=false;
+};
 // Serialized lifecycle adapter. Logical retry epochs are distinct from
 // UDP attempts and authenticated session epochs. Only this adapter may
 // start/stop the borrowed connection while attached; the caller drives
@@ -34,6 +43,22 @@ public:
     [[nodiscard]] std::uint64_t epoch() const noexcept {return schedule_.epoch();}
     [[nodiscard]] std::uint64_t transport_attempt() const noexcept {return transport_attempt_;}
     [[nodiscard]] std::optional<std::uint64_t> deadline_ms() const noexcept {return schedule_.deadline();}
+    [[nodiscard]] OwnedReconnectPlan plan(Time now) const noexcept
+    {
+        OwnedReconnectPlan out{};
+        out.epoch=epoch();out.phase=phase();out.recover=connection_.has_abandoned();
+        if(out.phase==ReconnectPhase::waiting){
+            if(!out.recover)out.retry_deadline_ms=deadline_ms();
+            return out;
+        }
+        if(out.phase==ReconnectPhase::attempt||out.phase==ReconnectPhase::connected){
+            if(transport_attempt_&&connection_.attempt()==transport_attempt_)
+                out.transport=connection_.plan(transport_attempt_,now);
+            out.report_failure=!out.transport.has_value();
+            out.confirm=out.phase==ReconnectPhase::attempt&&out.transport&&connection_.ready();
+        }
+        return out;
+    }
     [[nodiscard]] bool start(Time now,const ReconnectLaunch& launch) noexcept
     {
         if(phase()!=ReconnectPhase::stopped||connection_.attempt()||connection_.has_abandoned()||

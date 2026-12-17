@@ -1,5 +1,5 @@
 // Licensed under the Open Software License v. 3.0.
-#include "mssv/ts_owned_reconnect.h"
+#include "mssv/ts_connection_poll_set.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -657,6 +657,61 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void shared_connection_poll_set()
+{
+    using namespace std::chrono_literals;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"poll peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"poll bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"poll address");
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"poll identity");
+    scalar.back()=2;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"poll pin");
+    std::array<char,64> body_a{},body_b{};
+    OwnedConnection<2,2> a(identity,pin,body_a),b(identity,pin,body_b);
+    ReconnectConfig config;
+    OwnedReconnect<2,2> ra(a,config),rb(b,config);
+    ConnectionPollSet<2,2,2> set;
+    const auto ha=set.attach(ra),hb=set.attach(rb);
+    expect(ha&&hb&&!set.attach(ra),"poll unique registration");
+    ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,start+1s,"clientinit client_nickname=bot"};
+    expect(ra.start(start,launch)&&rb.start(start,launch),"poll start two bots");
+    const auto first=set.wait(start,0);
+    expect(!first.error&&first.count==2&&first.items[0].handle==*ha&&
+        first.items[1].handle==*hb&&set.current(first.items[0],start)&&
+        (first.items[0].revents&POLLOUT)&&(first.items[1].revents&POLLOUT),
+        "poll both writable sockets");
+    const auto second=set.wait(start,0);
+    expect(!second.error&&second.items[0].handle==*hb,"poll rotates order");
+    expect(ra.failed(1,ReconnectReason::timeout,start)&&!set.current(first.items[0],start),
+        "poll old snapshot rejected after transition");
+    const auto waiting=set.wait(start+1s,0);
+    expect(!waiting.error&&waiting.items[0].plan.retry_deadline_ms==1000&&
+        !waiting.items[0].plan.transport&&waiting.items[1].plan.transport,
+        "poll retry deadline independent of other socket");
+    launch.deadline=start+2s;
+    expect(ra.retry(1,start+1s,launch)&&!set.current(waiting.items[0],start+1s),
+        "poll retry epoch invalidates waiting snapshot");
+    expect(set.detach(*ha)&&!set.detach(*ha),"poll detach once");
+    const auto replacement=set.attach(ra);
+    expect(replacement&&replacement->generation!=ha->generation&&
+        !set.current(first.items[0],start+1s),"poll slot reuse invalidates old generation");
+    int pipefds[2]{};
+    expect(pipe(pipefds)==0,"poll control pipe");
+    Fd read_end{pipefds[0]},write_end{pipefds[1]};
+    const char wake='x';
+    expect(write(write_end.fd,&wake,1)==1,"poll wake");
+    const auto control=set.wait(start+1s,0,read_end.fd);
+    expect(!control.error&&(control.control_events&POLLIN),"poll shared control wake");
+    expect(ra.stop(2)&&rb.stop(1)&&set.detach(*replacement)&&set.detach(*hb),
+        "poll explicit teardown");
+}
 void unavailable_modern_backend()
 {
     if(modern_key_available())return;
@@ -987,5 +1042,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation();owned_reconnect_lifecycle();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation();owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
