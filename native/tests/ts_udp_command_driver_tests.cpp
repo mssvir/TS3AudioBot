@@ -572,6 +572,13 @@ void owned_connection_confirmation()
     expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(command.data()),command.size()),
         "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
         "owner actual alpha");
+    // Simulate saturated admission before handing work to the queue.
+    // The pending work remains visible, but cannot force a zero-time poll.
+    const auto wait_begin=InitState::Clock::now();
+    const auto saturated=poll_set.wait(start+2s,20,-1,false);
+    expect(!saturated.error&&saturated.count==1&&saturated.items[0].plan.transport&&
+        saturated.items[0].plan.transport->needs_work&&saturated.items[0].revents==0&&
+        InitState::Clock::now()-wait_begin>=10ms,"saturated work does not spin poll");
     using Queue=ConnectionWorkQueue<1,1,1,2,2>;
     Queue::ClockSample sample{start+2s,0};
     Queue queue(poll_set,[](void* context) noexcept {
@@ -766,7 +773,7 @@ void shared_connection_poll_set()
         "poll no readiness no dispatch");
     expect(ra.failed(1,ReconnectReason::timeout,start)&&!set.current(first.items[0],start),
         "poll old snapshot rejected after transition");
-    const auto waiting=set.wait(start+1s,0);
+    const auto waiting=set.wait(start+1s,100,-1,false);
     expect(!waiting.error&&waiting.items[0].plan.retry_deadline_ms==1000&&
         !waiting.items[0].plan.transport&&waiting.items[1].plan.transport,
         "poll retry deadline independent of other socket");

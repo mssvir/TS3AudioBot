@@ -153,8 +153,13 @@ public:
     // A caller-owned control fd (e.g. eventfd) can wake a blocking round.
     // max_wait_ms is an explicit finite bound; negative values reject.
     // Deadline conversion rounds UP to avoid sub-ms busy polling.
+    // When the worker queue cannot admit work, suppress only immediate
+    // work wakeups. Keep the work plan visible and preserve socket, control,
+    // lifecycle and hard deadline wakeups. Recompute admission each round;
+    // use a finite bound and collect worker completions even on timeout.
     // EINTR is reported, not retried with a stale time snapshot.
-    [[nodiscard]] Round wait(Time now,int max_wait_ms,int control_fd=-1) noexcept
+    [[nodiscard]] Round wait(Time now,int max_wait_ms,int control_fd=-1,
+        bool work_admission=true) noexcept
     {
         Round out{};
         if(now<Time{}||max_wait_ms<0||control_fd< -1){out.error=EINVAL;return out;}
@@ -179,7 +184,7 @@ public:
             if(p.retry_deadline_ms)clamp_ms(*p.retry_deadline_ms>now_ms?*p.retry_deadline_ms-now_ms:0);
             if(p.transport){
                 const auto& t=*p.transport;
-                if(t.needs_work)timeout=0;
+                if(t.needs_work&&work_admission)timeout=0;
                 if(t.deadline){
                     if(*t.deadline<=now)timeout=0;
                     else {
