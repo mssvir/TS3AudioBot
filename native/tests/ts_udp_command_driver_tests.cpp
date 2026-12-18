@@ -658,11 +658,14 @@ void owned_connection_confirmation()
     const auto before_retry=start+3s-1ms;
     const auto received=owner.service_io(1,before_retry,true,false,raw,scratch);
     expect(received.step==H::progress&&received.input==I::admitted&&!owner.ready(),"owner queued confirmation");
-    const auto command_round=queue.wait(before_retry,100);
-    expect(!command_round.error&&command_round.count==1&&
+    sample.steady=before_retry;
+    const auto iteration=queue.run_once(100,3,raw,scratch);
+    const auto& command_round=iteration.polled;
+    expect(!iteration.error&&iteration.count==1&&iteration.completed.count==0&&
+        !command_round.error&&command_round.count==1&&
         command_round.items[0].plan.transport&&command_round.items[0].plan.transport->normal_command&&
         !command_round.items[0].plan.transport->low_command,"ordered confirmation wakes owner");
-    const auto dispatch=queue.dispatch_one(command_round.items[0],before_retry,3,raw,scratch);
+    const auto& dispatch=iteration.dispatched[0];
     expect(dispatch.connection.kind==ConnectionDispatchKind::command&&
         dispatch.connection.normal_command&&!dispatch.connection.low_command&&
         !dispatch.connection.io&&dispatch.admission==Queue::WorkAdmission::not_requested,
@@ -788,16 +791,26 @@ void shared_connection_poll_set()
     ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
         ClientHandshakeMode::legacy,1,start+1s,"clientinit client_nickname=bot"};
     expect(ra.start(start,launch)&&rb.start(start,launch),"poll start two bots");
-    const auto first=set.wait(start,0);
-    expect(!first.error&&first.count==2&&first.items[0].handle==*ha&&
-        first.items[1].handle==*hb&&set.current(first.items[0],start)&&
-        (first.items[0].revents&POLLOUT)&&(first.items[1].revents&POLLOUT),
-        "poll both writable sockets");
+    using Queue=ConnectionWorkQueue<2,1,2,2,2>;
+    Queue::ClockSample sample{start,0};
+    Queue queue(set,[](void* context) noexcept {
+        return *static_cast<const Queue::ClockSample*>(context);
+    },&sample);
     using K=ConnectionDispatchKind;
     using H=OwnedHandshakeStep;
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    const auto invalid=queue.run_once(0,0,raw,scratch);
+    expect(invalid.error==EINVAL&&!invalid.count&&
+        queue.run_once(0,3,raw,raw).error==EINVAL,"iteration rejects invalid input");
+    const auto iteration=queue.run_once(0,3,raw,scratch);
+    const auto& first=iteration.polled;
+    expect(!iteration.error&&iteration.count==2&&!iteration.completed.count&&
+        !first.error&&first.count==2&&first.items[0].handle==*ha&&
+        first.items[1].handle==*hb&&set.current(first.items[0],start)&&
+        (first.items[0].revents&POLLOUT)&&(first.items[1].revents&POLLOUT),
+        "poll both writable sockets");
     for(std::size_t i=0;i<first.count;++i){
-        const auto sent=set.dispatch_one(first.items[i],start,raw,scratch);
+        const auto& sent=iteration.dispatched[i].connection;
         expect(sent.kind==K::io&&sent.io&&sent.io->step==H::progress,
             "poll dispatch sends each bot initial datagram");
         readable(peer.fd);
