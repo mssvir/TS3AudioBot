@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "endpoint_trust.h"
+#include "test_identity_store.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_runtime_poll.h"
 #include "mssv/ts_client_commands.h"
@@ -225,7 +226,9 @@ void usage(std::FILE* out)
         "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
         "Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n"
         "Replace --build-clientinit with --generate-identity followed by --verify-channel-id <approved numeric ID>\n"
-        "to create a fresh identity in memory and omit the first stdin line.\n",out);
+        "to create a fresh identity in memory and omit the first stdin line.\n"
+        "Use --reuse-identity <absolute-private-directory> <bot-id> before --verify-channel-id\n"
+        "to create or reload that bot's persistent identity with the same stdin format.\n",out);
 }
 } // namespace
 
@@ -234,10 +237,12 @@ int main(int argc,char** argv)
     if(argc==2&&std::string_view(argv[1])=="--help"){usage(stdout);return 0;}
     const bool use_trust=argc==8&&std::string_view(argv[6])=="--trust-dir";
     const bool generate_identity=argc>=7&&std::string_view(argv[6])=="--generate-identity";
-    const bool build_init=generate_identity||(argc>=7&&std::string_view(argv[6])=="--build-clientinit");
-    const int guard_arg=build_init?7:6;
+    const bool reuse_identity=argc==11&&std::string_view(argv[6])=="--reuse-identity";
+    const bool automatic_identity=generate_identity||reuse_identity;
+    const bool build_init=automatic_identity||(argc>=7&&std::string_view(argv[6])=="--build-clientinit");
+    const int guard_arg=reuse_identity?9:(build_init?7:6);
     const bool verify_channel=argc==guard_arg+2&&std::string_view(argv[guard_arg])=="--verify-channel-id";
-    if((generate_identity&&!verify_channel)||
+    if((automatic_identity&&!verify_channel)||
         (argc!=6&&!use_trust&&!(build_init&&argc==7)&&!verify_channel)){
         usage(stderr);return 2;
     }
@@ -262,7 +267,7 @@ int main(int argc,char** argv)
     InputLine<512> identity_line;
     InputLine<130> pin_line;
     InputLine<normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> init_line;
-    const auto encoded=generate_identity?std::nullopt:identity_line.read();
+    const auto encoded=automatic_identity?std::nullopt:identity_line.read();
     const auto pin_text=pin_line.read();
     Identity identity;
     IdentityOffsets offsets{};
@@ -270,7 +275,11 @@ int main(int argc,char** argv)
     if(!pin_text||!(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){
         std::fputs("invalid_private_input\n",stderr);return 2;
     }
-    if(generate_identity){
+    if(reuse_identity){
+        if(open_test_identity(argv[7],argv[8],identity,offsets)==TestIdentityStatus::unavailable){
+            std::fputs("identity_store_unavailable\n",stderr);return 2;
+        }
+    }else if(generate_identity){
         if(!identity.generate_with_default_security(offsets)){
             std::fputs("identity_generation_failed\n",stderr);return 2;
         }

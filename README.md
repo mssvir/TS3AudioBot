@@ -25,6 +25,10 @@ For a one-shot test, add `--generate-identity --verify-channel-id <approved nume
 
 Each process generates a fresh P-256 identity in memory with the same default security level (8) as the managed client. The private key is released on exit. The probe checks its channel and identity using an authenticated self-client snapshot. The playback client requires the same check before starting its decoder or sending voice.
 
+For repeated tests, use `--reuse-identity <absolute-private-directory> <bot-id> --verify-channel-id <approved numeric ID>` with the same eight input lines. Give each bot a different ID and keep that ID across runs. IDs use 1–32 lowercase ASCII letters, digits, hyphens, or underscores. The directory must already exist and belong to the running user, with access restricted to that user. The first run creates a private identity file and subsequent runs load it, including its security offset. A missing or unreadable store fails visibly. An invalid existing key is left in place for recovery.
+
+To initialize a bot's identity without connecting to a server, run `mssv_native_session_probe --prepare-test-identity <absolute-private-directory> <bot-id>`. Keep the directory out of version control and build artifacts.
+
 The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
 
 During playback the client periodically queries its own client record over the authenticated command lane. An authenticated reply or matched acknowledgement refreshes session liveness. The existing transport idle timeout still applies if the peer stops responding.

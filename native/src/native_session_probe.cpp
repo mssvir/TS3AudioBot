@@ -3,6 +3,7 @@
 #include "mssv/ts_owned_connection.h"
 #include "mssv/ts_client_commands.h"
 #include "mssv/ts_channel_membership.h"
+#include "test_identity_store.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <cerrno>
@@ -170,12 +171,26 @@ int main(int argc,char** argv)
             "Login only; never sends voice.\n"
             "Optional --verify-channel-id <approved numeric ID>: verify a read-only self channel snapshot.\n"
             "Precede it with --generate-identity to create a fresh identity in memory and omit the first stdin line.\n"
+            "Use --reuse-identity <absolute-private-directory> <bot-id> before --verify-channel-id\n"
+            "to create or reload that bot's persistent identity with the same stdin format.\n"
+            "Use --prepare-test-identity <absolute-private-directory> <bot-id> without an endpoint to provision it offline.\n"
             "Optional --guest-login-only: read only the hex pin on stdin; generate an ephemeral identity; "
             "request the server-selected default channel without passwords. No retries.");return 0;
     }
+    if(argc==4&&std::string_view(argv[1])=="--prepare-test-identity"){
+        Identity identity;
+        IdentityOffsets offsets{};
+        const auto status=open_test_identity(argv[2],argv[3],identity,offsets);
+        if(status==TestIdentityStatus::unavailable){
+            std::puts("probe_identity_store_unavailable");return 2;
+        }
+        std::puts(status==TestIdentityStatus::created?"probe_identity_created":"probe_identity_reused");
+        return 0;
+    }
     const bool guest=argc==4&&std::string_view(argv[3])=="--guest-login-only";
     const bool generate_identity=argc==6&&std::string_view(argv[3])=="--generate-identity";
-    const int guard_arg=generate_identity?4:3;
+    const bool reuse_identity=argc==8&&std::string_view(argv[3])=="--reuse-identity";
+    const int guard_arg=reuse_identity?6:(generate_identity?4:3);
     const bool verify_channel=argc==guard_arg+2&&std::string_view(argv[guard_arg])=="--verify-channel-id";
     if(argc!=3&&!guest&&!verify_channel)return 2;
     std::uint64_t expected_channel=0;
@@ -222,7 +237,7 @@ int main(int argc,char** argv)
     PrivateLine<128> nickname,version,platform;
     PrivateLine<256> sign,channel;
     PrivateLine<64> channel_hash,server_hash;
-    const auto ident=generate_identity?std::nullopt:identity_line.read();
+    const auto ident=(generate_identity||reuse_identity)?std::nullopt:identity_line.read();
     const auto pin_text=pin_line.read(),n=nickname.read(),v=version.read(),
         p=platform.read(),s=sign.read(),c=channel.read(),ch=channel_hash.read(true),sh=server_hash.read(true);
     Identity identity;IdentityOffsets offsets{};PublicPoint pin{};ClientUid uid{};
@@ -230,7 +245,11 @@ int main(int argc,char** argv)
         !hash_shape(*ch)||!hash_shape(*sh)){
         std::puts("probe_invalid_private_input");return 2;
     }
-    if(generate_identity){
+    if(reuse_identity){
+        if(open_test_identity(argv[4],argv[5],identity,offsets)==TestIdentityStatus::unavailable){
+            std::puts("probe_identity_store_unavailable");return 2;
+        }
+    }else if(generate_identity){
         if(!identity.generate_with_default_security(offsets)){
             std::puts("probe_identity_generation_failed");return 2;
         }
