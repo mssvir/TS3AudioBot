@@ -118,6 +118,40 @@ public:
         }
         return batch;
     }
+    // Bounded owner iteration: poll once, collect completions even on
+    // timeout/error, then dispatch each captured item at most once.
+    // Control readiness defers connection dispatch so the caller can
+    // process stop/configuration first. Policy and message consumption
+    // remain caller-owned; the caller must act on every returned result
+    // before starting another iteration. Scratch is shared serially.
+    struct Iteration {
+        typename PollSet::Round polled{};
+        CompletionBatch completed{};
+        std::array<Dispatch,Connections> dispatched{};
+        std::size_t count=0;
+        int error=0;
+    };
+    [[nodiscard]] Iteration run_once(int max_wait_ms,std::size_t budget,
+        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1)
+    {
+        Iteration out{};
+        // Invalid caller input must not mutate any connection.
+        if(max_wait_ms<0||control_fd< -1||!budget||budget>InitChallenge::max_steps_per_call||
+            raw.size()<receive_buffer_limit||scratch.size()<receive_buffer_limit||
+            byte_spans_overlap(raw.first(receive_buffer_limit),scratch.first(receive_buffer_limit))){
+            out.error=EINVAL;return out;
+        }
+        out.polled=wait(clock_(clock_context_).steady,max_wait_ms,control_fd);
+        out.completed=collect();
+        out.error=out.polled.error;
+        if(out.error||out.polled.control_events)return out;
+        for(std::size_t i=0;i<out.polled.count;++i){
+            out.dispatched[i]=dispatch_one(out.polled.items[i],clock_(clock_context_).steady,
+                budget,raw,scratch);
+            ++out.count;
+        }
+        return out;
+    }
     // Owner joins before returning ownership. Queued jobs may be
     // cancelled without touching the bot; caller consumes completions
     // and decides whether to close or resume each returned connection.

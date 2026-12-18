@@ -850,6 +850,12 @@ void shared_connection_poll_set()
     const auto app_only=set.wait(start+1s,0,read_end.fd,false,completion_wake.fd());
     expect(!app_only.error&&(app_only.control_events&POLLIN)&&!app_only.worker_events,
         "poll application wake remains independent");
+    sample.steady=start+1s;
+    const auto control_first=queue.run_once(0,3,raw,scratch,read_end.fd);
+    expect(!control_first.error&&control_first.polled.control_events&POLLIN&&
+        control_first.count==0&&!control_first.completed.count&&
+        ra.epoch()==2&&rb.epoch()==1,"iteration prioritizes application control");
+    queue.shutdown();
     expect(ra.stop(2)&&rb.stop(1)&&set.detach(*replacement)&&set.detach(*hb),
         "poll explicit teardown");
 }
