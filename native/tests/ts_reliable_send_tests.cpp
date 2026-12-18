@@ -433,7 +433,7 @@ void fragmented_bootstrap_handoff()
     expect(init&&init->header.type==Type::command&&init->header.packet_id==2,
         "clientinit command lane independent of initial ACK count");
     const auto incoming=[&](std::uint16_t id){
-        const std::string_view value="initserver aclid=7";
+        const std::string_view value("initserver aclid=7\0",19);
         const auto n=seal_encrypted_packet(server,Direction::server_to_client,
             Header{id,0,Type::command,0},Sequence{id,0},
             {reinterpret_cast<const std::uint8_t*>(value.data()),value.size()},raw);

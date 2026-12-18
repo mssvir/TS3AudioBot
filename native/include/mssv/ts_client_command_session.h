@@ -11,6 +11,7 @@ struct CommandSessionMessage {
     SessionGateOutput status=SessionGateOutput::invalid;
     std::size_t size=0;
     std::optional<ResponseResult> response;
+    SessionCommandIssue issue=SessionCommandIssue::none;
 };
 // Serialized post-key command owner. One key/epoch binds the sender,
 // receiver, outgoing ACK queue and exclusive tracked-response lane.
@@ -263,7 +264,7 @@ public:
     {
         if(!observe(id,now))return {SessionGateOutput::failed,0,{}};
         const auto result=gate_.take(id,now,lane,assembled,text);
-        if(result.status==SessionGateOutput::failed){abort();return {result.status,0,{}};}
+        if(result.status==SessionGateOutput::failed){abort();return {result.status,0,{},result.issue};}
         if(result.status==SessionGateOutput::confirmed){
             early_clientek_ack_=false;
             if(!clock_.reset(now)){abort();return {SessionGateOutput::failed,0,{}};}
@@ -275,7 +276,7 @@ public:
             const auto kind=out.response->kind;
             if(kind==ResponseInput::desynchronized||kind==ResponseInput::expired||kind==ResponseInput::invalid){
                 if(out.response->request)abandoned_=out.response->request;
-                abort();return {SessionGateOutput::failed,0,{}};
+                abort();return {SessionGateOutput::failed,0,{},SessionCommandIssue::response};
             }
         }
         return out;

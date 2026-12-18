@@ -337,6 +337,16 @@ void client_lifecycle()
     const auto init=parse_initserver(R"(initserver aclid=65535 pv=123 virtualserver_version=3.13.7 virtualserver_platform=Linux future=x)");
     expect(init&&init->client_id==65535&&init->protocol_version==123&&
         init->server_platform=="Linux","initserver identity fields");
+    std::string long_init="initserver aclid=7";
+    for(unsigned i=0;i<70;++i)long_init+=" x"+std::to_string(i)+"=v";
+    expect(parse_initserver(long_init)&&parse_initserver(long_init)->client_id==7,
+        "documented wide initserver schema");
+    ParsedCommandText wide{};
+    expect(classify_incoming_command(long_init,wide).notification==NotificationKind::InitServer&&
+        wide.field_count==71,"wide initserver classification");
+    expect(!parse_initserver(long_init+" aclid=8"),"wide duplicate client id rejected");
+    for(unsigned i=70;i<128;++i)long_init+=" x"+std::to_string(i)+"=v";
+    expect(!parse_initserver(long_init),"wide initserver still bounded");
     for(const std::string_view bad:{"initserver","initserver aclid=0","initserver aclid=65536",
         "initserver aclid=1x","initserver aclid=1|aclid=2","initserver aclid=1 pv=-1"})
         expect(!parse_initserver(bad),"invalid initserver");

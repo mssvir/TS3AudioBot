@@ -11,6 +11,9 @@
 namespace mssv::ts {
 inline constexpr std::size_t command_text_limit=65536;
 inline constexpr std::size_t command_field_limit=64;
+// The published InitServer schema has more than 64 fields. Keep other
+// commands at their existing cap; the total 256-field storage is unchanged.
+inline constexpr std::size_t initserver_field_limit=128;
 struct CommandField {std::string_view key,value;};
 // Strict UTF-8 scalar-value validation, independent of the command grammar.
 // Reject overlong forms, surrogate encodings, truncated sequences and
@@ -274,6 +277,8 @@ inline bool escaped_value(std::string_view value) noexcept
         text=end==std::string_view::npos?std::string_view{}:text.substr(end+1);
         command_detail::skip_spaces(text);
     }
+    const auto row_limit=kind==CommandTextKind::named&&parsed.name=="initserver"?
+        initserver_field_limit:command_field_limit;
     while(!text.empty()){
         if(parsed.row_count==parsed.rows.size())return false;
         const auto pipe=text.find('|');
@@ -298,7 +303,7 @@ inline bool escaped_value(std::string_view value) noexcept
                 continue;
             }
             if(has_option||parsed.field_count==parsed.fields.size()||
-                parsed.field_count-first==command_field_limit)return false;
+                parsed.field_count-first==row_limit)return false;
             const auto equal=token.find('=');
             if(equal==std::string_view::npos)return false;
             const auto key=token.substr(0,equal);

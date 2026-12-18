@@ -7,7 +7,8 @@
 
 namespace mssv::ts {
 enum class SessionGateOutput { wait,pre_confirmation,confirmed,application,invalid,failed };
-struct SessionGateMessage {SessionGateOutput status;std::size_t size=0;};
+enum class SessionCommandIssue : std::uint8_t {none,receive_decode,lexical,initserver_fields,initserver_lane,initserver_state,response};
+struct SessionGateMessage {SessionGateOutput status;std::size_t size=0;SessionCommandIssue issue=SessionCommandIssue::none;};
 // Client receive-side confirmation gate. The handshake owner must
 // establish independent peer trust, negotiate fresh key material, bind
 // the UDP endpoint and actually send clientek/clientinit before notifying
@@ -77,15 +78,17 @@ public:
         const auto result=receiver_.take(lane,assembled,text);
         if(result.status==CommandReceiveOutput::wait)return {R::wait};
         if(result.status==CommandReceiveOutput::invalid)return {R::invalid};
-        if(result.status!=CommandReceiveOutput::ready)return fail(epoch);
+        if(result.status!=CommandReceiveOutput::ready)return fail(epoch,SessionCommandIssue::receive_decode);
         const std::string_view wire(reinterpret_cast<const char*>(text.data()),result.size);
         ParsedCommandText parsed{};
         const auto classified=classify_incoming_command(wire,parsed);
-        if(classified.kind==IncomingCommandKind::invalid)return fail(epoch);
+        if(classified.kind==IncomingCommandKind::invalid)return fail(epoch,SessionCommandIssue::lexical);
         if(classified.notification==NotificationKind::InitServer){
             const auto server=parse_initserver(wire);
-            if(lane!=Type::command||!server||!lifecycle_.authenticated_initserver(epoch,*server))
-                return fail(epoch);
+            if(lane!=Type::command)return fail(epoch,SessionCommandIssue::initserver_lane);
+            if(!server)return fail(epoch,SessionCommandIssue::initserver_fields);
+            if(!lifecycle_.authenticated_initserver(epoch,*server))
+                return fail(epoch,SessionCommandIssue::initserver_state);
             return {R::confirmed,result.size};
         }
         return {application_ready()?R::application:R::pre_confirmation,result.size};
@@ -105,8 +108,8 @@ private:
         if(!application_ready()&&now>=deadline_){(void)close(epoch);return false;}
         return true;
     }
-    [[nodiscard]] SessionGateMessage fail(std::uint64_t epoch) noexcept
-    {(void)close(epoch);return {SessionGateOutput::failed};}
+    [[nodiscard]] SessionGateMessage fail(std::uint64_t epoch,SessionCommandIssue issue) noexcept
+    {(void)close(epoch);return {SessionGateOutput::failed,0,issue};}
     ClientLifecycle lifecycle_;
     CommandReceiver receiver_;
     std::uint64_t last_now_=0,deadline_=0;

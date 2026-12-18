@@ -119,8 +119,11 @@ public:
             if(size>command_text_limit)return fail();
             std::copy_n(assembled.begin(),size,text.begin());
         }
-        if(!valid_command_utf8(std::string_view(reinterpret_cast<const char*>(text.data()),size)))
-            return fail();
+        // TeaSpeak may append a single wire terminator. Normalize only
+        // after successful authentication, assembly and decompression.
+        if(size&&text[size-1]==0)--size;
+        const std::string_view wire(reinterpret_cast<const char*>(text.data()),size);
+        if(wire.find('\0')!=std::string_view::npos||!valid_command_utf8(wire))return fail();
         return {CommandReceiveOutput::ready,size};
     }
 private:
