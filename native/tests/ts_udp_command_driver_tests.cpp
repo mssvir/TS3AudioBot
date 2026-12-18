@@ -1905,6 +1905,20 @@ void modern_transport_handoff()
     expect(driver.take(1,4,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
         driver.ready(),"only encrypted initserver confirms session");
 
+    const auto expect_command_ack=[&](std::uint16_t acknowledged){
+        expect(driver.poll_send(1,5)==ReliablePoll::sent,"send ordered command ACK");
+        readable(peer.fd);
+        const auto size=recv(peer.fd,raw.data(),raw.size(),0);
+        expect(size>0,"read ordered command ACK");
+        const auto ack=open_encrypted_packet(server,Direction::client_to_server,0,
+            std::span{raw}.first(static_cast<std::size_t>(size)),scratch);
+        expect(ack&&ack->header.type==Type::ack&&ack->header.client_id==7&&
+            ack->size==2&&read_be16(scratch.data())==acknowledged,"authenticated command ACK in FIFO order");
+    };
+    // The test driver's two-slot ACK queue must begin the two-fragment
+    // catalog empty, as it does after normal clientinit confirmation I/O.
+    expect_command_ack(0);
+
     // An oversized group catalog is accepted by the ordered encrypted lane
     // and consumed without ending the live command session.
     std::string catalog="notifyservergrouplist";
@@ -1927,6 +1941,20 @@ void modern_transport_handoff()
     const auto catalog_result=driver.take(1,5,Type::command,assembled,text);
     expect(catalog_result.status==SessionGateOutput::ignored&&catalog_result.size==0&&
         !catalog_result.response&&driver.ready(),"oversized group catalog cannot poison a confirmed session");
+    expect_command_ack(1);
+    expect_command_ack(2);
+    const std::string_view next_command="notifyserveredited virtualserver_name=fixture";
+    const auto next_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{3,0,Type::command,0},Sequence{3,0},
+        {reinterpret_cast<const std::uint8_t*>(next_command.data()),next_command.size()},raw);
+    expect(next_size.has_value(),"next authenticated server notification");
+    reply(std::span{raw}.first(*next_size));
+    expect(driver.receive_one(1,5,raw,scratch)==I::admitted,"next notification after the catalog");
+    const auto next_result=driver.take(1,5,Type::command,assembled,text);
+    expect(next_result.status==SessionGateOutput::application&&
+        std::string_view(reinterpret_cast<const char*>(text.data()),next_result.size)==next_command&&driver.ready(),
+        "ordinary notifications continue after the oversized catalog");
+    expect_command_ack(3);
 
     bootstrap_ack(1);
     expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
