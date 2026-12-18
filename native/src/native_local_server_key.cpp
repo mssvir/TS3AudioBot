@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_owned_handshake_step.h"
+#include "mssv/ts_command_assembly.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
@@ -22,29 +23,35 @@ struct ObservedKey {
 
 struct Observation {
     std::size_t init_sent=0,init_received=0,negotiation_received=0,last_size=0;
+    std::size_t accepted=0,assembled=0;
     std::optional<std::uint32_t> init_error;
     const char* stage="before_init";
     int last_type=-1,last_flags=-1;
 
     void report() const noexcept
     {
-        std::fprintf(stderr,"observer_stage=%s init_sent=%zu init_received=%zu negotiation_received=%zu last_size=%zu last_type=%d last_flags=%d\n",
-            stage,init_sent,init_received,negotiation_received,last_size,last_type,last_flags);
+        std::fprintf(stderr,"observer_stage=%s init_sent=%zu init_received=%zu negotiation_received=%zu last_size=%zu last_type=%d last_flags=%d accepted=%zu assembled=%zu\n",
+            stage,init_sent,init_received,negotiation_received,last_size,last_type,last_flags,accepted,assembled);
         if(init_error)std::fprintf(stderr,"observer_init_error=%u\n",*init_error);
     }
 };
 
-std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> wire,
-    std::span<std::uint8_t> scratch) noexcept
+std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool compressed) noexcept
 {
-    ObservedKey key{{},ClientHandshakeMode::legacy};
-    LegacyHandshakeFields legacy{};
-    if(decode_initial_negotiation(wire,scratch,legacy)&&
-        Identity::parse_public_der(std::span{legacy.omega}.first(legacy.omega_size),key.point)) return key;
-    ModernHandshakeFields modern{};
-    if(!decode_initial_negotiation(wire,scratch,modern)||
-        !Identity::parse_public_der(std::span{modern.omega}.first(modern.omega_size),key.point)) return std::nullopt;
-    key.mode=ClientHandshakeMode::modern;
+    std::array<std::uint8_t,handshake_detail::initial_text_limit> expanded{};
+    if(compressed){
+        const auto decoded=QuickLzDecoder::decode(command,expanded);
+        if(decoded.status!=QuickLzDecoder::Status::ok||!decoded.size)return std::nullopt;
+        command=std::span{expanded}.first(decoded.size);
+    }
+    const std::string_view text(reinterpret_cast<const char*>(command.data()),command.size());
+    ParsedCommandText parsed{};
+    if(!parse_command_text(text,CommandTextKind::named,parsed)||parsed.row_count!=1||parsed.option_count||
+        (parsed.name!="initivexpand"&&parsed.name!="initivexpand2"))return std::nullopt;
+    PublicKeyDer der{};
+    const auto size=handshake_detail::decode(handshake_detail::field(parsed,"omega"),der);
+    ObservedKey key{{},parsed.name=="initivexpand"?ClientHandshakeMode::legacy:ClientHandshakeMode::modern};
+    if(!size||!Identity::parse_public_der(std::span{der}.first(*size),key.point))return std::nullopt;
     return key;
 }
 
@@ -61,12 +68,16 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
     const auto attempt=driver.attempt();
     const auto start=Clock::now();
     const auto deadline=start+10s;
-    // Both protocol variants share Init1. This observer stops at the raw
-    // negotiation datagram, before either variant can activate a session.
+    // Both protocol variants share Init1. Observe the public negotiation
+    // command without activating a session or acknowledging its fragments.
     if(!driver.begin_owned_init(attempt,ClientHandshakeMode::legacy,seconds,start,deadline)) return std::nullopt;
     observation.stage="init1";
 
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    // Bootstrap EAX uses public material. This queue is isolated from all
+    // session state, and its output is only an untrusted key observation.
+    CommandAssembly negotiation(Type::command);
+    std::array<std::uint8_t,handshake_detail::initial_text_limit> command{};
     for(;;){
         const auto now=Clock::now();
         if(now>=deadline) return std::nullopt;
@@ -112,7 +123,17 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
                     observation.last_type=static_cast<int>(header->header.type);
                     observation.last_flags=header->header.flags;
                 }
-                if(const auto key=decode_key(wire,scratch)) return key;
+                if(wire.size()>normal_outgoing_limit)continue;
+                const auto opened=open_bootstrap_packet(Direction::server_to_client,wire,scratch);
+                if(!opened||opened->header.type!=Type::command||!opened->size)continue;
+                const auto input=negotiation.insert(opened->header,0,std::span{scratch}.first(opened->size));
+                if(input.state!=CommandAssembly::Input::accepted)continue;
+                ++observation.accepted;
+                const auto message=negotiation.take(command);
+                if(message.state==CommandAssembly::Output::wait)continue;
+                if(message.state!=CommandAssembly::Output::ready)return std::nullopt;
+                ++observation.assembled;
+                return decode_key(std::span{command}.first(message.size),message.compressed);
             }
             continue;
         }
