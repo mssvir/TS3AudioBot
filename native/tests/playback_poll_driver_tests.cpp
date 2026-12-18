@@ -1,5 +1,11 @@
 #include "mssv/playback_poll_driver.h"
 #include <chrono>
+#include <array>
+#include <string_view>
+#include <cstdio>
+#include <memory>
+#include <sys/resource.h>
+#include <dirent.h>
 #include <iostream>
 #include <stdexcept>
 #include <unistd.h>
@@ -70,6 +76,152 @@ void run_pair()
     }
     throw std::runtime_error("shared playback test deadline");
 }
+
+std::size_t open_fds()
+{
+    DIR* dir=opendir("/proc/self/fd");
+    expect(dir!=nullptr,"open fd census");
+    std::size_t n=0;
+    while(const auto* entry=readdir(dir))
+        if(entry->d_name[0]!='.')++n;
+    expect(closedir(dir)==0,"close fd census");
+    return n; // includes the census descriptor itself in both samples
+}
+
+std::int64_t cpu_us(const rusage& r)
+{
+    return (static_cast<std::int64_t>(r.ru_utime.tv_sec)+r.ru_stime.tv_sec)*1'000'000+
+        r.ru_utime.tv_usec+r.ru_stime.tv_usec;
+}
+
+// Synthetic media-only scaling measurement: one owner, one shared reactor,
+// real FFmpeg children, no sockets. RSS fields are Linux high-water marks
+// for this test process and the largest reaped child, not aggregate RSS.
+template<std::size_t N>
+void run_fanout(const char* ffmpeg)
+{
+    using R=mssv::PlaybackReactor<Player,N>;
+    using D=mssv::PlaybackPollDriver<R>;
+    constexpr unsigned packets=100;
+    const auto fd_baseline=open_fds();
+    expect(mssv_session_active_count()==0,"clean fanout start");
+    rusage before{},children_before{},after{},children_after{};
+    expect(getrusage(RUSAGE_SELF,&before)==0&&getrusage(RUSAGE_CHILDREN,&children_before)==0,
+        "read initial resource counters");
+    const auto start=Clock::now();
+    {
+        std::array<std::unique_ptr<Player>,N> players;
+        std::array<Sink,N> sinks{};
+        std::array<typename R::Token,N> tokens{};
+        R reactor;
+        D driver;
+        // Limit decoder/filter thread fanout; do not install dependencies
+        // or touch the runner's existing CPU/memory/task limits.
+        const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
+            "-filter_threads","1","-filter_complex_threads","1","-threads","1",
+            "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=2",
+            "-map","0:a:0","-ac","1","-ar","48000","-threads","1",
+            "-acodec","pcm_s16le","-f","s16le","pipe:1"};
+        for(std::size_t i=0;i<N;++i){
+            players[i]=std::make_unique<Player>(1,32000);
+            expect(players[i]->start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==
+                MSSV_SESSION_STARTED,"fanout FFmpeg start");
+            const auto token=reactor.attach(*players[i],sinks[i]);
+            expect(token.has_value(),"fanout attach");
+            tokens[i]=*token;
+        }
+        expect(mssv_session_active_count()==N,"all decoder sessions admitted");
+        const auto now_ns=[&]{
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now()-start).count());
+        };
+        bool all_done=false;
+        while(Clock::now()-start<std::chrono::seconds{15}){
+            expect(reactor.run_ready(now_ns()),"fanout dispatch");
+            all_done=true;
+            for(std::size_t i=0;i<N;++i){
+                const auto out=reactor.outcome(tokens[i]);
+                expect(out&&out->state!=R::State::failed&&out->state!=R::State::idle,
+                    "fanout player healthy");
+                all_done=all_done&&out->state==R::State::completed;
+            }
+            if(all_done)break;
+            const auto wait=driver.wait(reactor,now_ns());
+            expect(wait.state==D::State::ready||wait.state==D::State::interrupted,"fanout poll");
+        }
+        expect(all_done,"fanout deadline");
+        for(std::size_t i=0;i<N;++i){
+            expect(sinks[i].count==packets&&sinks[i].rejected==0,"exact per-stream packet count");
+            expect(reactor.detach(tokens[i])&&players[i]->stop(100,1000)==0,"fanout detach and reap");
+        }
+        expect(mssv_session_active_count()==0,"fanout session quota released");
+    }
+    const auto elapsed_us=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-start).count();
+    expect(open_fds()==fd_baseline,"fanout fd baseline restored");
+    expect(getrusage(RUSAGE_SELF,&after)==0&&getrusage(RUSAGE_CHILDREN,&children_after)==0,
+        "read final resource counters");
+    const auto self=cpu_us(after)-cpu_us(before),children=cpu_us(children_after)-cpu_us(children_before);
+    expect(self>=0&&children>=0&&elapsed_us>0,"valid resource deltas");
+    std::printf("MSSV_NATIVE_FANOUT bots=%zu packets=%zu elapsed_us=%lld owner_cpu_us=%lld "
+        "reaped_children_cpu_us=%lld owner_peak_rss_kib=%ld largest_child_peak_rss_kib=%ld fd_cleanup=PASS\n",
+        N,N*packets,static_cast<long long>(elapsed_us),static_cast<long long>(self),
+        static_cast<long long>(children),after.ru_maxrss,children_after.ru_maxrss);
+}
+
+// A transport replacement must not retry the old reactor's held packet.
+// The new attachment can only send data from its newly started decoder.
+void replacement_discards_pending()
+{
+    const auto fd_baseline=open_fds();
+    {
+        Player player(1,32000);
+        Sink old_sink,new_sink;
+        Reactor reactor;
+        Driver driver;
+        old_sink.blocked=true;
+        const char* old_args[]={"-c","head -c 3840 /dev/zero"};
+        const char* new_args[]={"-c","head -c 1920 /dev/zero"};
+        expect(player.start("/bin/sh",old_args,2).status==MSSV_SESSION_STARTED,"replacement old decoder");
+        const auto old=reactor.attach(player,old_sink);
+        expect(old.has_value(),"replacement old attachment");
+        const auto start=Clock::now();
+        const auto ns=[&]{
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now()-start).count());
+        };
+        while(Clock::now()-start<std::chrono::seconds{5}){
+            expect(reactor.run_ready(ns()),"replacement old dispatch");
+            const auto out=reactor.outcome(*old);
+            expect(out&&out->state!=Reactor::State::failed,"replacement old healthy");
+            if(out->state==Reactor::State::blocked)break;
+            const auto wait=driver.wait(reactor,ns());
+            expect(wait.state==Driver::State::ready||wait.state==Driver::State::interrupted,"replacement old poll");
+        }
+        expect(old_sink.rejected==1&&old_sink.count==0,"old packet held");
+        expect(reactor.detach(*old)&&player.stop(100,1000)==0,"discard old attachment and decoder");
+        expect(player.start("/bin/sh",new_args,2).status==MSSV_SESSION_STARTED,"replacement new decoder");
+        const auto fresh=reactor.attach(player,new_sink);
+        expect(fresh&&fresh->slot==old->slot&&fresh->generation!=old->generation,
+            "replacement generation changes");
+        expect(!reactor.notify_writable(*old,-1)&&!reactor.detach(*old)&&!reactor.outcome(*old),
+            "old readiness and lifecycle callbacks cannot touch replacement");
+        while(Clock::now()-start<std::chrono::seconds{5}){
+            expect(reactor.run_ready(ns()),"replacement new dispatch");
+            const auto out=reactor.outcome(*fresh);
+            expect(out&&out->state!=Reactor::State::failed,"replacement new healthy");
+            if(out->state==Reactor::State::completed)break;
+            const auto wait=driver.wait(reactor,ns());
+            expect(wait.state==Driver::State::ready||wait.state==Driver::State::interrupted,"replacement new poll");
+        }
+        const auto out=reactor.outcome(*fresh);
+        expect(out&&out->state==Reactor::State::completed&&new_sink.count==1&&old_sink.count==0,
+            "replacement sends only its own packet");
+        expect(reactor.detach(*fresh)&&player.stop(100,1000)==0&&mssv_session_active_count()==0,
+            "replacement cleanup");
+    }
+    expect(open_fds()==fd_baseline,"replacement fd baseline restored");
+}
+
 void control_wake()
 {
     Reactor reactor;
@@ -91,11 +243,21 @@ void control_wake()
     expect(reactor.detach(*token), "detach idle fixture");
 }
 }
-int main()
+int main(int argc,char** argv)
 {
     try {
+        if(argc==3){
+            const std::string_view n=argv[2];
+            if(n=="1")run_fanout<1>(argv[1]);
+            else if(n=="4")run_fanout<4>(argv[1]);
+            else if(n=="8")run_fanout<8>(argv[1]);
+            else return 2;
+            return 0;
+        }
+        if(argc!=1)return 2;
         control_wake();
         run_pair();
+        replacement_discards_pending();
         std::cout << "mssv shared playback poll driver tests: ok\n";
         return 0;
     } catch (const std::exception& e) {
