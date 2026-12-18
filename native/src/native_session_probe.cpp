@@ -87,10 +87,13 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                 if(msg.status==O::invalid||msg.status==O::failed){
                     std::puts("probe_command_failed");
                     std::printf("probe_session_command_issue=%u\n",static_cast<unsigned>(msg.issue));
-                    if(msg.issue==SessionCommandIssue::lexical)
+                    if(msg.issue==SessionCommandIssue::lexical){
                         std::printf("probe_lexical_issue=%u notification=%u size=%zu\n",
                             static_cast<unsigned>(msg.lexical.issue),
                             static_cast<unsigned>(msg.lexical.notification),msg.lexical.size);
+                        if(msg.lexical.unknown_head!=UnknownCommandHead::none)
+                            std::printf("probe_lexical_head=%u\n",static_cast<unsigned>(msg.lexical.unknown_head));
+                    }
                     return 1;
                 }
                 if(msg.size){

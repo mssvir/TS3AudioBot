@@ -298,6 +298,27 @@ void notification_classification()
     result=classify_incoming_command("notifyfuture field=value",parsed);
     expect(result.kind==K::unknown_notification&&result.notification==N::Unknown&&
         parsed.name=="notifyfuture","unknown is not response");
+    using H=UnknownCommandHead;
+    const std::array diagnostic_cases{
+        std::pair{std::string_view{"notifyclientlist clid=7 client_away_message"},H::notify_client_list},
+        std::pair{std::string_view{"notifychannellist cid=7 channel_topic"},H::notify_channel_list},
+        std::pair{std::string_view{"notifyfuture secret_value"},H::other_notify},
+        std::pair{std::string_view{"private_token field"},H::other_name},
+        std::pair{std::string_view{"client_nickname clid=7 client_away_message"},H::client_field},
+        std::pair{std::string_view{"cid channel_topic"},H::cid}
+    };
+    for(const auto& entry:diagnostic_cases){
+        CommandLexicalDiagnostic diagnostic{};
+        expect(classify_incoming_command(entry.first,parsed,&diagnostic).kind==K::invalid&&
+            diagnostic.issue==CommandTextIssue::bare_field&&diagnostic.notification==N::Unknown&&
+            diagnostic.unknown_head==entry.second&&parsed.field_count==0,
+            "unknown bare-field diagnostics never change routing");
+    }
+    CommandLexicalDiagnostic known_diagnostic{};
+    expect(classify_incoming_command("channellist cid=7 channel_topic",parsed,&known_diagnostic).kind==K::notification&&
+        known_diagnostic.unknown_head==H::none,"known message unchanged");
+    expect(classify_incoming_command("notifyfuture field=value",parsed,&known_diagnostic).kind==K::unknown_notification&&
+        known_diagnostic.unknown_head==H::none,"valid unknown message unchanged");
     const std::array<std::string_view,7> bad{
         "Notifytextmessage msg=hi","notifytextmessage -uid","error id=0 msg=bad\\q",
         "clid=1||clid=2","|a=b","notifyclientmoved clid=1 clid=2","a=\xed\xa0\x80"};
