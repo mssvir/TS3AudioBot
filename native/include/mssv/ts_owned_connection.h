@@ -12,6 +12,7 @@ struct OwnedConnectionPlan {
     bool read_interest=false,write_interest=false,needs_work=false;
     std::optional<InitState::Time> deadline;
     bool normal_command=false,low_command=false;
+    std::optional<UdpOwnedPhase> bootstrap_phase;
 };
 struct OwnedConnectionIo {
     OwnedHandshakeStep step=OwnedHandshakeStep::waiting;
@@ -43,6 +44,7 @@ public:
     OwnedConnection& operator=(const OwnedConnection&)=delete;
     [[nodiscard]] std::uint64_t attempt() const noexcept {return driver_.attempt();}
     [[nodiscard]] bool ready() const noexcept {return driver_.ready();}
+    [[nodiscard]] BootstrapDiagnostic bootstrap_diagnostic() const noexcept {return driver_.bootstrap_diagnostic();}
 
     [[nodiscard]] std::optional<std::uint64_t> start(const sockaddr* endpoint,socklen_t length,
         ClientHandshakeMode mode,std::uint32_t timestamp,Time now,Time deadline,
@@ -71,6 +73,7 @@ public:
             const auto p=driver_.owned_bootstrap_plan(id,now);
             if(!p)return std::nullopt;
             using P=UdpOwnedPhase;
+            out.bootstrap_phase=p->phase;
             out.read_interest=p->read_interest;out.write_interest=p->write_interest;
             out.needs_work=p->phase==P::solve||p->phase==P::identity_reply||
                 p->phase==P::finish_init||p->phase==P::prepare_keys||p->phase==P::activate;

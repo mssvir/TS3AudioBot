@@ -20,6 +20,14 @@ enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,dup
 enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,bootstrap_ack,invalid,stale,failed };
 enum class UdpOwnedPhase { init1,solve,identity_reply,finish_init,negotiation,
     initial_ack,prepare_keys,clientek,activate,expired };
+// Diagnostic metadata only; no packet bytes, field values, keys or identity.
+enum class BootstrapIssue : std::uint8_t {
+    none, conflicting_fragment, reassembly, trailing_fragment, compression, negotiation_fields
+};
+struct BootstrapDiagnostic {
+    BootstrapIssue issue=BootstrapIssue::none;
+    std::uint16_t accepted=0;
+};
 struct UdpOwnedPlan {
     UdpOwnedPhase phase=UdpOwnedPhase::expired;
     bool read_interest=false,write_interest=false;
@@ -43,6 +51,7 @@ public:
     // Transport attempt is distinct from the authenticated session epoch.
     [[nodiscard]] std::uint64_t attempt() const noexcept {return fd()>=0?attempt_:0;}
     [[nodiscard]] bool ready() const noexcept {return session_.ready();}
+    [[nodiscard]] BootstrapDiagnostic bootstrap_diagnostic() const noexcept {return bootstrap_diagnostic_;}
     [[nodiscard]] std::uint64_t epoch() const noexcept {return session_.epoch();}
     [[nodiscard]] bool has_abandoned() const noexcept {return session_.has_abandoned();}
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
@@ -56,7 +65,7 @@ public:
         if(session_.has_abandoned())return EBUSY;
         if(attempt_==std::numeric_limits<std::uint64_t>::max())return EOVERFLOW;
         const int error=socket_.open(peer,length);
-        if(!error){++attempt_;init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
+        if(!error){++attempt_;bootstrap_diagnostic_={};init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
         return error;
     }
     // Unconditional administrative shutdown by the serialized owner.
@@ -848,32 +857,34 @@ private:
         if(id>=initial_fragment_limit)return R::ignored;
         if(initial_sizes_[id]){
             if(same_bytes(wire,std::span{initial_wires_[id]}.first(initial_sizes_[id])))return R::duplicate;
+            bootstrap_diagnostic_.issue=BootstrapIssue::conflicting_fragment;
             abort_init();return R::failed;
         }
         const auto received=initial_assembly_.insert(opened->header,0,scratch.first(opened->size));
         if(received.state!=CommandAssembly::Input::accepted)return R::ignored;
         std::copy(wire.begin(),wire.end(),initial_wires_[id].begin());
-        initial_sizes_[id]=input.size;
+        initial_sizes_[id]=input.size;++bootstrap_diagnostic_.accepted;
         std::array<std::uint8_t,handshake_detail::initial_text_limit> assembled{};
         const auto message=initial_assembly_.take(assembled);
         if(message.state==CommandAssembly::Output::wait)return R::ignored;
-        if(message.state!=CommandAssembly::Output::ready){abort_init();return R::failed;}
+        if(message.state!=CommandAssembly::Output::ready){bootstrap_diagnostic_.issue=BootstrapIssue::reassembly;abort_init();return R::failed;}
         initial_count_=initial_assembly_.window().base();
         // Reject unrelated trailing fragments; only a single negotiation
         // message is allowed before activation.
         if(!initial_count_||initial_count_>initial_fragment_limit||initial_assembly_.occupied()){
+            bootstrap_diagnostic_.issue=BootstrapIssue::trailing_fragment;
             abort_init();return R::failed;
         }
         if(message.compressed){
             const auto expanded=QuickLzDecoder::decode(std::span{assembled}.first(message.size),initial_text_);
-            if(expanded.status!=QuickLzDecoder::Status::ok||!expanded.size){abort_init();return R::failed;}
+            if(expanded.status!=QuickLzDecoder::Status::ok||!expanded.size){bootstrap_diagnostic_.issue=BootstrapIssue::compression;abort_init();return R::failed;}
             initial_text_size_=expanded.size;
         }else{
             std::copy_n(assembled.begin(),message.size,initial_text_.begin());
             initial_text_size_=message.size;
         }
         if(initial_text_size_&&initial_text_[initial_text_size_-1]==0)--initial_text_size_;
-        if(!parse_initial_text(initial_text(),fields)){abort_init();return R::failed;}
+        if(!parse_initial_text(initial_text(),fields)){bootstrap_diagnostic_.issue=BootstrapIssue::negotiation_fields;abort_init();return R::failed;}
         initial_candidate_=initial_ack_pending_=true;
         initial_ack_next_ms_=now;init_.reset();return R::candidate;
     }
@@ -940,6 +951,7 @@ private:
         if(result.state==UdpSocket::State::would_block)return WireSend::would_block;
         return WireSend::fatal;
     }
+    BootstrapDiagnostic bootstrap_diagnostic_{};
     UdpSocket socket_;
     InitWireExchange init_;
     ClientEkExchange clientek_;

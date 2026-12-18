@@ -114,7 +114,7 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
 {
     out={};ModernHandshakeFields candidate{};ParsedCommandText p{};
     if(!parse_command_text(text,CommandTextKind::named,p)||p.name!="initivexpand2"||
-        p.row_count!=1||p.option_count||p.field_count<4||p.field_count>6)return false;
+        p.row_count!=1||p.option_count||p.field_count<4||p.field_count>8)return false;
     std::string_view license;
     bool has_license=false;
     for(std::size_t i=0;i<p.field_count;++i){
@@ -124,8 +124,11 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
             license=field.value;
             has_license=true;
         }else if(field.key!="beta"&&field.key!="omega"&&field.key!="proof"&&
-            field.key!="ot"&&field.key!="tvd")return false;
+            field.key!="ot"&&field.key!="tvd"&&field.key!="time"&&field.key!="root")return false;
     }
+    // ReSpeak Messages.toml also declares optional time and root.
+    // These are informational only: never replace the independently
+    // configured trust pin, license proof, chain or local clock.
     const auto b=handshake_detail::decode(handshake_detail::field(p,"beta"),candidate.beta);
     const auto o=handshake_detail::decode(handshake_detail::field(p,"omega"),candidate.omega);
     const auto l=handshake_detail::decode(license,candidate.license);

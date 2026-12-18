@@ -52,6 +52,11 @@ void handshake_fields()
         " omega="+omega+" l=\\/w== proof=AQ== ot=1 tvd=";
     expect(parse_modern_handshake(modern_wire,m)&&m.license_size==1&&m.license[0]==255&&
         m.proof_size==1&&m.proof[0]==1,"managed wire names and optional fields");
+    expect(parse_modern_handshake(modern_wire+" time=123 root=AAAA",m)&&
+        m.license_size==1&&m.license[0]==255&&m.proof_size==1&&m.proof[0]==1,
+        "documented optional fields cannot replace cryptographic fields");
+    expect(!parse_modern_handshake(modern_wire+" time=123 time=456",m)&&m.license_size==0,
+        "reject duplicate informational field");
     expect(!parse_modern_handshake(modern+" l=AA==",m)&&m.license_size==0,
         "reject conflicting license aliases");
     expect(!parse_legacy_handshake(modern,fields)&&!parse_modern_handshake(legacy,m)&&

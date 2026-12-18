@@ -58,6 +58,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
         ClientHandshakeMode::modern,seconds,start,deadline,clientinit);
     if(!id){std::puts("probe_start_failed");return 1;}
     bool activated=false,init_sent=false,confirmed=false;
+    std::optional<UdpOwnedPhase> last_phase;
     const auto result=[&](){
         using S=OwnedHandshakeStep;
         using O=SessionGateOutput;
@@ -65,6 +66,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
             const auto now=Clock::now();
             const auto plan=owner.plan(*id,now);
             if(!plan){std::puts("probe_plan_failed");return 1;}
+            if(plan->bootstrap_phase)last_phase=plan->bootstrap_phase;
             if(plan->needs_work){
                 const auto step=owner.service_work(*id,now,seconds,1024);
                 if(step==S::failed||step==S::stale||step==S::invalid){
@@ -106,6 +108,12 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
         }
         std::puts("probe_deadline");return 1;
     }();
+    if(result){
+        const auto d=owner.bootstrap_diagnostic();
+        std::printf("probe_bootstrap_phase=%d issue=%u fragments=%u\n",
+            last_phase?static_cast<int>(*last_phase):-1,static_cast<unsigned>(d.issue),
+            static_cast<unsigned>(d.accepted));
+    }
     (void)owner.stop(*id);
     OPENSSL_cleanse(response.data(),response.size());
     OPENSSL_cleanse(assembled.data(),assembled.size());
