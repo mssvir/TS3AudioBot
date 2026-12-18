@@ -17,11 +17,13 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 using namespace mssv::ts;
 using namespace std::chrono_literals;
-constexpr std::size_t audio_packets=20;
+constexpr std::size_t short_packets=20;
+constexpr std::size_t sustained_packets=1600;
 
 void expect(bool condition,const char* message)
 {
@@ -51,11 +53,11 @@ struct TrackFile {
     ~TrackFile(){if(created) (void)unlink(name);}
 };
 
-void make_track(TrackFile& track)
+void make_track(TrackFile& track,std::size_t packets)
 {
-    constexpr std::size_t samples=audio_packets*960*2;
+    const auto samples=packets*960*2;
     constexpr std::size_t header=44;
-    std::array<std::uint8_t,header+samples*2> wav{};
+    std::vector<std::uint8_t> wav(header+samples*2);
     const auto put32=[&](std::size_t at,std::uint32_t value){
         for(unsigned i=0;i<4;++i) wav[at+i]=static_cast<std::uint8_t>(value>>(i*8));
     };
@@ -172,11 +174,12 @@ struct LoopbackPeer {
     }
 };
 
-void verify_playback(const char* client_exe,const char* ffmpeg)
+void verify_playback(const char* client_exe,const char* ffmpeg,bool sustained)
 {
     LoopbackPeer peer;
     TrackFile track;
-    make_track(track);
+    const auto audio_packets=sustained?sustained_packets:short_packets;
+    make_track(track,audio_packets);
     Identity identity,server;
     PublicPoint pin{},client_point{};
     std::array<std::uint8_t,32> scalar{};
@@ -224,6 +227,7 @@ void verify_playback(const char* client_exe,const char* ffmpeg)
     const std::string_view confirm="initserver aclid=7";
     peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{1,0,Type::command,0},
         Sequence{1,0},{reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},peer.wire));
+    const auto confirmed_at=std::chrono::steady_clock::now();
     const auto confirmed_ack=open_encrypted_packet(material,Direction::client_to_server,0,peer.receive(),peer.scratch);
     expect(confirmed_ack&&confirmed_ack->header.type==Type::ack&&confirmed_ack->size==2&&
         read_be16(peer.scratch.data())==1,"native client confirmation ACK before audio");
@@ -234,8 +238,43 @@ void verify_playback(const char* client_exe,const char* ffmpeg)
     expect(decoder&&error==OPUS_OK,"independent Opus decoder");
     std::array<opus_int16,1920> pcm{};
     bool audible=false;
-    for(std::size_t i=0;i<audio_packets;++i){
-        const auto packet=open_plain_packet(material,Direction::client_to_server,peer.receive());
+    std::uint16_t probes=0,probe_acks=0;
+    for(std::size_t i=0;i<audio_packets;){
+        const auto wire=peer.receive();
+        const auto view=parse_datagram(Direction::client_to_server,wire);
+        expect(view.has_value(),"native client datagram header");
+        if(sustained&&view->header.type==Type::command){
+            const auto request=open_encrypted_packet(material,Direction::client_to_server,0,wire,peer.scratch);
+            const auto request_id=static_cast<std::uint16_t>(probes+2);
+            expect(request&&request->header.packet_id==request_id&&request->header.client_id==7,
+                "authenticated session probe sequence");
+            ParsedCommandText command{};
+            const std::string_view text(reinterpret_cast<const char*>(peer.scratch.data()),request->size);
+            expect(handshake_detail::parse(text,"clientinfo",2,command)&&
+                handshake_detail::field(command,"clid")=="7", "read-only probe targets the confirmed local client");
+            const auto return_code=handshake_detail::field(command,"return_code");
+            expect(return_code==std::to_string(probes+1),"tracked probe response code");
+            const auto ack_id=static_cast<std::uint16_t>(probes+1);
+            const auto reply=encode_ack(request_id);
+            peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{ack_id,0,Type::ack,0},
+                Sequence{ack_id,0},reply,peer.wire));
+            // A correlated error also completes the request. The fresh
+            // encrypted ACK and reply prove peer liveness either way.
+            const auto status=std::string(probes==0?"error id=2568 msg=denied return_code=":
+                "error id=0 msg=ok return_code=")+std::string(return_code);
+            peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{request_id,0,Type::command,0},
+                Sequence{request_id,0},{reinterpret_cast<const std::uint8_t*>(status.data()),status.size()},peer.wire));
+            ++probes;
+            continue;
+        }
+        if(sustained&&view->header.type==Type::ack){
+            const auto response_ack=open_encrypted_packet(material,Direction::client_to_server,0,wire,peer.scratch);
+            expect(response_ack&&response_ack->size==2&&probe_acks<probes&&
+                read_be16(peer.scratch.data())==probe_acks+2,"client acknowledges the probe reply");
+            ++probe_acks;
+            continue;
+        }
+        const auto packet=open_plain_packet(material,Direction::client_to_server,wire);
         expect(packet&&packet->header.type==Type::voice&&packet->header.packet_id==i&&
             packet->header.client_id==7&&packet->payload.size()>3&&read_be16(packet->payload.data())==i&&
             packet->payload[2]==5,"native client channel voice wire");
@@ -243,8 +282,11 @@ void verify_playback(const char* client_exe,const char* ffmpeg)
         expect(opus_decode(decoder.get(),data.data(),static_cast<opus_int32>(data.size()),pcm.data(),960,0)==960,
             "native client wire decodes to 20 ms stereo");
         audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto value){return value>100||value< -100;});
+        ++i;
     }
     expect(audible,"received non-silent audio from the native executable");
+    if(sustained) expect(probes>=2&&probe_acks>=2&&std::chrono::steady_clock::now()-confirmed_at>30s,
+        "authenticated probes preserve playback beyond the idle timeout");
 
     const auto deadline=std::chrono::steady_clock::now()+3s;
     int status=0;
@@ -263,10 +305,13 @@ void verify_playback(const char* client_exe,const char* ffmpeg)
 
 int main(int argc,char** argv)
 {
-    if(argc!=3||std::signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
+    const bool sustained=argc==4&&std::string_view(argv[3])=="--sustain";
+    if((argc!=3&&!sustained)||std::signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
     try {
-        verify_playback(argv[1],argv[2]);
-        std::cout<<"native executable: confirmed UDP session, 20 audible stereo Opus packets, clean exit\n";
+        verify_playback(argv[1],argv[2],sustained);
+        std::cout<<"native executable: confirmed UDP session, "
+            <<(sustained?"1600 stereo Opus packets over 32 seconds with authenticated probes":"20 stereo Opus packets")
+            <<", non-silent audio, clean exit\n";
         return 0;
     } catch(const std::exception& e){
         std::cerr<<e.what()<<'\n';

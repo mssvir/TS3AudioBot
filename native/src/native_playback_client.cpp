@@ -9,6 +9,8 @@
 #include <iostream>
 #include <limits>
 #include <openssl/crypto.h>
+#include <string>
+#include <string_view>
 
 namespace {
 using namespace mssv;
@@ -18,6 +20,8 @@ using Queue = ConnectionWorkQueue<1,1,1>;
 using Reactor = PlaybackReactor<NativePlaybackSession,1>;
 using Sink = PlaybackVoiceSink<Queue::PollSet>;
 using Clock = InitState::Clock;
+constexpr auto probe_interval=12s;
+constexpr std::uint64_t probe_token=1;
 
 volatile std::sig_atomic_t stopping = 0;
 void request_stop(int) { stopping = 1; }
@@ -67,6 +71,22 @@ std::uint64_t nanos(Clock::time_point now)
         now.time_since_epoch()).count());
 }
 
+struct PlaybackProbe {
+    std::uint16_t client_id=0;
+    bool pending=false;
+
+    static bool receive(void* context,Type,const CommandSessionMessage& message,std::string_view wire) noexcept
+    {
+        auto& probe=*static_cast<PlaybackProbe*>(context);
+        if(message.status==SessionGateOutput::confirmed){
+            if(const auto server=parse_initserver(wire)) probe.client_id=server->client_id;
+        }
+        if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request&&
+            message.response->request->token==probe_token) probe.pending=false;
+        return true;
+    }
+};
+
 const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPollHandle handle,
     const char* ffmpeg, const char* input)
 {
@@ -79,6 +99,9 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     RuntimePoll<Queue,Reactor> runtime;
     Queue queue(set);
     std::optional<Reactor::Token> token;
+    PlaybackProbe probe;
+    Clock::time_point next_probe{};
+    std::array<char,normal_outgoing_limit> probe_wire{};
     bool produced=false;
     auto deadline=Clock::now()+30s;
 
@@ -108,14 +131,14 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     if(token) (void)sink->notify_after_send(reactor,*token,item,event);
                     break;
                 case Kind::command: {
-                    const auto messages=queue.drain_commands(item,8,assembled,text,
-                        [](void*,Type,const CommandSessionMessage&,std::string_view) noexcept {return true;});
+                    const auto messages=queue.drain_commands(item,8,assembled,text,&PlaybackProbe::receive,&probe);
                     if(messages.status==Queue::DrainStatus::failed||messages.status==Queue::DrainStatus::invalid)
                         return "command_failed";
                     break;
                 }
                 case Kind::confirm: {
-                    if(token||!set.confirm(handle,item.plan.epoch,Clock::now())) return "confirm_failed";
+                    const auto confirmed_at=Clock::now();
+                    if(token||!probe.client_id||!set.confirm(handle,item.plan.epoch,confirmed_at)) return "confirm_failed";
                     const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
                         "-protocol_whitelist","file,pipe","-i",input,"-map","0:a:0","-vn","-ac","2",
                         "-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
@@ -124,6 +147,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     sink.emplace(set,handle,item.plan.epoch,connection.transport_attempt(),VoiceCodec::opus_music);
                     token=reactor.attach(media,*sink);
                     if(!token) return "playback_attach_failed";
+                    next_probe=confirmed_at+probe_interval;
                     deadline=Clock::now()+5min;
                     std::cout<<"session_confirmed\n"<<std::flush;
                     break;
@@ -133,7 +157,26 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                 }
             }
             if(!token) continue;
-            if(!reactor.run_ready(nanos(Clock::now()))) return "playback_clock_failed";
+            const auto now=Clock::now();
+            const auto before=reactor.outcome(*token);
+            if(before&&before->state!=Reactor::State::completed&&!probe.pending&&now>=next_probe){
+                // A read-only query on the existing authenticated command lane
+                // gives a quiet peer an opportunity to send a fresh EAX ACK or
+                // reply. The transport's existing idle timeout still applies.
+                const auto plan=set.snapshot(handle,now);
+                if(!plan||!plan->transport) return "transport_failed";
+                if(!plan->transport->write_interest){
+                    const auto client_id=std::to_string(probe.client_id);
+                    const std::array<CommandField,1> fields{{{"clid",client_id}}};
+                    const auto request=set.request(handle,plan->epoch,plan->transport->attempt,now,
+                        "clientinfo",fields,probe_token,ConnectionClock::idle_timeout_ms,probe_wire);
+                    if(request.status==TrackedSendStatus::staged){
+                        probe.pending=true;
+                        next_probe=now+probe_interval;
+                    }else if(request.status!=TrackedSendStatus::busy) return "session_probe_failed";
+                }
+            }
+            if(!reactor.run_ready(nanos(now))) return "playback_clock_failed";
             const auto outcome=reactor.outcome(*token);
             if(!outcome||outcome->state==Reactor::State::failed||outcome->state==Reactor::State::idle)
                 return "playback_failed";
@@ -193,7 +236,7 @@ int main(int argc,char** argv)
     if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())
         return 2;
 
-    std::array<char,256> response{};
+    std::array<char,command_text_limit> response{};
     OwnedConnection<> owner(identity,pin,response);
     OwnedReconnect<> connection(owner,ReconnectConfig{});
     Queue::PollSet set;
@@ -208,6 +251,7 @@ int main(int argc,char** argv)
 
     const auto error=play(set,connection,*handle,argv[4],argv[5]);
     (void)set.stop(*handle,connection.epoch());
+    OPENSSL_cleanse(response.data(),response.size());
     if(error){std::cerr<<error<<'\n';return 1;}
     std::cout<<"playback_complete\n";
     return 0;

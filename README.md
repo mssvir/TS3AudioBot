@@ -14,7 +14,9 @@ Run the executable with a numeric IPv4 endpoint, UDP port, explicit handshake pr
 
 The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
 
-When `MSSV_FFMPEG_EXECUTABLE` points to FFmpeg, the loopback test launches the built client with a synthetic identity and WAV file. A local peer confirms the session, decodes the Opus datagrams and checks that the client exits successfully.
+During playback the client periodically queries its own client record over the authenticated command lane. An authenticated reply or matched acknowledgement refreshes session liveness. The existing transport idle timeout still applies if the peer stops responding.
+
+When `MSSV_FFMPEG_EXECUTABLE` points to FFmpeg, the loopback tests launch the built client with a synthetic identity and WAV file. A local peer confirms the session, decodes the Opus datagrams and checks that the client exits successfully. A sustained fixture checks 32 seconds of playback with authenticated probes on a quiet peer.
 
 ## Build status
 

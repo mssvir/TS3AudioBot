@@ -307,6 +307,9 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
         add_test(NAME mssv_native_playback_client_loopback COMMAND mssv_native_playback_client_tests
             $<TARGET_FILE:mssv_native_playback_client> ${MSSV_FFMPEG_EXECUTABLE})
         set_tests_properties(mssv_native_playback_client_loopback PROPERTIES TIMEOUT 20)
+        add_test(NAME mssv_native_playback_client_sustained COMMAND mssv_native_playback_client_tests
+            $<TARGET_FILE:mssv_native_playback_client> ${MSSV_FFMPEG_EXECUTABLE} --sustain)
+        set_tests_properties(mssv_native_playback_client_sustained PROPERTIES TIMEOUT 60)
     endif()
 endif()
 
