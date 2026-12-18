@@ -901,6 +901,39 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         std::cout<<"owned FFmpeg to confirmed UDP: 20 stereo Opus packets decoded\\n";
     }
 #endif
+    // Whisper shares the confirmed owner/ACK/pending-slot gate, but has
+    // an independent wire sequence and explicit target format.
+    const std::array<std::uint64_t,1> channels{0x0102030405060708ULL};
+    const std::array<std::uint16_t,1> clients{0x1234};
+    const auto now=sample.steady;
+    expect(poll_set.stage_whisper(*handle,2,1,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
+        poll_set.stage_whisper(*handle,1,2,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
+        poll_set.stage_whisper(*handle,1,1,now,VoiceCodec::opus_music,{},{},audio)==V::rejected,
+        "whisper refuses stale identity and empty destinations");
+    expect(poll_set.stage_whisper(*handle,1,1,now,VoiceCodec::opus_music,channels,clients,audio)==V::staged&&
+        poll_set.stage_group_whisper(*handle,1,1,now,VoiceCodec::opus_music,
+            WhisperGroupType::server_group,WhisperGroupTarget::current_channel,9,audio)==V::busy&&
+        poll_set.stage_voice(*handle,1,1,now,VoiceCodec::opus_music,audio)==V::busy,
+        "targeted whisper shares single pending slot");
+    expect(io(now,false,true)==H::progress,"targeted whisper sent");
+    const auto targeted=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    const std::array<std::uint8_t,18> targeted_bytes{0,0,5,1,1,1,2,3,4,5,6,7,8,0x12,0x34,0xaa,0xbb,0xcc};
+    expect(targeted&&targeted->header.type==Type::voice_whisper&&targeted->header.packet_id==0&&
+        targeted->header.client_id==7&&!targeted->header.has(Flag::new_protocol)&&
+        targeted->payload.size()==targeted_bytes.size()&&
+        std::equal(targeted_bytes.begin(),targeted_bytes.end(),targeted->payload.begin()),
+        "targeted whisper exact wire");
+    expect(poll_set.stage_group_whisper(*handle,1,1,now,VoiceCodec::opus_music,
+        WhisperGroupType::server_group,WhisperGroupTarget::current_channel,9,audio)==V::staged,
+        "group whisper staged");
+    expect(io(now,false,true)==H::progress,"group whisper sent");
+    const auto grouped=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    const std::array<std::uint8_t,16> grouped_bytes{0,1,5,0,1,0,0,0,0,0,0,0,9,0xaa,0xbb,0xcc};
+    expect(grouped&&grouped->header.type==Type::voice_whisper&&grouped->header.packet_id==1&&
+        grouped->header.client_id==7&&grouped->header.has(Flag::new_protocol)&&
+        grouped->payload.size()==grouped_bytes.size()&&
+        std::equal(grouped_bytes.begin(),grouped_bytes.end(),grouped->payload.begin()),
+        "group whisper exact wire");
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     const auto request=poll_set.request(*handle,1,1,sample.steady,"whoami",{},42,5000,command_buffer);

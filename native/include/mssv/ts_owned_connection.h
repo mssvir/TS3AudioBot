@@ -139,6 +139,24 @@ public:
         if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
         return driver_.stage_voice(session_epoch_,*ms,codec,audio);
     }
+    [[nodiscard]] VoiceStageStatus stage_whisper(std::uint64_t id,Time now,
+        VoiceCodec codec,std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        if(!id||id!=attempt()||!session_epoch_)return VoiceStageStatus::not_ready;
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
+        return driver_.stage_whisper(session_epoch_,*ms,codec,channels,clients,audio);
+    }
+    [[nodiscard]] VoiceStageStatus stage_group_whisper(std::uint64_t id,Time now,
+        VoiceCodec codec,WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        if(!id||id!=attempt()||!session_epoch_)return VoiceStageStatus::not_ready;
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
+        return driver_.stage_group_whisper(session_epoch_,*ms,codec,type,target,target_id,audio);
+    }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,Time now,std::string_view command,
         std::span<const CommandField> fields,std::uint64_t token,std::uint64_t timeout,
         std::span<char> scratch) noexcept

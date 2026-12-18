@@ -214,6 +214,34 @@ public:
         }
         return R::staged;
     }
+    [[nodiscard]] VoiceStageStatus stage_whisper(std::uint64_t id,std::uint64_t now,
+        VoiceCodec codec,std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        using R=VoiceStageStatus;
+        if(!active_||id!=epoch()||!ready())return R::not_ready;
+        if(!observe(id,now))return R::failed;
+        if(acks_.size()||sender_.has_pending())return R::busy;
+        if(!sender_.stage_whisper(client_id(),codec,channels,clients,audio,now)){
+            if(!sender_.ready()){abort();return R::failed;}
+            return R::rejected;
+        }
+        return R::staged;
+    }
+    [[nodiscard]] VoiceStageStatus stage_group_whisper(std::uint64_t id,std::uint64_t now,
+        VoiceCodec codec,WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        using R=VoiceStageStatus;
+        if(!active_||id!=epoch()||!ready())return R::not_ready;
+        if(!observe(id,now))return R::failed;
+        if(acks_.size()||sender_.has_pending())return R::busy;
+        if(!sender_.stage_group_whisper(client_id(),codec,type,target,target_id,audio,now)){
+            if(!sender_.ready()){abort();return R::failed;}
+            return R::rejected;
+        }
+        return R::staged;
+    }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t now,
         std::string_view command,std::span<const CommandField> fields,
         std::uint64_t token,std::uint64_t timeout,std::span<char> scratch) noexcept

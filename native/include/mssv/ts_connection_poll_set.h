@@ -98,6 +98,20 @@ public:
         auto* bot=available(h);
         return bot?bot->stage_voice(epoch,attempt,now,codec,audio):VoiceStageStatus::not_ready;
     }
+    [[nodiscard]] VoiceStageStatus stage_whisper(ConnectionPollHandle h,std::uint64_t epoch,
+        std::uint64_t attempt,Time now,VoiceCodec codec,std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        auto* bot=available(h);
+        return bot?bot->stage_whisper(epoch,attempt,now,codec,channels,clients,audio):VoiceStageStatus::not_ready;
+    }
+    [[nodiscard]] VoiceStageStatus stage_group_whisper(ConnectionPollHandle h,std::uint64_t epoch,
+        std::uint64_t attempt,Time now,VoiceCodec codec,WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        auto* bot=available(h);
+        return bot?bot->stage_group_whisper(epoch,attempt,now,codec,type,target,target_id,audio):VoiceStageStatus::not_ready;
+    }
     [[nodiscard]] TrackedSendResult request(ConnectionPollHandle h,std::uint64_t epoch,
         std::uint64_t attempt,Time now,std::string_view command,std::span<const CommandField> fields,
         std::uint64_t token,std::uint64_t timeout,std::span<char> scratch) noexcept

@@ -705,6 +705,24 @@ public:
         if(!session_.active())socket_.close();
         return result;
     }
+    [[nodiscard]] VoiceStageStatus stage_whisper(std::uint64_t id,std::uint64_t now,
+        VoiceCodec codec,std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        if(!matches(id))return VoiceStageStatus::not_ready;
+        const auto result=session_.stage_whisper(id,now,codec,channels,clients,audio);
+        if(!session_.active())socket_.close();
+        return result;
+    }
+    [[nodiscard]] VoiceStageStatus stage_group_whisper(std::uint64_t id,std::uint64_t now,
+        VoiceCodec codec,WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
+        std::span<const std::uint8_t> audio) noexcept
+    {
+        if(!matches(id))return VoiceStageStatus::not_ready;
+        const auto result=session_.stage_group_whisper(id,now,codec,type,target,target_id,audio);
+        if(!session_.active())socket_.close();
+        return result;
+    }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t now,
         std::string_view command,std::span<const CommandField> fields,
         std::uint64_t token,std::uint64_t timeout,std::span<char> scratch) noexcept

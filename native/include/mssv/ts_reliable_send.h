@@ -58,6 +58,28 @@ public:
         }
         pending_since_=now;return true;
     }
+    [[nodiscard]] bool stage_whisper(std::uint16_t client_id,VoiceCodec codec,
+        std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
+        std::span<const std::uint8_t> audio,std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(now)||has_pending())return false;
+        if(!sender_.stage_whisper(client_id,codec,channels,clients,audio)){
+            if(!sender_.ready())reset();
+            return false;
+        }
+        pending_since_=now;return true;
+    }
+    [[nodiscard]] bool stage_group_whisper(std::uint16_t client_id,VoiceCodec codec,
+        WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
+        std::span<const std::uint8_t> audio,std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(now)||has_pending())return false;
+        if(!sender_.stage_group_whisper(client_id,codec,type,target,target_id,audio)){
+            if(!sender_.ready())reset();
+            return false;
+        }
+        pending_since_=now;return true;
+    }
     [[nodiscard]] bool stage_ping(std::uint16_t client_id,std::uint64_t now) noexcept
     {
         if(!ready()||!observe(now)||has_pending())return false;
