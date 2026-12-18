@@ -220,6 +220,19 @@ bool exchange_clientek(UdpCommandDriver<1,1>& driver,std::uint64_t attempt,std::
         if(packet.state!=UdpSocket::State::ok)continue;
         ++observation.clientek_responses;
         const auto wire=std::span{raw}.first(packet.size);
+        if(const auto header=parse_datagram(Direction::server_to_client,wire);
+            header&&observation.clientek_responses<=4){
+            int ack_target=-1;
+            if(header->header.type==Type::ack&&header->payload.size()==2){
+                std::array<std::uint8_t,2> plaintext{};
+                if(open_bootstrap_packet(Direction::server_to_client,wire,plaintext))
+                    ack_target=read_be16(plaintext.data());
+            }
+            std::fprintf(stderr,"observer_clientek_reply=%zu type=%d id=%u flags=%u bytes=%zu public_ack_target=%d\n",
+                observation.clientek_responses,static_cast<int>(header->header.type),
+                static_cast<unsigned>(header->header.packet_id),static_cast<unsigned>(header->header.flags),
+                packet.size,ack_target);
+        }
         if(driver.matches_observed_clientek_ack(attempt,transcript.beta,transcript.shared,wire)){
             observation.clientek_encrypted_ack=true;
             return true;

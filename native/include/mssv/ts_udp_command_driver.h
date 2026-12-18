@@ -343,7 +343,8 @@ public:
         if(!attempt_id||attempt_id!=attempt()||owned_mode_!=ClientHandshakeMode::modern||
             !identity_reply_||init_active_||session_.active()||initial_candidate_)return false;
         const auto packet=parse_datagram(Direction::server_to_client,raw);
-        if(!packet||packet->header.type!=Type::ack||packet->header.flags!=0||packet->payload.size()!=2)
+        if(!packet||packet->header.type!=Type::ack||
+            (packet->header.flags&~static_cast<unsigned>(Flag::new_protocol))!=0||packet->payload.size()!=2)
             return false;
         CryptoMaterial material;
         if(!material.initialize(init_alpha_,beta,shared))return false;
