@@ -1,6 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "endpoint_trust.h"
-#include "mssv/ts_playback_voice_sink.h"
+#include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_runtime_poll.h"
 #include "mssv/ts_client_commands.h"
 #include "mssv/ts_channel_membership.h"
@@ -21,7 +21,7 @@ using namespace mssv::ts;
 using namespace std::chrono_literals;
 using Queue = ConnectionWorkQueue<1,1,1>;
 using Reactor = PlaybackReactor<NativePlaybackSession,1>;
-using Sink = PlaybackVoiceSink<Queue::PollSet>;
+using Bindings = PlaybackBindings<Queue::PollSet,Reactor>;
 using Clock = InitState::Clock;
 constexpr auto probe_interval=12s;
 constexpr std::uint64_t probe_token=1;
@@ -107,13 +107,13 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};
     NativePlaybackSession media(2,64000);
-    std::optional<Sink> sink;
     Reactor reactor;
     RuntimePoll<Queue,Reactor> runtime;
     Queue queue(set);
     std::optional<Reactor::Token> token;
     PlaybackProbe probe;
     probe.expected_channel=expected_channel;probe.uid=uid;
+    Bindings bindings(set,reactor);
     Clock::time_point next_probe{};
     std::array<char,normal_outgoing_limit> probe_wire{};
     bool produced=false,confirmed=false;
@@ -127,8 +127,10 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
             "-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
         if(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status!=MSSV_SESSION_STARTED)
             return "decoder_start_failed";
-        sink.emplace(set,handle,plan.epoch,plan.transport->attempt,VoiceCodec::opus_music);
-        token=reactor.attach(media,*sink);
+        const auto now=Clock::now();
+        token=expected_channel?bindings.attach(handle,plan.epoch,plan.transport->attempt,now,
+            media,VoiceCodec::opus_music,probe.guard):
+            bindings.attach_compatibility(handle,plan.epoch,plan.transport->attempt,now,media,VoiceCodec::opus_music);
         if(!token)return "playback_attach_failed";
         deadline=Clock::now()+5min;
         return nullptr;
@@ -156,7 +158,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                 case Kind::io:
                     if(!event.io||event.io->step==Step::failed||event.io->step==Step::invalid)
                         return "transport_failed";
-                    if(token) (void)sink->notify_after_send(reactor,*token,item,event);
+                    if(token) (void)bindings.notify_after_send(item,event);
                     break;
                 case Kind::command: {
                     const auto messages=queue.drain_commands(item,8,assembled,text,&PlaybackProbe::receive,&probe);
@@ -240,7 +242,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
 
     const auto error=run();
     probe.guard.close(probe.epoch);
-    if(token) (void)reactor.detach(*token);
+    if(token) (void)bindings.detach(handle,*token);
     // Close the matching transport before decoder cleanup; no further UDP poll.
     if(expected_channel)(void)set.stop(handle,probe.epoch?probe.epoch:connection.epoch());
     if(media.stop(100,1000)!=0) return "decoder_cleanup_failed";

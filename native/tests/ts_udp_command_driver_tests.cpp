@@ -1,7 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/ts_connection_work_queue.h"
-#include "mssv/ts_playback_voice_sink.h"
+#include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_runtime_poll.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
@@ -18,6 +18,84 @@ void readable(int fd)
 {
     pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
 }
+
+void shared_guarded_playback_bindings()
+{
+    using namespace mssv;
+    struct Player {
+        using Packet=NativePlaybackSession::Packet;
+        using Action=NativePlaybackSession::Action;
+        using Step=NativePlaybackSession::Step;
+        unsigned ticks=0;
+        void pause() noexcept {}
+        void resume() noexcept {}
+        Step tick(std::uint64_t now,Packet& out) noexcept {
+            ++ticks;out.size=1;out.bytes[0]=1;
+            Step step{};step.action=Action::packet;step.deadline_ns=now+20'000'000;return step;
+        }
+    };
+    struct Set {
+        using Time=InitState::Time;
+        std::array<ConnectionPollHandle,2> handles{{{0,1},{1,1}}};
+        std::array<std::uint64_t,2> epochs{{1,1}},attempts{{1,1}};
+        std::array<unsigned,2> calls{},sent{};
+        std::array<bool,2> busy{{true,true}};
+        std::optional<OwnedReconnectPlan> snapshot(ConnectionPollHandle h,Time) const noexcept {
+            if(h.slot>=handles.size()||h!=handles[h.slot])return std::nullopt;
+            OwnedReconnectPlan p{};p.epoch=epochs[h.slot];p.phase=ReconnectPhase::connected;
+            p.transport.emplace();p.transport->attempt=attempts[h.slot];
+            p.transport->phase=OwnedConnectionPhase::connected;return p;
+        }
+        VoiceStageStatus stage_voice(ConnectionPollHandle h,std::uint64_t e,std::uint64_t a,
+            Time now,VoiceCodec,std::span<const std::uint8_t>) noexcept {
+            const auto p=snapshot(h,now);
+            if(!p||p->epoch!=e||p->transport->attempt!=a)return VoiceStageStatus::not_ready;
+            ++calls[h.slot];
+            if(busy[h.slot])return VoiceStageStatus::busy;
+            ++sent[h.slot];return VoiceStageStatus::staged;
+        }
+    } set;
+    using R=PlaybackReactor<Player,2>;
+    Player a,b,replacement;
+    ChannelPlaybackGuard ga,gb;
+    R reactor;
+    PlaybackBindings<Set,R> bindings(set,reactor);
+    constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ResponseResult snapshot{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
+    snapshot.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const auto h0=set.handles[0],h1=set.handles[1];
+    const auto now=Set::Time{};
+    expect(ga.begin(1,7,42,7,uid)&&gb.begin(1,7,42,7,uid),"two independent guards");
+    expect(!bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga),"no attachment before snapshot");
+    expect(ga.confirm_snapshot(1,snapshot)&&gb.confirm_snapshot(1,snapshot),"both snapshots verified");
+    expect(!bindings.attach(h0,1,2,now,a,VoiceCodec::opus_music,ga),"wrong attempt rejected");
+    const auto at=bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga);
+    const auto bt=bindings.attach(h1,1,1,now,b,VoiceCodec::opus_music,gb);
+    expect(at&&bt&&!bindings.attach(h0,1,1,now,replacement,VoiceCodec::opus_music,ga),"unique bindings");
+    expect(reactor.run_ready(0)&&set.calls[0]==1&&set.calls[1]==1,"both packets held independently");
+    ConnectionDispatch sent{ConnectionDispatchKind::io,OwnedConnectionIo{}};
+    sent.io->datagram_sent=true;
+    ConnectionPollItem first{h0,*set.snapshot(h0,now)},second{h1,*set.snapshot(h1,now)};
+    set.busy={false,false};
+    expect(bindings.notify_after_send(second,sent)&&reactor.run_ready(1)&&
+        set.sent[0]==0&&set.sent[1]==1,"second connection wake cannot release first packet");
+    ga.close(1);
+    expect(bindings.notify_after_send(first,sent)&&reactor.run_ready(2)&&
+        set.calls[0]==1&&reactor.outcome(*at)->state==R::State::failed,
+        "revoked held packet fails before transport staging");
+    expect(bindings.detach(h0,*at),"detach revoked attachment");
+    ++set.epochs[0];++set.attempts[0];
+    expect(ga.begin(2,7,42,7,uid)&&!bindings.attach(h0,2,2,now,replacement,VoiceCodec::opus_music,ga),
+        "new epoch needs new snapshot");
+    expect(ga.confirm_snapshot(2,snapshot),"new epoch confirmed");
+    const auto fresh=bindings.attach(h0,2,2,now,replacement,VoiceCodec::opus_music,ga);
+    expect(fresh&&*fresh!=*at&&!bindings.detach(h0,*at)&&!bindings.notify_after_send(first,sent),
+        "old token and send receipt cannot affect replacement");
+    expect(reactor.run_ready(3)&&set.sent[0]==1&&replacement.ticks==1&&set.sent[1]==1,
+        "replacement sends only its newly generated packet");
+    expect(bindings.detach(h0,*fresh)&&bindings.detach(h1,*bt),"shared attachments cleaned");
+}
+
 void loopback_init_exchange(unsigned identity_mode=0)
 {
     using namespace std::chrono_literals;
@@ -1563,5 +1641,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(int argc,char** argv){if(argc>2)return 2;try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(int argc,char** argv){if(argc>2)return 2;try{shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
