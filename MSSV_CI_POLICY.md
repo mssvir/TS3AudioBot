@@ -4,11 +4,11 @@ MSSV build and test jobs for this fork are executed exclusively through an autho
 
 Do not register a production or privileged runner with this public repository or execute arbitrary external pull-request code on one. Trusted source revisions must be pinned and validated in a resource-bounded, isolated test environment; runner routing and internal host details remain private.
 
-## Compile handoff
+## Build and test execution
 
-Submit one isolated build pinned to the exact source commit, then end the turn and report the source commit and build request. Leave the run for the project owner to monitor. Do not poll the new run, read its result, start a retry, or start a live test on the same turn. Resume only when the owner explicitly asks to continue after that Actions run. Once resumed, inspect the exact run and its logs before doing further work.
+Submit isolated builds pinned to an exact source commit. Follow each authorized Actions run to its outcome, verify the source and artifacts, and continue with the authorized work. Use focused log excerpts and concise progress updates. The owner does not need to confirm continuation after a routine build or test.
 
-This handoff applies to regular builds, diagnostic builds, and builds requested after a failed test. A completed Actions run does not authorize an automatic follow-up.
+Keep live tests within the approved endpoint and workflow boundaries. A successful isolated build does not verify a live session, channel membership, or audio reception.
 
 ## Native test commands
 
