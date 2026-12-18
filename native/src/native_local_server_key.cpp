@@ -30,6 +30,7 @@ struct Observation {
     std::size_t command_size=0,omega_size=0,der_size=0;
     std::size_t license_blocks=0;
     bool proof_verified=false;
+    bool shared_derived=false,clientek_sent=false,clientek_ack=false;
     bool compressed=false,terminal_null=false;
     int quicklz_status=-1,der_unused_bits=-1;
     int last_type=-1,last_flags=-1;
@@ -43,13 +44,16 @@ struct Observation {
             "observer_decode=%s command_bytes=%zu compressed=%d terminal_null=%d quicklz_status=%d omega_bytes=%zu der_bytes=%zu der_unused_bits=%d\n",
             decode_stage,command_size,compressed,terminal_null,quicklz_status,omega_size,der_size,der_unused_bits);
         if(proof_verified)std::fprintf(stderr,"observer_proof_verified=1 license_blocks=%zu\n",license_blocks);
+        if(shared_derived||clientek_sent)std::fprintf(stderr,
+            "observer_shared_derived=%d clientek_sent=%d clientek_bootstrap_ack=%d\n",
+            shared_derived,clientek_sent,clientek_ack);
     }
 };
 
 bool verify_modern_observation(const PublicPoint& point,const PublicPoint& pin,
     std::span<const std::uint8_t> der,
     std::string_view license_text,std::string_view proof_text,std::string_view beta_text,
-    std::uint32_t seconds,Observation& observation) noexcept
+    std::uint32_t seconds,const Identity& identity,ClientEkProof* clientek,Observation& observation) noexcept
 {
     observation.decode_stage="pin_mismatch";
     if(point!=pin)return false;
@@ -75,11 +79,26 @@ bool verify_modern_observation(const PublicPoint& point,const PublicPoint& pin,
         const auto& block=chain.blocks[i];
         if(seconds<block.not_before||seconds>block.not_after)return false;
     }
+    if(clientek){
+        observation.decode_stage="modern_derivation";
+        TemporaryKey temporary;
+        LicenseKey peer{};
+        struct Shared {
+            ModernSharedSecret bytes{};
+            ~Shared(){OPENSSL_cleanse(bytes.data(),bytes.size());}
+        } shared;
+        if(!temporary.generate()||!derive_license_key(chain,peer)||!temporary.shared_secret(peer,shared.bytes))
+            return false;
+        observation.shared_derived=true;
+        observation.decode_stage="clientek_proof";
+        if(!make_clientek_proof(temporary,identity,beta,*clientek))return false;
+    }
     return true;
 }
 
 std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool compressed,
-    std::uint32_t seconds,const std::optional<PublicPoint>& pin,Observation& observation) noexcept
+    std::uint32_t seconds,const std::optional<PublicPoint>& pin,const Identity& identity,
+    ClientEkProof* clientek,Observation& observation) noexcept
 {
     observation.compressed=compressed;
     observation.command_size=command.size();
@@ -138,13 +157,71 @@ std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool
         observation.decode_stage="modern_fields";
         if(key.mode!=ClientHandshakeMode::modern||!fields[1].value||!fields[2].value||!fields[3].value||
             !verify_modern_observation(key.point,*pin,public_der,*fields[1].value,*fields[2].value,
-                *fields[3].value,seconds,observation))return std::nullopt;
+                *fields[3].value,seconds,identity,clientek,observation))return std::nullopt;
     }
     return key;
 }
 
+std::uint64_t clock_milliseconds(Clock::time_point now) noexcept
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        now.time_since_epoch()).count());
+}
+
+WireSend send_probe_wire(void* context,std::span<const std::uint8_t> wire) noexcept
+{
+    const int fd=*static_cast<int*>(context);
+    const auto sent=send(fd,wire.data(),wire.size(),MSG_DONTWAIT|MSG_NOSIGNAL);
+    if(sent==static_cast<ssize_t>(wire.size()))return WireSend::accepted;
+    if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR))return WireSend::would_block;
+    return WireSend::fatal;
+}
+
+// Diagnostic only. A matching public bootstrap ACK is a wire observation,
+// never authenticated proof of session keys or permission to send clientinit.
+bool exchange_clientek(UdpCommandDriver<1,1>& driver,std::uint64_t attempt,std::uint16_t initial_packets,
+    const ClientEkProof& proof,Clock::time_point deadline,Observation& observation) noexcept
+{
+    observation.stage="clientek_send";
+    int fd=driver.fd();
+    std::array<char,320> command{};
+    const auto length=build_clientek_command(proof,command);
+    if(!length||!initial_packets||initial_packets>CommandAssembly::window_size)return false;
+    const auto now=Clock::now();
+    const auto stop=std::min(deadline,now+3s);
+    ClientEkExchange exchange;
+    if(!exchange.stage(attempt,clock_milliseconds(now),clock_milliseconds(stop),{command.data(),*length}))
+        return false;
+    std::array<std::uint8_t,receive_buffer_limit> raw{};
+    for(std::uint16_t id=0;id<initial_packets;++id){
+        if(Clock::now()>=stop)return false;
+        const auto ack=encode_ack(id);
+        const auto size=seal_bootstrap_packet(Direction::client_to_server,{id,0,Type::ack,0},ack,raw);
+        if(!size||send_probe_wire(&fd,std::span{raw}.first(*size))!=WireSend::accepted)return false;
+    }
+    if(exchange.poll(attempt,clock_milliseconds(Clock::now()),send_probe_wire,&fd)!=ReliablePoll::sent)return false;
+    observation.clientek_sent=true;
+    observation.stage="clientek_ack";
+    while(Clock::now()<stop){
+        const auto remaining=std::chrono::ceil<std::chrono::milliseconds>(stop-Clock::now()).count();
+        if(remaining<=0)break;
+        pollfd ready{fd,POLLIN,0};
+        const int result=poll(&ready,1,static_cast<int>(remaining));
+        if(result<0&&errno==EINTR)continue;
+        if(result<=0||(ready.revents&(POLLERR|POLLNVAL|POLLHUP)))break;
+        if(!(ready.revents&POLLIN))continue;
+        const auto packet=driver.receive_owned_bootstrap(attempt,clock_milliseconds(Clock::now()),raw);
+        if(packet.state==UdpSocket::State::failed||packet.state==UdpSocket::State::invalid)break;
+        if(packet.state==UdpSocket::State::ok&&match_early_bootstrap_ack(std::span{raw}.first(packet.size),1)){
+            observation.clientek_ack=true;
+            return true;
+        }
+    }
+    return false;
+}
+
 std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t seconds,
-    const std::optional<PublicPoint>& pin,Observation& observation)
+    const std::optional<PublicPoint>& pin,bool try_clientek,Observation& observation)
 {
     using Phase=UdpOwnedPhase;
     using Step=OwnedHandshakeStep;
@@ -156,9 +233,9 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
     if(driver.open(reinterpret_cast<const sockaddr*>(&endpoint),sizeof(endpoint))!=0) return std::nullopt;
     const auto attempt=driver.attempt();
     const auto start=Clock::now();
-    const auto deadline=start+10s;
-    // Both protocol variants share Init1. Observe the public negotiation
-    // command without activating a session or acknowledging its fragments.
+    const auto deadline=start+(try_clientek?15s:10s);
+    // Both variants share Init1. Only the explicit clientek probe sends
+    // bootstrap ACKs. Neither path activates a session or sends clientinit.
     if(!driver.begin_owned_init(attempt,ClientHandshakeMode::legacy,seconds,start,deadline)) return std::nullopt;
     observation.stage="init1";
 
@@ -222,7 +299,12 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
                 if(message.state==CommandAssembly::Output::wait)continue;
                 if(message.state!=CommandAssembly::Output::ready)return std::nullopt;
                 ++observation.assembled;
-                return decode_key(std::span{command}.first(message.size),message.compressed,seconds,pin,observation);
+                ClientEkProof proof{};
+                auto key=decode_key(std::span{command}.first(message.size),message.compressed,seconds,pin,
+                    temporary,try_clientek?&proof:nullptr,observation);
+                if(key&&try_clientek&&!exchange_clientek(driver,attempt,negotiation.window().base(),
+                    proof,deadline,observation))return std::nullopt;
+                return key;
             }
             continue;
         }
@@ -236,7 +318,11 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
 
 int main(int argc,char** argv)
 {
-    if(argc<2||argc>4){std::fputs("Usage: mssv_native_local_server_key [IPv4] <UDP-port> [base64-server-pin]\n",stderr);return 2;}
+    const bool try_clientek=argc==5&&std::string_view(argv[4])=="--clientek";
+    if(argc<2||(argc>4&&!try_clientek)){
+        std::fputs("Usage: mssv_native_local_server_key [IPv4] <UDP-port> [base64-server-pin [--clientek]]\n",stderr);
+        return 2;
+    }
     const std::string_view port=argv[argc==2?1:2];
     unsigned value=0;
     const auto parsed=std::from_chars(port.data(),port.data()+port.size(),value);
@@ -247,7 +333,7 @@ int main(int argc,char** argv)
     endpoint.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     if(argc>=3&&inet_pton(AF_INET,argv[1],&endpoint.sin_addr)!=1) return 2;
     std::optional<PublicPoint> pin;
-    if(argc==4){
+    if(argc>=4){
         pin.emplace();
         if(handshake_detail::decode(argv[3],*pin)!=pin->size()||pin->front()!=4)return 2;
     }
@@ -255,10 +341,12 @@ int main(int argc,char** argv)
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max()) return 2;
     Observation observation{};
-    const auto key=observe_key(endpoint,static_cast<std::uint32_t>(seconds),pin,observation);
+    if(try_clientek&&!modern_key_available()){std::fputs("modern_backend_unavailable\n",stderr);return 2;}
+    const auto key=observe_key(endpoint,static_cast<std::uint32_t>(seconds),pin,try_clientek,observation);
     if(!key){observation.report();std::fputs("local_protocol_key_unavailable\n",stderr);return 1;}
     std::fprintf(stderr,"observed_local_protocol=%s\n",key->mode==ClientHandshakeMode::modern?"modern":"legacy");
     if(pin)std::fprintf(stderr,"observer_proof_verified=1 license_blocks=%zu\n",observation.license_blocks);
+    if(try_clientek)std::fputs("observer_shared_derived=1 clientek_sent=1 clientek_bootstrap_ack=1\n",stderr);
     constexpr std::string_view hex="0123456789abcdef";
     std::array<char,PublicPoint{}.size()*2+1> output{};
     for(std::size_t i=0;i<key->point.size();++i){

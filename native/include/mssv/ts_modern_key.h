@@ -45,6 +45,10 @@ struct ClientEkProof {
     std::array<std::uint8_t,72> proof{};
     std::size_t proof_size=0;
 };
+// Sign the temporary public point and the exact server beta with the
+// identity that was sent during Init1. This does not start a session.
+[[nodiscard]] bool make_clientek_proof(const TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,54> beta,ClientEkProof& out) noexcept;
 // Encode the raw proof fields as canonical padded base64 and TeamSpeak
 // command escapes. Output untouched on rejection, no trailing NUL.
 // This is serialization only; no signature validation or packet admission.

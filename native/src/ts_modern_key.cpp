@@ -127,6 +127,21 @@ std::optional<std::size_t> build_clientek_command(const ClientEkProof& client_ek
     const std::array<CommandField,2> fields{{{"ek",ek.data()},{"proof",proof.data()}}};
     return build_command_text("clientek",fields,out);
 }
+bool make_clientek_proof(const TemporaryKey& temporary,const Identity& identity,
+    std::span<const std::uint8_t,54> beta,ClientEkProof& out) noexcept
+{
+    out={};
+    ClientEkProof candidate{};
+    if(!temporary.public_key(candidate.public_key))return false;
+    std::array<std::uint8_t,86> transcript{};
+    std::copy(candidate.public_key.begin(),candidate.public_key.end(),transcript.begin());
+    std::copy(beta.begin(),beta.end(),transcript.begin()+32);
+    const auto length=identity.sign(transcript,candidate.proof);
+    if(!length||*length==0||*length>candidate.proof.size())return false;
+    candidate.proof_size=*length;
+    out=candidate;
+    return true;
+}
 namespace {
 template<class Pending>
 bool prepare_modern(TemporaryKey& temporary,const Identity& identity,
@@ -149,16 +164,8 @@ bool prepare_modern(TemporaryKey& temporary,const Identity& identity,
     ClientEkProof candidate{};
     Wiped<64> shared;
     if(!verify_pinned_license(pinned_point,presented_der,license,server_proof,unix_seconds,chain)||
-        !derive_license_key(chain,peer)||!temporary.public_key(candidate.public_key)||
-        !temporary.shared_secret(peer,shared.bytes))return false;
-    // TsFullClient.ProcessEachInitIvExpand2 signs the raw 32-byte
-    // temporary public key followed by the exact 54-byte server beta.
-    std::array<std::uint8_t,86> transcript{};
-    std::copy(candidate.public_key.begin(),candidate.public_key.end(),transcript.begin());
-    std::copy(beta.begin(),beta.end(),transcript.begin()+32);
-    const auto length=identity.sign(transcript,candidate.proof);
-    if(!length||*length==0||*length>candidate.proof.size())return false;
-    candidate.proof_size=*length;
+        !derive_license_key(chain,peer)||!temporary.shared_secret(peer,shared.bytes)||
+        !make_clientek_proof(temporary,identity,beta.first<54>(),candidate))return false;
     if(!pending.initialize(alpha,beta,shared.bytes))return false;
     client_ek=candidate;
     return true;

@@ -23,6 +23,9 @@ bool TemporaryKey::shared_secret(const LicenseKey&,ModernSharedSecret& out) cons
 {out.fill(0);return false;}
 std::optional<std::size_t> build_clientek_command(const ClientEkProof&,std::span<char>) noexcept
 {return std::nullopt;}
+bool make_clientek_proof(const TemporaryKey&,const Identity&,
+    std::span<const std::uint8_t,54>,ClientEkProof& out) noexcept
+{out={};return false;}
 namespace {
 template<class Pending>
 bool unavailable(TemporaryKey& temporary,Pending& pending,ClientEkProof& proof) noexcept
