@@ -49,8 +49,8 @@ public:
     // A finite timeout is required even if the wake descriptor failed;
     // the owner still drains and collects all available completions.
     [[nodiscard]] typename PollSet::Round wait(Time now,int max_wait_ms,
-        int control_fd=-1) noexcept
-    {return set_.wait(now,max_wait_ms,control_fd,can_submit(),fd());}
+        int control_fd=-1,std::span<pollfd> auxiliary={}) noexcept
+    {return set_.wait(now,max_wait_ms,control_fd,can_submit(),fd(),auxiliary);}
     // Capacity includes completed but uncollected jobs. Failed admission
     // returns ownership immediately. A bounded budget applies to one step.
     [[nodiscard]] bool submit(const ConnectionPollItem& item,Time now,std::size_t budget)
@@ -132,7 +132,8 @@ public:
         int error=0;
     };
     [[nodiscard]] Iteration run_once(int max_wait_ms,std::size_t budget,
-        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1)
+        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1,
+        std::span<pollfd> auxiliary={})
     {
         Iteration out{};
         // Invalid caller input must not mutate any connection.
@@ -141,7 +142,7 @@ public:
             byte_spans_overlap(raw.first(receive_buffer_limit),scratch.first(receive_buffer_limit))){
             out.error=EINVAL;return out;
         }
-        out.polled=wait(clock_(clock_context_).steady,max_wait_ms,control_fd);
+        out.polled=wait(clock_(clock_context_).steady,max_wait_ms,control_fd,auxiliary);
         out.completed=collect();
         out.error=out.polled.error;
         if(out.error||out.polled.control_events)return out;

@@ -2,6 +2,7 @@
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_voice_sink.h"
+#include "mssv/ts_runtime_poll.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -916,7 +917,37 @@ void shared_connection_poll_set()
     const auto invalid=queue.run_once(0,0,raw,scratch);
     expect(invalid.error==EINVAL&&!invalid.count&&
         queue.run_once(0,3,raw,raw).error==EINVAL,"iteration rejects invalid input");
-    const auto iteration=queue.run_once(0,3,raw,scratch);
+    int media_pipe[2]{};
+    expect(pipe(media_pipe)==0,"runtime media pipe");
+    Fd media_read{media_pipe[0]},media_write{media_pipe[1]};
+    struct MediaFixture {
+        using Packet=mssv::NativePlaybackSession::Packet;
+        using Step=mssv::NativePlaybackSession::Step;
+        using Action=mssv::NativePlaybackSession::Action;
+        int fd=-1;
+        unsigned ticks=0;
+        void pause() noexcept {}
+        void resume() noexcept {}
+        Step tick(std::uint64_t,Packet&) noexcept
+        {
+            ++ticks;Step step{};step.action=Action::wait;step.read_fd=fd;return step;
+        }
+    } media{media_read.fd};
+    struct MediaSink final:mssv::AudioPacketSink {
+        Result send(std::span<const std::uint8_t>) noexcept override {return Result::failed;}
+    } media_sink;
+    using MediaReactor=mssv::PlaybackReactor<MediaFixture,1>;
+    MediaReactor playback;
+    RuntimePoll<Queue,MediaReactor> runtime;
+    const auto media_token=playback.attach(media,media_sink);
+    expect(media_token&&playback.run_ready(0)&&media.ticks==1&&
+        !playback.interest(*media_token)->immediate,"runtime registers decoder read interest");
+    const char media_byte='m';
+    expect(write(media_write.fd,&media_byte,1)==1,"runtime media wake");
+    const auto iteration=runtime.run_once(queue,playback,0,100,3,raw,scratch);
+    expect(media.ticks==1&&playback.interest(*media_token)->immediate,
+        "single wait marks media readiness without ticking before connection policy");
+    expect(playback.run_ready(0)&&media.ticks==2,"owner dispatches media after connection policy");
     const auto& first=iteration.polled;
     expect(!iteration.error&&iteration.count==2&&!iteration.completed.count&&
         !first.error&&first.count==2&&first.items[0].handle==*ha&&
@@ -978,10 +1009,18 @@ void shared_connection_poll_set()
     expect(!app_only.error&&(app_only.control_events&POLLIN)&&!app_only.worker_events,
         "poll application wake remains independent");
     sample.steady=start+1s;
-    const auto control_first=queue.run_once(0,3,raw,scratch,read_end.fd);
+    const auto control_first=runtime.run_once(queue,playback,1'000'000'000,0,3,raw,scratch,read_end.fd);
     expect(!control_first.error&&control_first.polled.control_events&POLLIN&&
         control_first.count==0&&!control_first.completed.count&&
-        ra.epoch()==2&&rb.epoch()==1,"iteration prioritizes application control");
+        media.ticks==2&&!playback.interest(*media_token)->immediate&&
+        ra.epoch()==2&&rb.epoch()==1,"runtime prioritizes application control over ready media");
+    std::array<pollfd,2> duplicate{{{media_read.fd,POLLIN,POLLIN},{media_read.fd,POLLIN,POLLIN}}};
+    expect(set.wait(start+1s,0,-1,true,-1,duplicate).error==EINVAL&&
+        !duplicate[0].revents&&!duplicate[1].revents,"runtime rejects duplicate auxiliary fds");
+    std::array<pollfd,1> alias{{{read_end.fd,POLLIN,POLLIN}}};
+    expect(set.wait(start+1s,0,read_end.fd,true,-1,alias).error==EINVAL&&!alias[0].revents,
+        "runtime rejects auxiliary control alias");
+    expect(playback.detach(*media_token),"runtime detaches media");
     queue.shutdown();
     expect(ra.stop(2)&&rb.stop(1)&&set.detach(*replacement)&&set.detach(*hb),
         "poll explicit teardown");

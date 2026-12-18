@@ -37,6 +37,7 @@ class ConnectionPollSet final {
     static_assert(Capacity>0&&Capacity<=1024);
 public:
     using Time=InitState::Time;
+    static constexpr std::size_t max_aux_fds=512;
     using Bot=OwnedReconnect<SendCapacity,AckCapacity>;
     // Owner-issued exclusive handoff. Do not copy into multiple jobs.
     // The worker may call run once, with freshly sampled clocks. The
@@ -204,14 +205,27 @@ public:
     // work wakeups. Keep the work plan visible and preserve socket, control,
     // lifecycle and hard deadline wakeups. Recompute admission each round;
     // use a finite bound and collect worker completions even on timeout.
+    // Optional independent auxiliary descriptors (e.g. PCM pipes) share
+    // this same wait. Caller owns them and their deadline bound. Only
+    // POLLIN/POLLOUT interests are accepted; never alias connection or
+    // wake descriptors. Bounded input revents are cleared even on failure.
     // EINTR is reported, not retried with a stale time snapshot.
     [[nodiscard]] Round wait(Time now,int max_wait_ms,int control_fd=-1,
-        bool work_admission=true,int worker_fd=-1) noexcept
+        bool work_admission=true,int worker_fd=-1,std::span<pollfd> auxiliary={}) noexcept
     {
         Round out{};
+        if(auxiliary.size()>max_aux_fds){out.error=EINVAL;return out;}
+        for(auto& fd:auxiliary)fd.revents=0;
         if(now<Time{}||max_wait_ms<0||control_fd< -1||worker_fd< -1||
             (control_fd>=0&&control_fd==worker_fd)){out.error=EINVAL;return out;}
-        std::array<pollfd,Capacity+2> fds{};
+        for(std::size_t i=0;i<auxiliary.size();++i){
+            const auto& fd=auxiliary[i];
+            if(fd.fd<0||fd.fd==control_fd||fd.fd==worker_fd||
+                !fd.events||(fd.events&~(POLLIN|POLLOUT))){out.error=EINVAL;return out;}
+            for(std::size_t j=0;j<i;++j)
+                if(fd.fd==auxiliary[j].fd){out.error=EINVAL;return out;}
+        }
+        std::array<pollfd,Capacity+2+max_aux_fds> fds{};
         std::array<std::size_t,Capacity> mapping{};
         std::size_t nfds=0;
         int timeout=max_wait_ms;
@@ -245,6 +259,8 @@ public:
                 // Even events==0 observes ERR/HUP/NVAL. Wake descriptors
                 // must be independent from every borrowed connection socket.
                 if(t.fd<0||t.fd==control_fd||t.fd==worker_fd){out.error=EINVAL;return out;}
+                for(const auto& fd:auxiliary)
+                    if(fd.fd==t.fd){out.error=EINVAL;return out;}
                 short events=0;
                 if(t.read_interest)events|=POLLIN;
                 if(t.write_interest)events|=POLLOUT;
@@ -253,11 +269,14 @@ public:
             }
             ++out.count;
         }
+        const auto connection_end=nfds;
+        for(const auto& fd:auxiliary)fds[nfds++]=fd;
         cursor_=(cursor_+1)%Capacity;
         if(::poll(fds.data(),static_cast<nfds_t>(nfds),timeout)<0){out.error=errno;return out;}
         if(control_fd>=0)out.control_events=fds[0].revents;
         if(worker_fd>=0)out.worker_events=fds[control_fd>=0?1:0].revents;
-        for(std::size_t j=base;j<nfds;++j)out.items[mapping[j-base]].revents=fds[j].revents;
+        for(std::size_t j=base;j<connection_end;++j)out.items[mapping[j-base]].revents=fds[j].revents;
+        for(std::size_t j=0;j<auxiliary.size();++j)auxiliary[j].revents=fds[connection_end+j].revents;
         return out;
     }
 private:
