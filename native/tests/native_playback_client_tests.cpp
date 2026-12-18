@@ -167,7 +167,7 @@ struct LoopbackPeer {
             // The local observer stops before any license or proof validation.
             const std::string beta54(72,'A');
             fields="initivexpand2 beta="+beta54+" omega="+std::string(omega.data(),*omega_size)+
-                " license=AA== proof=AA==";
+                " l=AA== proof=AA== ot=1 tvd=";
         }else{
             fields=std::string("initivexpand alpha=")+reinterpret_cast<const char*>(a64.data())+
                 " beta="+reinterpret_cast<const char*>(b64.data())+" omega="+std::string(omega.data(),*omega_size);

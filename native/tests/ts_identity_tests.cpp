@@ -48,6 +48,12 @@ void handshake_fields()
     ModernHandshakeFields m{};
     expect(parse_modern_handshake(modern,m)&&m.beta.size()==54&&m.license_size==1&&
         m.license[0]==255&&m.proof_size==1&&m.proof[0]==1,"modern escaped base64 fields");
+    const std::string modern_wire="initivexpand2 beta="+std::string(72,'A')+
+        " omega="+omega+" l=\\/w== proof=AQ== ot=1 tvd=";
+    expect(parse_modern_handshake(modern_wire,m)&&m.license_size==1&&m.license[0]==255&&
+        m.proof_size==1&&m.proof[0]==1,"managed wire names and optional fields");
+    expect(!parse_modern_handshake(modern+" l=AA==",m)&&m.license_size==0,
+        "reject conflicting license aliases");
     expect(!parse_legacy_handshake(modern,fields)&&!parse_modern_handshake(legacy,m)&&
         m.license_size==0,"no implicit mode fallback");
     expect(!parse_modern_handshake(modern+" unknown=1",m),"strict profile");

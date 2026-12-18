@@ -113,10 +113,22 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
     ModernHandshakeFields& out) noexcept
 {
     out={};ModernHandshakeFields candidate{};ParsedCommandText p{};
-    if(!handshake_detail::parse(text,"initivexpand2",4,p))return false;
+    if(!parse_command_text(text,CommandTextKind::named,p)||p.name!="initivexpand2"||
+        p.row_count!=1||p.option_count||p.field_count<4||p.field_count>6)return false;
+    std::string_view license;
+    bool has_license=false;
+    for(std::size_t i=0;i<p.field_count;++i){
+        const auto& field=p.fields[i];
+        if(field.key=="l"||field.key=="license"){
+            if(has_license)return false;
+            license=field.value;
+            has_license=true;
+        }else if(field.key!="beta"&&field.key!="omega"&&field.key!="proof"&&
+            field.key!="ot"&&field.key!="tvd")return false;
+    }
     const auto b=handshake_detail::decode(handshake_detail::field(p,"beta"),candidate.beta);
     const auto o=handshake_detail::decode(handshake_detail::field(p,"omega"),candidate.omega);
-    const auto l=handshake_detail::decode(handshake_detail::field(p,"license"),candidate.license);
+    const auto l=handshake_detail::decode(license,candidate.license);
     const auto s=handshake_detail::decode(handshake_detail::field(p,"proof"),candidate.proof);
     if(b!=candidate.beta.size()||!o||!*o||!l||!*l||!s||!*s)return false;
     candidate.omega_size=*o;candidate.license_size=*l;candidate.proof_size=*s;
