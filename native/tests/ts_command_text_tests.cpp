@@ -12,6 +12,7 @@
 #include "mssv/ts_client_cache.h"
 #include "mssv/ts_channel_event.h"
 #include "mssv/ts_channel_cache.h"
+#include "mssv/ts_channel_membership.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -693,6 +694,30 @@ void exercise()
     expect(!build_command_text("cmd",many,out),"too many fields");
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
+void channel_snapshot()
+{
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ResponseResult result{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
+    result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_base64HashClientUID=opaque";
+    expect(verify_self_channel_snapshot(result,7,42,uid),"correlated self channel snapshot");
+    expect(!verify_self_channel_snapshot(result,8,42,uid)&&
+        !verify_self_channel_snapshot(result,7,43,uid)&&
+        !verify_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB="),
+        "wrong token, channel or identity cannot verify");
+    result.body="cid=42";
+    expect(!verify_self_channel_snapshot(result,7,42,uid),"missing UID rejected");
+    result.body="cid=42 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(!verify_self_channel_snapshot(result,7,42,uid),"duplicate channel rejected");
+    result.body="cid=42|client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(!verify_self_channel_snapshot(result,7,42,uid),"multirow response rejected");
+    result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    result.error->id=1;
+    expect(!verify_self_channel_snapshot(result,7,42,uid),"error response rejected");
+    ParsedCommandText parsed{};
+    expect(!parse_command_text("cid=42 UnknownKey=x",CommandTextKind::response,parsed)&&
+        !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
+        "mixed-case exception scoped to exact response key");
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+}
+int main(){try{channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

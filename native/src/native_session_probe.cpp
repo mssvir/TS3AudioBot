@@ -2,6 +2,7 @@
 // Bounded login-only diagnostic through the production Native transport.
 #include "mssv/ts_owned_connection.h"
 #include "mssv/ts_client_commands.h"
+#include "mssv/ts_channel_membership.h"
 #include <arpa/inet.h>
 #include <poll.h>
 #include <cerrno>
@@ -46,7 +47,7 @@ bool hash_shape(std::string_view h) noexcept
     return h.size()==28&&handshake_detail::decode(h,decoded)==decoded.size();
 }
 int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& pin,
-        std::string_view clientinit,std::uint32_t seconds)
+        std::string_view clientinit,std::uint32_t seconds,std::uint64_t expected_channel=0)
 {
     std::array<char,command_text_limit> response{};
     OwnedConnection<> owner(identity,pin,response);
@@ -57,7 +58,12 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
     const auto id=owner.start(reinterpret_cast<const sockaddr*>(&endpoint),sizeof(endpoint),
         ClientHandshakeMode::modern,seconds,start,deadline,clientinit);
     if(!id){std::puts("probe_start_failed");return 1;}
-    bool activated=false,init_sent=false,confirmed=false;
+    bool activated=false,init_sent=false,confirmed=false,channel_pending=false,channel_verified=false;
+    constexpr std::uint64_t membership_token=1;
+    std::uint16_t client_id=0;
+    ClientUid self_uid{};
+    if(expected_channel&&!identity.uid(self_uid)){(void)owner.stop(*id);return 1;}
+    std::array<char,normal_outgoing_limit> query{};
     std::optional<UdpOwnedPhase> last_phase;
     const auto result=[&](){
         using S=OwnedHandshakeStep;
@@ -88,11 +94,38 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     }
                 }
                 if(msg.status==O::confirmed&&owner.ready()){
+                    const auto server=parse_initserver({reinterpret_cast<const char*>(text.data()),msg.size});
+                    if(!server)return 1;
+                    client_id=server->client_id;
                     confirmed=true;std::puts("probe_initserver_authenticated");
+                }
+                if(channel_pending&&msg.response&&msg.response->kind==ResponseInput::completed){
+                    if(!verify_self_channel_snapshot(*msg.response,membership_token,expected_channel,
+                        {self_uid.data(),self_uid.size()})){
+                        std::puts("probe_channel_snapshot_failed");return 1;
+                    }
+                    channel_pending=false;channel_verified=true;
+                    std::puts("probe_channel_snapshot_verified");
                 }
                 continue;
             }
-            if(confirmed&&!plan->write_interest){std::puts("probe_login_only_complete");return 0;}
+            if(confirmed&&!plan->write_interest){
+                if(!expected_channel||channel_verified){std::puts("probe_login_only_complete");return 0;}
+                if(!channel_pending){
+                    std::array<char,5> decimal{};
+                    const auto n=std::to_chars(decimal.data(),decimal.data()+decimal.size(),client_id);
+                    if(n.ec!=std::errc{})return 1;
+                    const std::array<CommandField,1> fields{{{"clid",{decimal.data(),
+                        static_cast<std::size_t>(n.ptr-decimal.data())}}}};
+                    const auto staged=owner.request(*id,now,"clientinfo",fields,membership_token,5000,query);
+                    if(staged.status==TrackedSendStatus::staged){
+                        channel_pending=true;continue;
+                    }
+                    if(staged.status!=TrackedSendStatus::busy){
+                        std::puts("probe_channel_query_failed");return 1;
+                    }
+                }
+            }
             const auto until=std::min(plan->deadline.value_or(deadline),deadline);
             const auto delay=std::chrono::ceil<std::chrono::milliseconds>(until-now).count();
             pollfd ready{plan->fd,static_cast<short>((plan->read_interest?POLLIN:0)|
@@ -118,6 +151,8 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
             static_cast<unsigned>(d.accepted));
     }
     (void)owner.stop(*id);
+    OPENSSL_cleanse(self_uid.data(),self_uid.size());
+    OPENSSL_cleanse(query.data(),query.size());
     OPENSSL_cleanse(response.data(),response.size());
     OPENSSL_cleanse(assembled.data(),assembled.size());
     OPENSSL_cleanse(text.data(),text.size());
@@ -133,11 +168,19 @@ int main(int argc,char** argv)
             "Private stdin, nine LF-terminated lines: official identity, pinned hex point, "
             "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
             "Login only; never sends voice.\n"
+            "Optional --verify-channel-id <approved numeric ID>: dedicated identity only; verify a read-only self channel snapshot.\n"
             "Optional --guest-login-only: read only the hex pin on stdin; generate an ephemeral identity; "
             "request the server-selected default channel without passwords. No retries.");return 0;
     }
     const bool guest=argc==4&&std::string_view(argv[3])=="--guest-login-only";
-    if(argc!=3&&!guest)return 2;
+    const bool verify_channel=argc==5&&std::string_view(argv[3])=="--verify-channel-id";
+    if(argc!=3&&!guest&&!verify_channel)return 2;
+    std::uint64_t expected_channel=0;
+    if(verify_channel){
+        const std::string_view value=argv[4];
+        const auto number=std::from_chars(value.data(),value.data()+value.size(),expected_channel);
+        if(number.ec!=std::errc{}||number.ptr!=value.data()+value.size()||!expected_channel)return 2;
+    }
     const std::string_view port=argv[2];
     unsigned number=0;
     const auto parsed=std::from_chars(port.data(),port.data()+port.size(),number);
@@ -197,5 +240,5 @@ int main(int argc,char** argv)
     const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())return 2;
-    return run(endpoint,identity,pin,{init.bytes.data(),*size},static_cast<std::uint32_t>(unix_seconds));
+    return run(endpoint,identity,pin,{init.bytes.data(),*size},static_cast<std::uint32_t>(unix_seconds),expected_channel);
 }
