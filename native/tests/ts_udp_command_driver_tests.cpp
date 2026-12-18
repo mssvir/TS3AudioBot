@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/ts_connection_work_queue.h"
+#include "mssv/ts_playback_voice_sink.h"
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -748,10 +749,43 @@ void owned_connection_confirmation()
         TrackedSendStatus::busy&&
         poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::busy,
         "queued ACKs retain priority");
+    // Exercise the playback reactor's held-packet contract against
+    // the real confirmed session, not a mock transport.
+    struct AudioFixture {
+        using Packet=mssv::NativePlaybackSession::Packet;
+        using Step=mssv::NativePlaybackSession::Step;
+        using Action=mssv::NativePlaybackSession::Action;
+        unsigned ticks=0;
+        void pause() noexcept {}
+        void resume() noexcept {}
+        Step tick(std::uint64_t now,Packet& packet) noexcept
+        {
+            Step step{};
+            if(ticks++){step.action=Action::completed;return step;}
+            packet.size=3;packet.bytes[0]=0xaa;packet.bytes[1]=0xbb;packet.bytes[2]=0xcc;
+            step.action=Action::packet;step.deadline_ns=now+20'000'000;return step;
+        }
+    } player;
+    using AudioSink=PlaybackVoiceSink<Queue::PollSet>;
+    using AudioReactor=mssv::PlaybackReactor<AudioFixture,1>;
+    AudioSink audio_sink(poll_set,*handle,1,1,VoiceCodec::opus_music,
+        [](void* context) noexcept {return *static_cast<InitState::Time*>(context);},&sample.steady);
+    AudioReactor audio_reactor;
+    const auto audio_token=audio_reactor.attach(player,audio_sink);
+    constexpr std::uint64_t audio_now=3'000'000'000;
+    expect(audio_token&&audio_reactor.run_ready(audio_now)&&
+        audio_reactor.interest(*audio_token)->state==AudioReactor::State::blocked&&
+        audio_reactor.interest(*audio_token)->write_fd==-1&&player.ticks==1,
+        "playback holds audio behind queued ACKs without polling UDP writability");
+    expect(audio_reactor.run_ready(audio_now)&&player.ticks==1,
+        "blocked playback does not decode another packet");
     expect(io(start+3s,false,true)==H::progress,"normal notification ACK");
     const auto normal_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
     expect(normal_ack&&normal_ack->header.type==Type::ack&&normal_ack->header.packet_id==2&&
         normal_ack->size==2&&read_be16(scratch.data())==2,"normal notification ACK wire");
+    expect(audio_reactor.notify_writable(*audio_token,-1)&&audio_reactor.run_ready(audio_now)&&
+        audio_reactor.interest(*audio_token)->state==AudioReactor::State::blocked&&player.ticks==1,
+        "first ACK progress cannot bypass the second queued ACK");
     expect(io(start+3s,false,true)==H::progress,"low notification ACK");
     const auto low_ack=open_plain_packet(material,Direction::client_to_server,receive_peer());
     expect(low_ack&&low_ack->header.type==Type::ack_low&&low_ack->payload.size()==2&&
@@ -760,15 +794,21 @@ void owned_connection_confirmation()
         poll_set.stage_voice(*handle,1,2,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
         poll_set.stage_voice(*handle,1,1,start+3s,static_cast<VoiceCodec>(127),audio)==V::rejected,
         "voice rejects stale identities and invalid codec");
-    expect(poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::staged&&
+    expect(audio_reactor.notify_writable(*audio_token,-1)&&audio_reactor.run_ready(audio_now)&&
+        audio_reactor.interest(*audio_token)->state==AudioReactor::State::active&&player.ticks==1&&
         poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::busy,
-        "voice occupies sole pending slot");
+        "playback transfers exactly one held packet into the sole pending slot");
+    expect(audio_reactor.run_ready(audio_now+1)&&player.ticks==1,
+        "no catch-up packet after delayed acceptance");
     expect(io(start+3s,false,true)==H::progress,"voice datagram sent");
     const auto voice=open_plain_packet(material,Direction::client_to_server,receive_peer());
     expect(voice&&voice->header.type==Type::voice&&voice->header.packet_id==0&&
         voice->header.client_id==7&&voice->payload.size()==audio.size()+3&&
         read_be16(voice->payload.data())==0&&voice->payload[2]==5&&
         std::equal(audio.begin(),audio.end(),voice->payload.begin()+3),"voice wire through owned connection");
+    expect(audio_reactor.run_ready(audio_now+20'000'000)&&
+        audio_reactor.outcome(*audio_token)->state==AudioReactor::State::completed&&
+        audio_reactor.detach(*audio_token),"playback completes and detaches");
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     const auto request=poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer);
@@ -785,6 +825,7 @@ void owned_connection_confirmation()
     expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
         !poll_set.recover(*handle,1)&&poll_set.detach(*handle)&&
         !poll_set.stop(*handle,1),"owner returns abandoned request exactly once");
+    expect(audio_sink.send(audio)==AudioSink::Result::failed,"detached connection rejects old playback binding");
     expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)==2,
         "owner replacement starts after recovery without consuming an attempt on rejection");
     expect(owner.service_io(1,start+4s,true,true,raw,scratch).step==H::stale&&
