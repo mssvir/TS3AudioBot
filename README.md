@@ -2,6 +2,18 @@
 
 This is a open-source TeamSpeak3 bot, playing music and much more.
 
+## Experimental native playback client
+
+The optional Linux one-track client uses the native TeamSpeak transport and FFmpeg/Opus pipeline. Enable `MSSV_BUILD_NATIVE_PLAYBACK_CLIENT` together with `MSSV_ENABLE_TS_CRYPTO` and `MSSV_ENABLE_NATIVE_OPUS`, then build `mssv_native_playback_client`. The `modern` profile also requires a build with `MSSV_ENABLE_TS_ED25519` and its libsodium dependency.
+
+Run the executable with a numeric IPv4 endpoint, UDP port, explicit handshake profile, absolute FFmpeg executable path and absolute local audio file path. Supply three LF-terminated lines on private standard input in this order.
+
+1. A TeamSpeak identity string belonging to the test client.
+2. The independently obtained server P-256 public point, encoded as 130 hex characters.
+3. An escaped TeamSpeak `clientinit` command that fits in one client command datagram and includes the appropriate version fields, identity offset and channel or login settings.
+
+The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
+
 ## Build status
 
 ![Build and Release](https://img.shields.io/github/actions/workflow/status/scheissegalo/KBTS3AudioBot/dotnet.yml?branch=master&label=Build)
