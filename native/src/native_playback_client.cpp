@@ -7,8 +7,8 @@
 #include <cerrno>
 #include <charconv>
 #include <csignal>
-#include <filesystem>
-#include <iostream>
+#include <cstdio>
+#include <sys/stat.h>
 #include <limits>
 #include <openssl/crypto.h>
 #include <string>
@@ -38,20 +38,27 @@ struct InputLine {
     void clear() noexcept { OPENSSL_cleanse(bytes.data(),bytes.size()); }
     std::optional<std::string_view> read(bool allow_empty=false)
     {
-        if(!std::cin.getline(bytes.data(),static_cast<std::streamsize>(bytes.size())) ||
-            std::cin.eof() || std::cin.gcount()<(allow_empty?1:2)) return std::nullopt;
-        const std::string_view value(bytes.data(),static_cast<std::size_t>(std::cin.gcount()-1));
-        if(value.find('\0')!=std::string_view::npos || value.find('\r')!=std::string_view::npos)
-            return std::nullopt;
-        return value;
+        // A bounded LF-terminated input; do not retain an incomplete
+        // line or accept CR/NUL. Avoid the newer libstdc++ iostream ABI.
+        std::size_t size=0;
+        for(;;){
+            const int ch=std::fgetc(stdin);
+            if(ch=='\n'){
+                if(!size&&!allow_empty)return std::nullopt;
+                bytes[size]='\0';
+                return std::string_view(bytes.data(),size);
+            }
+            if(ch==EOF||ch=='\r'||ch==0||size==Capacity)return std::nullopt;
+            bytes[size++]=static_cast<char>(ch);
+        }
     }
 };
 
 bool local_file(const char* path)
 {
     if(path[0]!='/') return false;
-    std::error_code error;
-    return std::filesystem::is_regular_file(path,error);
+    struct stat info{};
+    return ::stat(path,&info)==0&&S_ISREG(info.st_mode);
 }
 
 std::uint64_t nanos(Clock::time_point now)
@@ -139,7 +146,8 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     if(!token) return "playback_attach_failed";
                     next_probe=confirmed_at+probe_interval;
                     deadline=Clock::now()+5min;
-                    std::cout<<"session_confirmed\n"<<std::flush;
+                    std::puts("session_confirmed");
+                    std::fflush(stdout);
                     break;
                 }
                 default:
@@ -186,24 +194,24 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     return error;
 }
 
-void usage(std::ostream& out)
+void usage(std::FILE* out)
 {
-    out<<"Usage: mssv_native_playback_client <IPv4> <port> <legacy|modern> <absolute-ffmpeg> <absolute-audio-file>\n"
-        <<"Optional: --trust-dir <absolute-private-directory> to remember the key per IP and port.\n"
-        <<"Read three LF-terminated lines on private stdin: identity, hex server pin, escaped clientinit.\n"
-        <<"With --trust-dir, use - for the pin line. Verify the destination before first use.\n"
-        <<"Alternatively --build-clientinit requires an explicit pin and seven more private stdin lines:\n"
-        <<"nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
-        <<"Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n";
+    std::fputs("Usage: mssv_native_playback_client <IPv4> <port> <legacy|modern> <absolute-ffmpeg> <absolute-audio-file>\n"
+        "Optional: --trust-dir <absolute-private-directory> to remember the key per IP and port.\n"
+        "Read three LF-terminated lines on private stdin: identity, hex server pin, escaped clientinit.\n"
+        "With --trust-dir, use - for the pin line. Verify the destination before first use.\n"
+        "Alternatively --build-clientinit requires an explicit pin and seven more private stdin lines:\n"
+        "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
+        "Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n",out);
 }
 } // namespace
 
 int main(int argc,char** argv)
 {
-    if(argc==2&&std::string_view(argv[1])=="--help"){usage(std::cout);return 0;}
+    if(argc==2&&std::string_view(argv[1])=="--help"){usage(stdout);return 0;}
     const bool use_trust=argc==8&&std::string_view(argv[6])=="--trust-dir";
     const bool build_init=argc==7&&std::string_view(argv[6])=="--build-clientinit";
-    if(argc!=6&&!use_trust&&!build_init){usage(std::cerr);return 2;}
+    if(argc!=6&&!use_trust&&!build_init){usage(stderr);return 2;}
     sockaddr_in peer{};
     peer.sin_family=AF_INET;
     const std::string_view port=argv[2], profile=argv[3];
@@ -211,7 +219,7 @@ int main(int argc,char** argv)
     const auto parsed=std::from_chars(port.data(),port.data()+port.size(),port_value);
     if(parsed.ec!=std::errc{}||parsed.ptr!=port.data()+port.size()||port_value==0||port_value>65535||
         inet_pton(AF_INET,argv[1],&peer.sin_addr)!=1||(profile!="legacy"&&profile!="modern")||
-        !local_file(argv[4])||!local_file(argv[5])){std::cerr<<"invalid_arguments\n";return 2;}
+        !local_file(argv[4])||!local_file(argv[5])){std::fputs("invalid_arguments\n",stderr);return 2;}
     peer.sin_port=htons(static_cast<std::uint16_t>(port_value));
     if(std::signal(SIGINT,request_stop)==SIG_ERR||std::signal(SIGTERM,request_stop)==SIG_ERR)
         return 2;
@@ -225,7 +233,7 @@ int main(int argc,char** argv)
     IdentityOffsets offsets{};
     PublicPoint pin{};
     if(!encoded||!pin_text||(build_init&&encoded->find('V')==std::string_view::npos)||!identity.import_identity_string(*encoded,offsets)||
-        !(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){std::cerr<<"invalid_private_input\n";return 2;}
+        !(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){std::fputs("invalid_private_input\n",stderr);return 2;}
     identity_line.clear();
     std::optional<std::string_view> init;
     if(build_init){
@@ -243,7 +251,7 @@ int main(int argc,char** argv)
             return true;
         };
         if(!n||!v||!p||!s||!c||!ch||!sh||!hash_shape(*ch)||!hash_shape(*sh)||!identity.uid(uid)){
-            std::cerr<<"invalid_clientinit_fields\n";return 2;
+            std::fputs("invalid_clientinit_fields\n",stderr);return 2;
         }
         ClientInitFields fields{};
         fields.nickname=*n;fields.version=*v;fields.platform=*p;fields.version_sign=*s;
@@ -253,7 +261,7 @@ int main(int argc,char** argv)
         OPENSSL_cleanse(uid.data(),uid.size());
         if(count)init=std::string_view(init_line.bytes.data(),*count);
     }else init=init_line.read();
-    if(!init){std::cerr<<"invalid_clientinit\n";return 2;}
+    if(!init){std::fputs("invalid_clientinit\n",stderr);return 2;}
     const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())
@@ -266,7 +274,7 @@ int main(int argc,char** argv)
         std::array<char,INET_ADDRSTRLEN> address{};
         if(!inet_ntop(AF_INET,&peer.sin_addr,address.data(),address.size()))return 2;
         trust.emplace(argv[7],std::string(address.data())+'_'+std::to_string(port_value));
-        if(!trust->ready()){std::cerr<<"server_trust_store_unavailable\n";return 2;}
+        if(!trust->ready()){std::fputs("server_trust_store_unavailable\n",stderr);return 2;}
         owner.emplace(identity,response,ServerKeyVerifier{EndpointTrust::accept,&*trust});
     }else{
         owner.emplace(identity,pin,response);
@@ -280,12 +288,12 @@ int main(int argc,char** argv)
         static_cast<std::uint32_t>(unix_seconds),now+30s,*init};
     const bool started=handle&&connection.start(now,launch);
     init_line.clear();
-    if(!started){std::cerr<<"connection_start_failed\n";return 1;}
+    if(!started){std::fputs("connection_start_failed\n",stderr);return 1;}
 
     const auto error=play(set,connection,*handle,argv[4],argv[5],trust?&*trust:nullptr);
     (void)set.stop(*handle,connection.epoch());
     OPENSSL_cleanse(response.data(),response.size());
-    if(error){std::cerr<<(trust&&trust->mismatch()?"server_public_key_changed":error)<<'\n';return 1;}
-    std::cout<<"playback_complete\n";
+    if(error){std::fprintf(stderr,"%s\n",trust&&trust->mismatch()?"server_public_key_changed":error);return 1;}
+    std::puts("playback_complete");
     return 0;
 }
