@@ -3,6 +3,7 @@
 #include "mssv/ts_playback_voice_sink.h"
 #include "mssv/ts_runtime_poll.h"
 #include "mssv/ts_client_commands.h"
+#include "mssv/ts_channel_membership.h"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <charconv>
@@ -70,6 +71,9 @@ std::uint64_t nanos(Clock::time_point now)
 struct PlaybackProbe {
     std::uint16_t client_id=0;
     bool pending=false;
+    std::uint64_t epoch=0, expected_channel=0;
+    std::string_view uid;
+    ChannelPlaybackGuard guard;
 
     static bool receive(void* context,Type,const CommandSessionMessage& message,std::string_view wire) noexcept
     {
@@ -77,14 +81,27 @@ struct PlaybackProbe {
         if(message.status==SessionGateOutput::confirmed){
             if(const auto server=parse_initserver(wire)) probe.client_id=server->client_id;
         }
+        if(probe.expected_channel&&message.status==SessionGateOutput::application&&
+            !probe.guard.observe(probe.epoch,wire))return false;
         if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request&&
-            message.response->request->token==probe_token) probe.pending=false;
+            message.response->request->token==probe_token){
+            probe.pending=false;
+            if(probe.expected_channel){
+                if(probe.guard.state()==ChannelPlaybackState::awaiting_snapshot){
+                    if(!probe.guard.confirm_snapshot(probe.epoch,*message.response))return false;
+                }else if(!verify_self_channel_snapshot(*message.response,probe_token,
+                    probe.expected_channel,probe.uid)){
+                    probe.guard.close(probe.epoch);return false;
+                }
+            }
+        }
         return true;
     }
 };
 
 const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPollHandle handle,
-    const char* ffmpeg, const char* input, EndpointTrust* trust)
+    const char* ffmpeg, const char* input, EndpointTrust* trust,
+    std::uint64_t expected_channel,std::string_view uid)
 {
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
@@ -96,11 +113,26 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     Queue queue(set);
     std::optional<Reactor::Token> token;
     PlaybackProbe probe;
+    probe.expected_channel=expected_channel;probe.uid=uid;
     Clock::time_point next_probe{};
     std::array<char,normal_outgoing_limit> probe_wire{};
-    bool produced=false;
+    bool produced=false,confirmed=false;
     auto deadline=Clock::now()+30s;
 
+    const auto start_media=[&](const OwnedReconnectPlan& plan) -> const char* {
+        if(!plan.transport||plan.phase!=ReconnectPhase::connected||
+            (expected_channel&&!probe.guard.permits(plan.epoch)))return "channel_not_verified";
+        const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
+            "-protocol_whitelist","file,pipe","-i",input,"-map","0:a:0","-vn","-ac","2",
+            "-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+        if(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status!=MSSV_SESSION_STARTED)
+            return "decoder_start_failed";
+        sink.emplace(set,handle,plan.epoch,plan.transport->attempt,VoiceCodec::opus_music);
+        token=reactor.attach(media,*sink);
+        if(!token)return "playback_attach_failed";
+        deadline=Clock::now()+5min;
+        return nullptr;
+    };
     const auto run=[&]() -> const char* {
         using Kind=ConnectionDispatchKind;
         using Step=OwnedHandshakeStep;
@@ -128,24 +160,27 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     break;
                 case Kind::command: {
                     const auto messages=queue.drain_commands(item,8,assembled,text,&PlaybackProbe::receive,&probe);
+                    if(messages.status==Queue::DrainStatus::stopped)return "channel_authorization_revoked";
                     if(messages.status==Queue::DrainStatus::failed||messages.status==Queue::DrainStatus::invalid)
                         return "command_failed";
+                    if(expected_channel&&messages.status==Queue::DrainStatus::budget_exhausted)continue;
                     break;
                 }
                 case Kind::confirm: {
                     const auto confirmed_at=Clock::now();
-                    if(token||!probe.client_id||!set.confirm(handle,item.plan.epoch,confirmed_at)) return "confirm_failed";
+                    if(confirmed||!probe.client_id||!set.confirm(handle,item.plan.epoch,confirmed_at)) return "confirm_failed";
                     if(trust&&!trust->confirm()) return "server_trust_save_failed";
-                    const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
-                        "-protocol_whitelist","file,pipe","-i",input,"-map","0:a:0","-vn","-ac","2",
-                        "-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
-                    if(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status!=MSSV_SESSION_STARTED)
-                        return "decoder_start_failed";
-                    sink.emplace(set,handle,item.plan.epoch,connection.transport_attempt(),VoiceCodec::opus_music);
-                    token=reactor.attach(media,*sink);
-                    if(!token) return "playback_attach_failed";
-                    next_probe=confirmed_at+probe_interval;
-                    deadline=Clock::now()+5min;
+                    confirmed=true;probe.epoch=item.plan.epoch;
+                    if(expected_channel){
+                        if(!probe.guard.begin(probe.epoch,probe.client_id,expected_channel,probe_token,uid))
+                            return "channel_guard_start_failed";
+                        next_probe=confirmed_at;
+                    }else{
+                        const auto plan=set.snapshot(handle,confirmed_at);
+                        if(!plan)return "transport_failed";
+                        if(const auto error=start_media(*plan))return error;
+                        next_probe=confirmed_at+probe_interval;
+                    }
                     std::puts("session_confirmed");
                     std::fflush(stdout);
                     break;
@@ -154,10 +189,23 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     return "connection_failed";
                 }
             }
-            if(!token) continue;
+            if(!confirmed)continue;
             const auto now=Clock::now();
-            const auto before=reactor.outcome(*token);
-            if(before&&before->state!=Reactor::State::completed&&!probe.pending&&now>=next_probe){
+            const auto current=set.snapshot(handle,now);
+            if(!current||!current->transport||current->epoch!=probe.epoch||
+                current->phase!=ReconnectPhase::connected)return "transport_failed";
+            // Do not stage media while admitted commands still await policy
+            // evaluation. The owner exits without another poll on revocation.
+            if(expected_channel&&(current->transport->normal_command||current->transport->low_command))continue;
+            if(expected_channel&&probe.guard.state()==ChannelPlaybackState::revoked)
+                return "channel_authorization_revoked";
+            if(!token&&expected_channel&&probe.guard.permits(current->epoch)&&
+                !current->transport->write_interest){
+                if(const auto error=start_media(*current))return error;
+                std::puts("channel_snapshot_verified");std::fflush(stdout);
+            }
+            const auto before=token?reactor.outcome(*token):std::nullopt;
+            if((!token||(before&&before->state!=Reactor::State::completed))&&!probe.pending&&now>=next_probe){
                 // A read-only query on the existing authenticated command lane
                 // gives a quiet peer an opportunity to send a fresh EAX ACK or
                 // reply. The transport's existing idle timeout still applies.
@@ -174,6 +222,8 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     }else if(request.status!=TrackedSendStatus::busy) return "session_probe_failed";
                 }
             }
+            if(!token)continue;
+            if(expected_channel&&!probe.guard.permits(probe.epoch))return "channel_authorization_revoked";
             if(!reactor.run_ready(nanos(now))) return "playback_clock_failed";
             const auto outcome=reactor.outcome(*token);
             if(!outcome||outcome->state==Reactor::State::failed||outcome->state==Reactor::State::idle)
@@ -189,7 +239,10 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     };
 
     const auto error=run();
+    probe.guard.close(probe.epoch);
     if(token) (void)reactor.detach(*token);
+    // Close the matching transport before decoder cleanup; no further UDP poll.
+    if(expected_channel)(void)set.stop(handle,probe.epoch?probe.epoch:connection.epoch());
     if(media.stop(100,1000)!=0) return "decoder_cleanup_failed";
     return error;
 }
@@ -200,6 +253,8 @@ void usage(std::FILE* out)
         "Optional: --trust-dir <absolute-private-directory> to remember the key per IP and port.\n"
         "Read three LF-terminated lines on private stdin: identity, hex server pin, escaped clientinit.\n"
         "With --trust-dir, use - for the pin line. Verify the destination before first use.\n"
+        "Optional: --verify-channel-id <approved numeric ID> requires an explicit pin; may follow --build-clientinit.\n"
+        "No voice or decoder start before a correlated self-channel/UID snapshot in this mode.\n"
         "Alternatively --build-clientinit requires an explicit pin and seven more private stdin lines:\n"
         "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
         "Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n",out);
@@ -210,8 +265,16 @@ int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){usage(stdout);return 0;}
     const bool use_trust=argc==8&&std::string_view(argv[6])=="--trust-dir";
-    const bool build_init=argc==7&&std::string_view(argv[6])=="--build-clientinit";
-    if(argc!=6&&!use_trust&&!build_init){usage(stderr);return 2;}
+    const bool build_init=argc>=7&&std::string_view(argv[6])=="--build-clientinit";
+    const int guard_arg=build_init?7:6;
+    const bool verify_channel=argc==guard_arg+2&&std::string_view(argv[guard_arg])=="--verify-channel-id";
+    if(argc!=6&&!use_trust&&!(build_init&&argc==7)&&!verify_channel){usage(stderr);return 2;}
+    std::uint64_t expected_channel=0;
+    if(verify_channel){
+        const std::string_view value=argv[guard_arg+1];
+        const auto number=std::from_chars(value.data(),value.data()+value.size(),expected_channel);
+        if(number.ec!=std::errc{}||number.ptr!=value.data()+value.size()||!expected_channel)return 2;
+    }
     sockaddr_in peer{};
     peer.sin_family=AF_INET;
     const std::string_view port=argv[2], profile=argv[3];
@@ -294,7 +357,13 @@ int main(int argc,char** argv)
     init_line.clear();
     if(!started){std::fputs("connection_start_failed\n",stderr);return 1;}
 
-    const auto error=play(set,connection,*handle,argv[4],argv[5],trust?&*trust:nullptr);
+    ClientUid self_uid{};
+    if(expected_channel&&!identity.uid(self_uid)){
+        (void)set.stop(*handle,connection.epoch());return 2;
+    }
+    const auto error=play(set,connection,*handle,argv[4],argv[5],trust?&*trust:nullptr,
+        expected_channel,{self_uid.data(),self_uid.size()});
+    OPENSSL_cleanse(self_uid.data(),self_uid.size());
     (void)set.stop(*handle,connection.epoch());
     OPENSSL_cleanse(response.data(),response.size());
     if(error){std::fprintf(stderr,"%s\n",trust&&trust->mismatch()?"server_public_key_changed":error);return 1;}
