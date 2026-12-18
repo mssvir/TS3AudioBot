@@ -372,6 +372,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture>
     )
 
+    add_test(NAME mssv_linux_process_backend_redaction_tests
+        COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture> --redaction-only)
+    set_tests_properties(mssv_linux_process_backend_redaction_tests PROPERTIES TIMEOUT 20)
+
     if(MSSV_FFMPEG_EXECUTABLE)
         add_test(
             NAME mssv_ffmpeg_process_integration_tests
