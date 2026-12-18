@@ -1,0 +1,374 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(mssv_native_process_supervision LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(MSSV_ENABLE_NATIVE_OPUS "Build experimental native Opus stream (requires installed libopus development files)" OFF)
+option(MSSV_ENABLE_TS_CRYPTO "Build experimental TeamSpeak cryptographic primitives (OpenSSL 3)" OFF)
+option(MSSV_ENABLE_TS_ED25519 "Build experimental modern TeamSpeak point arithmetic (preinstalled libsodium)" OFF)
+option(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT "Build the experimental one-track native playback client" OFF)
+if(MSSV_ENABLE_TS_ED25519 AND NOT MSSV_ENABLE_TS_CRYPTO)
+    message(FATAL_ERROR "MSSV_ENABLE_TS_ED25519 requires MSSV_ENABLE_TS_CRYPTO")
+endif()
+option(MSSV_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+set(MSSV_FFMPEG_EXECUTABLE "" CACHE FILEPATH "FFmpeg executable for native integration tests")
+
+find_package(Threads REQUIRED)
+
+set(MSSV_PROCESS_SUPERVISION_SOURCES
+    src/process_spawn_error.cpp
+    src/process_supervision_metrics.cpp
+    src/process_supervisor.cpp
+    src/spawn_admission_gate.cpp
+)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND MSSV_PROCESS_SUPERVISION_SOURCES src/linux_process_backend.cpp)
+endif()
+
+add_library(mssv_process_supervision STATIC ${MSSV_PROCESS_SUPERVISION_SOURCES})
+
+target_include_directories(mssv_process_supervision
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_link_libraries(mssv_process_supervision PUBLIC Threads::Threads)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mssv_process_supervision PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(MSSV_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mssv_process_supervision PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(mssv_process_supervision PRIVATE -fsanitize=address,undefined)
+endif()
+
+enable_testing()
+
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/../conformance/process_supervision_v1.tsv
+    ${CMAKE_CURRENT_BINARY_DIR}/process_supervision_v1.tsv
+    COPYONLY
+)
+
+add_executable(mssv_process_supervision_tests
+    tests/process_supervision_tests.cpp
+)
+
+target_link_libraries(mssv_process_supervision_tests PRIVATE mssv_process_supervision)
+
+add_executable(mssv_process_supervision_conformance_tests
+    tests/process_supervision_conformance_tests.cpp
+)
+
+target_link_libraries(mssv_process_supervision_conformance_tests PRIVATE mssv_process_supervision)
+
+add_executable(mssv_process_supervisor_failure_injection_tests
+    tests/process_supervisor_failure_injection_tests.cpp
+)
+
+target_link_libraries(mssv_process_supervisor_failure_injection_tests PRIVATE mssv_process_supervision)
+
+add_executable(mssv_process_supervision_metrics_tests
+    tests/process_supervision_metrics_tests.cpp
+)
+
+target_link_libraries(mssv_process_supervision_metrics_tests PRIVATE mssv_process_supervision)
+
+add_executable(mssv_shared_worker_pool_tests tests/shared_worker_pool_tests.cpp)
+target_include_directories(mssv_shared_worker_pool_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(mssv_shared_worker_pool_tests PRIVATE Threads::Threads)
+add_test(NAME mssv_shared_worker_pool_tests COMMAND mssv_shared_worker_pool_tests)
+set_tests_properties(mssv_shared_worker_pool_tests PROPERTIES TIMEOUT 20)
+
+set(MSSV_TEST_TARGETS
+    mssv_shared_worker_pool_tests
+    mssv_process_supervision_tests
+    mssv_process_supervision_conformance_tests
+    mssv_process_supervisor_failure_injection_tests
+    mssv_process_supervision_metrics_tests
+)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_target_properties(mssv_process_supervision PROPERTIES
+        POSITION_INDEPENDENT_CODE ON
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON)
+    add_library(mssv_process_session SHARED src/process_session.cpp src/pcm_processing.cpp src/ts_quicklz_abi.cpp)
+    target_link_libraries(mssv_process_session PRIVATE mssv_process_supervision)
+    target_include_directories(mssv_process_session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    set_target_properties(mssv_process_session PROPERTIES
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN ON
+        SOVERSION 1)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(mssv_process_session PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        target_link_options(mssv_process_session PRIVATE -Wl,--exclude-libs,ALL)
+        if(MSSV_ENABLE_SANITIZERS)
+            target_compile_options(mssv_process_session PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(mssv_process_session PRIVATE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_executable(mssv_process_session_tests tests/process_session_tests.cpp)
+    target_link_libraries(mssv_process_session_tests PRIVATE mssv_process_session)
+    add_executable(mssv_pcm_processing_tests tests/pcm_processing_tests.cpp)
+    target_link_libraries(mssv_pcm_processing_tests PRIVATE mssv_process_session Threads::Threads)
+    list(APPEND MSSV_TEST_TARGETS mssv_process_session_tests mssv_pcm_processing_tests)
+
+    add_executable(mssv_pcm_frame_tests tests/pcm_frame_tests.cpp)
+    target_include_directories(mssv_pcm_frame_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    list(APPEND MSSV_TEST_TARGETS mssv_pcm_frame_tests)
+
+    if(MSSV_ENABLE_NATIVE_OPUS)
+        find_path(MSSV_OPUS_INCLUDE_DIR NAMES opus.h PATH_SUFFIXES opus REQUIRED)
+        find_library(MSSV_OPUS_LIBRARY NAMES opus REQUIRED)
+        target_sources(mssv_process_session PRIVATE src/opus_stream.cpp)
+        target_include_directories(mssv_process_session PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+        target_link_libraries(mssv_process_session PRIVATE ${MSSV_OPUS_LIBRARY})
+        add_executable(mssv_opus_stream_tests tests/opus_stream_tests.cpp)
+        target_include_directories(mssv_opus_stream_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+        target_link_libraries(mssv_opus_stream_tests PRIVATE mssv_process_session ${MSSV_OPUS_LIBRARY})
+        add_executable(mssv_native_audio_pipeline_tests tests/native_audio_pipeline_tests.cpp)
+        target_link_libraries(mssv_native_audio_pipeline_tests PRIVATE mssv_process_session)
+        add_executable(mssv_ffmpeg_audio_pipeline_tests tests/ffmpeg_audio_pipeline_tests.cpp)
+        target_include_directories(mssv_ffmpeg_audio_pipeline_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+        target_link_libraries(mssv_ffmpeg_audio_pipeline_tests PRIVATE mssv_process_session ${MSSV_OPUS_LIBRARY})
+        add_executable(mssv_native_playback_session_tests tests/native_playback_session_tests.cpp)
+        target_link_libraries(mssv_native_playback_session_tests PRIVATE mssv_process_session)
+        add_executable(mssv_playback_reactor_tests tests/playback_reactor_tests.cpp)
+        target_link_libraries(mssv_playback_reactor_tests PRIVATE mssv_process_session)
+        add_executable(mssv_playback_poll_driver_tests tests/playback_poll_driver_tests.cpp)
+        target_link_libraries(mssv_playback_poll_driver_tests PRIVATE mssv_process_session)
+        list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests mssv_native_audio_pipeline_tests mssv_ffmpeg_audio_pipeline_tests mssv_native_playback_session_tests mssv_playback_reactor_tests mssv_playback_poll_driver_tests)
+    endif()
+
+    add_executable(mssv_ts_udp_socket_tests tests/ts_udp_socket_tests.cpp)
+    target_include_directories(mssv_ts_udp_socket_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_udp_socket_tests)
+
+    add_executable(mssv_process_tree_fixture
+        tests/process_tree_fixture.cpp
+    )
+
+    add_executable(mssv_linux_process_backend_integration_tests
+        tests/linux_process_backend_integration_tests.cpp
+    )
+    target_link_libraries(mssv_linux_process_backend_integration_tests PRIVATE mssv_process_supervision)
+
+    add_executable(mssv_ffmpeg_process_integration_tests
+        tests/ffmpeg_process_integration_tests.cpp
+    )
+    target_link_libraries(mssv_ffmpeg_process_integration_tests PRIVATE mssv_process_supervision)
+
+    add_executable(mssv_ffmpeg_resource_baseline
+        tests/ffmpeg_resource_baseline.cpp
+    )
+    target_link_libraries(mssv_ffmpeg_resource_baseline PRIVATE mssv_process_supervision)
+
+    list(APPEND MSSV_TEST_TARGETS
+        mssv_process_tree_fixture
+        mssv_linux_process_backend_integration_tests
+        mssv_ffmpeg_process_integration_tests
+        mssv_ffmpeg_resource_baseline
+    )
+endif()
+
+add_executable(mssv_audio_packet_scheduler_tests tests/audio_packet_scheduler_tests.cpp)
+target_include_directories(mssv_audio_packet_scheduler_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_audio_packet_scheduler_tests)
+
+add_executable(mssv_ts_packet_tests tests/ts_packet_tests.cpp)
+target_include_directories(mssv_ts_packet_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_packet_tests)
+
+add_executable(mssv_ts_replay_window_tests tests/ts_replay_window_tests.cpp)
+target_include_directories(mssv_ts_replay_window_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_replay_window_tests)
+add_test(NAME mssv_ts_replay_window_tests COMMAND mssv_ts_replay_window_tests)
+
+add_executable(mssv_ts_receive_window_tests tests/ts_receive_window_tests.cpp)
+target_include_directories(mssv_ts_receive_window_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_receive_window_tests)
+
+add_executable(mssv_ts_retransmit_tests tests/ts_retransmit_tests.cpp)
+target_include_directories(mssv_ts_retransmit_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_retransmit_tests)
+
+add_executable(mssv_ts_command_text_tests tests/ts_command_text_tests.cpp)
+target_include_directories(mssv_ts_command_text_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_command_text_tests)
+add_test(NAME mssv_ts_command_text_tests COMMAND mssv_ts_command_text_tests)
+
+add_executable(mssv_ts_command_assembly_tests tests/ts_command_assembly_tests.cpp)
+target_include_directories(mssv_ts_command_assembly_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_command_assembly_tests)
+
+add_executable(mssv_ts_quicklz_tests tests/ts_quicklz_tests.cpp)
+target_include_directories(mssv_ts_quicklz_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_quicklz_tests)
+
+add_executable(mssv_ts_rtt_tests tests/ts_rtt_tests.cpp)
+target_include_directories(mssv_ts_rtt_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_ts_rtt_tests)
+
+if(MSSV_ENABLE_TS_CRYPTO)
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+    add_library(mssv_ts_crypto STATIC src/ts_crypto.cpp src/ts_identity.cpp src/ts_license.cpp src/ts_init_challenge.cpp src/ts_init_state.cpp src/ts_session_receive.cpp src/ts_session_send.cpp)
+    target_include_directories(mssv_ts_crypto PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(mssv_ts_crypto PUBLIC OpenSSL::Crypto)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(mssv_ts_crypto PRIVATE -Wall -Wextra -Wpedantic -Werror)
+        if(MSSV_ENABLE_SANITIZERS)
+            target_compile_options(mssv_ts_crypto PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(mssv_ts_crypto INTERFACE -fsanitize=address,undefined)
+        endif()
+    endif()
+    add_executable(mssv_ts_crypto_tests tests/ts_crypto_tests.cpp)
+    target_link_libraries(mssv_ts_crypto_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_crypto_tests)
+    add_test(NAME mssv_ts_crypto_tests COMMAND mssv_ts_crypto_tests)
+    add_executable(mssv_ts_identity_tests tests/ts_identity_tests.cpp)
+    target_link_libraries(mssv_ts_identity_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_identity_tests)
+    add_test(NAME mssv_ts_identity_tests COMMAND mssv_ts_identity_tests)
+    add_executable(mssv_ts_license_tests tests/ts_license_tests.cpp)
+    target_link_libraries(mssv_ts_license_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_license_tests)
+    add_test(NAME mssv_ts_license_tests COMMAND mssv_ts_license_tests)
+    add_executable(mssv_ts_init_challenge_tests tests/ts_init_challenge_tests.cpp)
+    target_link_libraries(mssv_ts_init_challenge_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_init_challenge_tests)
+    add_test(NAME mssv_ts_init_challenge_tests COMMAND mssv_ts_init_challenge_tests)
+    add_executable(mssv_ts_init_payload_tests tests/ts_init_payload_tests.cpp)
+    target_link_libraries(mssv_ts_init_payload_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_init_payload_tests)
+    add_test(NAME mssv_ts_init_payload_tests COMMAND mssv_ts_init_payload_tests)
+    add_executable(mssv_ts_init_state_tests tests/ts_init_state_tests.cpp)
+    target_link_libraries(mssv_ts_init_state_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_init_state_tests)
+    add_test(NAME mssv_ts_init_state_tests COMMAND mssv_ts_init_state_tests)
+    add_executable(mssv_ts_session_receive_tests tests/ts_session_receive_tests.cpp)
+    target_link_libraries(mssv_ts_session_receive_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_session_receive_tests)
+    add_test(NAME mssv_ts_session_receive_tests COMMAND mssv_ts_session_receive_tests)
+    add_executable(mssv_ts_session_send_tests tests/ts_session_send_tests.cpp)
+    target_link_libraries(mssv_ts_session_send_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_session_send_tests)
+    add_test(NAME mssv_ts_session_send_tests COMMAND mssv_ts_session_send_tests)
+    add_executable(mssv_ts_reliable_send_tests tests/ts_reliable_send_tests.cpp)
+    target_link_libraries(mssv_ts_reliable_send_tests PRIVATE mssv_ts_crypto)
+    list(APPEND MSSV_TEST_TARGETS mssv_ts_reliable_send_tests)
+    add_test(NAME mssv_ts_reliable_send_tests COMMAND mssv_ts_reliable_send_tests)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(mssv_ts_udp_command_driver_tests tests/ts_udp_command_driver_tests.cpp)
+        target_link_libraries(mssv_ts_udp_command_driver_tests PRIVATE mssv_ts_crypto Threads::Threads)
+        list(APPEND MSSV_TEST_TARGETS mssv_ts_udp_command_driver_tests)
+        if(MSSV_ENABLE_NATIVE_OPUS AND MSSV_FFMPEG_EXECUTABLE)
+            target_compile_definitions(mssv_ts_udp_command_driver_tests PRIVATE MSSV_TEST_OWNED_FFMPEG)
+            target_include_directories(mssv_ts_udp_command_driver_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+            target_link_libraries(mssv_ts_udp_command_driver_tests PRIVATE mssv_process_session ${MSSV_OPUS_LIBRARY})
+            add_test(NAME mssv_ts_udp_command_driver_tests COMMAND mssv_ts_udp_command_driver_tests ${MSSV_FFMPEG_EXECUTABLE})
+        else()
+            add_test(NAME mssv_ts_udp_command_driver_tests COMMAND mssv_ts_udp_command_driver_tests)
+        endif()
+    endif()
+    if(MSSV_ENABLE_TS_ED25519)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(MSSV_SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
+        target_sources(mssv_ts_crypto PRIVATE src/ts_modern_key.cpp)
+        target_link_libraries(mssv_ts_crypto PUBLIC PkgConfig::MSSV_SODIUM)
+        add_executable(mssv_ts_modern_key_tests tests/ts_modern_key_tests.cpp)
+        target_link_libraries(mssv_ts_modern_key_tests PRIVATE mssv_ts_crypto)
+        list(APPEND MSSV_TEST_TARGETS mssv_ts_modern_key_tests)
+        add_test(NAME mssv_ts_modern_key_tests COMMAND mssv_ts_modern_key_tests)
+    else()
+        target_sources(mssv_ts_crypto PRIVATE src/ts_modern_key_unavailable.cpp)
+    endif()
+endif()
+
+if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT MSSV_ENABLE_TS_CRYPTO OR NOT MSSV_ENABLE_NATIVE_OPUS)
+        message(FATAL_ERROR "The native playback client requires Linux, TeamSpeak crypto and native Opus")
+    endif()
+    add_executable(mssv_native_playback_client src/native_playback_client.cpp)
+    target_link_libraries(mssv_native_playback_client PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
+    list(APPEND MSSV_TEST_TARGETS mssv_native_playback_client)
+    add_test(NAME mssv_native_playback_client_usage COMMAND mssv_native_playback_client --help)
+    add_executable(mssv_native_local_server_key src/native_local_server_key.cpp)
+    target_link_libraries(mssv_native_local_server_key PRIVATE mssv_ts_crypto Threads::Threads)
+    list(APPEND MSSV_TEST_TARGETS mssv_native_local_server_key)
+    if(MSSV_FFMPEG_EXECUTABLE)
+        add_executable(mssv_native_playback_client_tests tests/native_playback_client_tests.cpp)
+        target_include_directories(mssv_native_playback_client_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+        target_link_libraries(mssv_native_playback_client_tests PRIVATE
+            mssv_ts_crypto mssv_process_session ${MSSV_OPUS_LIBRARY} Threads::Threads)
+        list(APPEND MSSV_TEST_TARGETS mssv_native_playback_client_tests)
+        add_test(NAME mssv_native_playback_client_loopback COMMAND mssv_native_playback_client_tests
+            $<TARGET_FILE:mssv_native_playback_client> ${MSSV_FFMPEG_EXECUTABLE})
+        set_tests_properties(mssv_native_playback_client_loopback PROPERTIES TIMEOUT 20)
+        add_test(NAME mssv_native_playback_client_endpoint_trust COMMAND mssv_native_playback_client_tests
+            $<TARGET_FILE:mssv_native_playback_client> ${MSSV_FFMPEG_EXECUTABLE} --endpoint-trust)
+        set_tests_properties(mssv_native_playback_client_endpoint_trust PROPERTIES TIMEOUT 25)
+        add_test(NAME mssv_native_playback_client_sustained COMMAND mssv_native_playback_client_tests
+            $<TARGET_FILE:mssv_native_playback_client> ${MSSV_FFMPEG_EXECUTABLE} --sustain)
+        set_tests_properties(mssv_native_playback_client_sustained PROPERTIES TIMEOUT 60)
+        add_test(NAME mssv_native_local_server_key_loopback COMMAND mssv_native_playback_client_tests
+            $<TARGET_FILE:mssv_native_local_server_key> --observe-key)
+        set_tests_properties(mssv_native_local_server_key_loopback PROPERTIES TIMEOUT 20)
+    endif()
+endif()
+
+foreach(test_target IN LISTS MSSV_TEST_TARGETS)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+
+    if(MSSV_ENABLE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${test_target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(${test_target} PRIVATE -fsanitize=address,undefined)
+    endif()
+endforeach()
+
+add_test(NAME mssv_ts_receive_window_tests COMMAND mssv_ts_receive_window_tests)
+add_test(NAME mssv_ts_retransmit_tests COMMAND mssv_ts_retransmit_tests)
+add_test(NAME mssv_ts_command_assembly_tests COMMAND mssv_ts_command_assembly_tests)
+add_test(NAME mssv_ts_quicklz_tests COMMAND mssv_ts_quicklz_tests)
+add_test(NAME mssv_ts_rtt_tests COMMAND mssv_ts_rtt_tests)
+add_test(NAME mssv_ts_packet_tests COMMAND mssv_ts_packet_tests)
+add_test(NAME mssv_audio_packet_scheduler_tests COMMAND mssv_audio_packet_scheduler_tests)
+add_test(NAME mssv_process_supervision_tests COMMAND mssv_process_supervision_tests)
+add_test(NAME mssv_process_supervision_conformance_tests COMMAND mssv_process_supervision_conformance_tests)
+add_test(NAME mssv_process_supervisor_failure_injection_tests COMMAND mssv_process_supervisor_failure_injection_tests)
+add_test(NAME mssv_process_supervision_metrics_tests COMMAND mssv_process_supervision_metrics_tests)
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_test(NAME mssv_ts_udp_socket_tests COMMAND mssv_ts_udp_socket_tests)
+    add_test(NAME mssv_process_session_tests COMMAND mssv_process_session_tests)
+    add_test(NAME mssv_pcm_processing_tests COMMAND mssv_pcm_processing_tests)
+    add_test(NAME mssv_pcm_frame_tests COMMAND mssv_pcm_frame_tests)
+    if(MSSV_ENABLE_NATIVE_OPUS)
+        add_test(NAME mssv_opus_stream_tests COMMAND mssv_opus_stream_tests)
+        add_test(NAME mssv_native_audio_pipeline_tests COMMAND mssv_native_audio_pipeline_tests)
+        add_test(NAME mssv_native_playback_session_tests COMMAND mssv_native_playback_session_tests)
+        add_test(NAME mssv_playback_reactor_tests COMMAND mssv_playback_reactor_tests)
+        add_test(NAME mssv_playback_poll_driver_tests COMMAND mssv_playback_poll_driver_tests)
+        if(MSSV_FFMPEG_EXECUTABLE)
+            add_test(NAME mssv_ffmpeg_audio_pipeline_tests COMMAND mssv_ffmpeg_audio_pipeline_tests ${MSSV_FFMPEG_EXECUTABLE})
+        endif()
+    endif()
+    add_test(
+        NAME mssv_linux_process_backend_integration_tests
+        COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture>
+    )
+
+    if(MSSV_FFMPEG_EXECUTABLE)
+        add_test(
+            NAME mssv_ffmpeg_process_integration_tests
+            COMMAND mssv_ffmpeg_process_integration_tests ${MSSV_FFMPEG_EXECUTABLE}
+        )
+    endif()
+endif()

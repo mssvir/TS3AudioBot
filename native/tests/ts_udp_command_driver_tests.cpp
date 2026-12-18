@@ -1,0 +1,1533 @@
+// Licensed under the Open Software License v. 3.0.
+#include "mssv/ts_connection_poll_set.h"
+#include "mssv/ts_connection_work_queue.h"
+#include "mssv/ts_playback_voice_sink.h"
+#include "mssv/ts_runtime_poll.h"
+#ifdef MSSV_TEST_OWNED_FFMPEG
+#include <opus.h>
+#endif
+#include <iostream>
+#include <string>
+#include <poll.h>
+#include <stdexcept>
+namespace {
+using namespace mssv::ts;
+void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+struct Fd {int fd;~Fd(){if(fd>=0)(void)::close(fd);}};
+void readable(int fd)
+{
+    pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
+}
+void loopback_init_exchange(unsigned identity_mode=0)
+{
+    using namespace std::chrono_literals;
+    using P=ReliablePoll;using I=InitInput;using S=UdpSocket::State;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"init peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"init bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"init address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0,"init open");
+    const int fd=driver.fd();
+    std::array<std::uint8_t,receive_buffer_limit> raw{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    InitAlpha wire_alpha{};
+    std::array<std::uint8_t,normal_outgoing_limit> step4_wire{};
+    std::size_t step4_size=0;
+    const auto read_step=[&](std::uint8_t step){
+        readable(peer.fd);
+        const auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,
+            reinterpret_cast<sockaddr*>(&client),&client_len);
+        expect(n>0,"init datagram");
+        const auto packet=open_init1_packet(Direction::client_to_server,
+            std::span{raw}.first(static_cast<std::size_t>(n)));
+        expect(packet&&packet->payload.size()>=5&&packet->payload[4]==step,"init step");
+        if(step==0&&identity_mode>=6)expect(packet->payload.size()==21&&
+            init_detail::get32(packet->payload.data()+5)==1&&
+            init_detail::get32(packet->payload.data()+9)<=0x7fffffffu,"owned step0 wire profile");
+        if(step==4&&identity_mode){
+            expect(static_cast<std::size_t>(n)<=step4_wire.size(),"bounded step4");
+            step4_size=static_cast<std::size_t>(n);
+            std::copy_n(raw.begin(),step4_size,step4_wire.begin());
+            const auto payload=packet->payload.subspan(init_reply_prefix_size);
+            ParsedCommandText p{};
+            expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()),
+                "clientinitiv",4,p)&&handshake_detail::decode(handshake_detail::field(p,"alpha"),wire_alpha)==wire_alpha.size(),
+                "identity-owned alpha from actual step4");
+        }
+    };
+    const auto reply=[&](std::span<const std::uint8_t> payload){
+        const auto n=seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,wire);
+        expect(n&&sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+            static_cast<ssize_t>(*n),"init response");
+        readable(fd);
+    };
+    const bool strict=identity_mode>=6;
+    if(strict)expect(!driver.begin_owned_init(driver.attempt()+1,ClientHandshakeMode::legacy,1,start,start+10s)&&
+        !driver.begin_owned_init(driver.attempt(),static_cast<ClientHandshakeMode>(99),1,start,start+10s),
+        "stale and invalid owned begin rejected");
+    if(identity_mode==7&&!modern_key_available()){
+        expect(!driver.begin_owned_init(driver.attempt(),ClientHandshakeMode::modern,1,start,start+10s)&&
+            driver.fd()<0&&!driver.ready()&&driver.attempt()==0,
+            "unavailable modern backend closes before Init1; no downgrade");
+        pollfd p{peer.fd,POLLIN,0};expect(poll(&p,1,0)==0,"no negotiation datagram sent");
+        return;
+    }
+    const bool begun=strict?driver.begin_owned_init(driver.attempt(),
+        identity_mode==7?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,1,start,start+10s):
+        driver.begin_init(1,2,start,start+10s);
+    const auto init_attempt=driver.attempt();
+    const auto interest=[&](InitState::Time now){
+        return strict?driver.init_write_interest(init_attempt,now):driver.init_write_interest(now);
+    };
+    const auto finish=[&](InitState::Time now){
+        return strict?driver.finish_init(init_attempt,now):driver.finish_init(now);
+    };
+    const auto send=[&](InitState::Time now){
+        return strict?driver.poll_init_send(init_attempt,now):driver.poll_init_send(now);
+    };
+    const auto receive=[&](InitState::Time now){
+        return strict?driver.receive_init_one(init_attempt,now,raw):driver.receive_init_one(now,raw);
+    };
+    const auto advance=[&](InitState::Time now){
+        return strict?driver.advance_init(init_attempt,3,now):driver.advance_init(3,now);
+    };
+    expect(begun&&interest(start)&&
+        !finish(start)&&driver.bootstrap_receive(raw).state==S::invalid,
+        "exclusive Init1 ownership");
+    if(strict)expect(!driver.init_write_interest(start)&&!driver.init_deadline(start)&&
+        !driver.init_deadline(init_attempt+1,start)&&
+        driver.init_deadline(init_attempt,start)==start+10s&&
+        driver.poll_init_send(start+10s)==P::failed&&
+        driver.poll_init_send(init_attempt+1,start+10s)==P::failed&&
+        !driver.check_init_time(init_attempt+1,start+10s)&&
+        !driver.close_bootstrap(init_attempt+1)&&driver.fd()==fd,
+        "untagged and stale callbacks cannot send or expire owned exchange");
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start);
+        expect(plan&&plan->phase==UdpOwnedPhase::init1&&!plan->read_interest&&plan->write_interest&&
+            plan->deadline==start+10s&&!driver.owned_bootstrap_plan(init_attempt+1,start),
+            "initial plan writes only and rejects stale attempt");
+    }
+    if(strict)expect(receive(start).transport==S::invalid&&driver.fd()==fd,
+        "owned receive disabled before actual step0 acceptance");
+    if(identity_mode==12){
+        using H=OwnedHandshakeStep;
+        expect(service_owned_handshake_io(driver,init_attempt+1,start+10s,true,true,raw,raw)==H::stale&&
+            service_owned_handshake_io(driver,init_attempt,start,false,false,raw,raw)==H::waiting&&
+            service_owned_handshake_io(driver,init_attempt,start,false,true,raw,raw)==H::progress,
+            "dispatcher services only captured ready step");
+    }else expect(send(start)==P::sent,"step0 sent");
+    read_step(0);
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start);
+        expect(plan&&plan->phase==UdpOwnedPhase::init1&&plan->read_interest&&!plan->write_interest&&
+            plan->deadline==start+1s,"sent init plan waits for input or retry");
+    }
+    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;reply(echo);
+    if(strict)expect(driver.receive_init_one(start+10s,raw).transport==S::invalid&&
+        driver.receive_init_one(init_attempt+1,start+10s,raw).transport==S::invalid&&
+        driver.fd()==fd,"stale receive leaves echo queued");
+    expect(receive(start+1s).protocol==I::accepted,"echo admitted");
+    expect(send(start+1s)==P::sent,"step2 sent");read_step(2);
+    std::array<std::uint8_t,init_challenge_size> challenge{};
+    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;reply(challenge);
+    expect(receive(start+2s).protocol==I::accepted,"challenge admitted");
+    if(strict)expect(driver.advance_init(3,start+10s).status==ChallengeStatus::invalid&&
+        driver.advance_init(init_attempt+1,3,start+10s).status==ChallengeStatus::invalid&&
+        driver.fd()==fd,"stale worker cannot expire or solve current challenge");
+    expect(advance(start+2s).status==ChallengeStatus::complete,"puzzle complete");
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start+2s);
+        expect(plan&&plan->phase==UdpOwnedPhase::identity_reply&&!plan->read_interest&&
+            !plan->write_interest,"identity work is not socket readiness");
+    }
+    const std::array<std::uint8_t,3> cmd{'a','b','c'};
+    Identity identity;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    if(identity_mode)expect(identity.import_scalar(scalar),"identity fixture");
+    if(strict)expect(!driver.prepare_init_reply(cmd,start+2s),"owned init rejects raw step4");
+    const bool prepared=identity_mode?driver.prepare_identity_reply(driver.attempt(),identity,start+2s):
+        driver.prepare_init_reply(cmd,start+2s);
+    expect(prepared&&!finish(start+2s)&&
+        send(start+2s)==P::sent,"step4 accepted");read_step(4);
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start+2s);
+        expect(plan&&plan->phase==UdpOwnedPhase::finish_init&&!plan->read_interest&&!plan->write_interest,
+            "leave negotiation datagrams queued for finish handoff");
+    }
+    const std::array<std::uint8_t,1> next{42};
+    expect(sendto(peer.fd,next.data(),next.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==1,
+        "queued next-phase input");
+    readable(fd);
+    if(strict)expect(!driver.finish_init(start+10s)&&!driver.finish_init(init_attempt+1,start+10s)&&
+        driver.fd()==fd,"stale or untagged finish cannot expire live transport");
+    expect(receive(start+3s).transport==S::invalid&&
+        finish(start+3s)&&driver.fd()==fd&&
+        !driver.begin_init(1,3,start+3s,start+10s),"handoff preserves socket");
+    if(strict){
+        const auto plan=driver.owned_bootstrap_plan(init_attempt,start+3s);
+        expect(plan&&plan->phase==UdpOwnedPhase::negotiation&&plan->read_interest&&plan->write_interest&&
+            plan->deadline==start+10s,"owned negotiation plan with due step4 retry");
+        expect(driver.bootstrap_receive(raw).state==S::invalid&&
+            driver.receive_owned_bootstrap(driver.attempt()+1,10000,raw).state==S::invalid&&
+            driver.receive_owned_bootstrap(driver.attempt(),3000,std::span{raw}.first(1)).state==S::invalid,
+            "raw, stale and short receives do not consume pending packet");
+        if(identity_mode==8){
+            expect(driver.receive_owned_bootstrap(driver.attempt(),10000,raw).state==S::failed&&driver.fd()<0,
+                "bootstrap read expiry closes transport");
+            return;
+        }
+        expect(driver.receive_owned_bootstrap(driver.attempt(),3000,raw).size==1&&raw[0]==42,
+            "owned attempt receives queued packet");
+        if(identity_mode==12){
+            expect(driver.poll_owned_init_retry(init_attempt+1,start+10s)==P::failed&&
+                driver.poll_owned_init_retry(init_attempt,start+3s)==P::sent&&
+                driver.poll_owned_init_retry(init_attempt,start+3s)==P::wait,
+                "step4 retry is attempt scoped and rate limited");
+            readable(peer.fd);
+            const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+            expect(n>0&&static_cast<std::size_t>(n)==step4_size&&
+                std::equal(raw.begin(),raw.begin()+n,step4_wire.begin()),"exact step4 retry bytes");
+            const auto retry_plan=driver.owned_bootstrap_plan(init_attempt,start+3s);
+            expect(retry_plan&&retry_plan->read_interest&&!retry_plan->write_interest&&
+                retry_plan->deadline==start+4s,"negotiation rearms retry timer");
+        }
+    }else expect(driver.bootstrap_receive(raw).size==1&&raw[0]==42,"compatibility read");
+    if(identity_mode){
+        Identity server;
+        scalar.back()=2;
+        PublicPoint pin{};
+        LegacyHandshakeFields fields{};
+        expect(server.import_scalar(scalar)&&server.public_point(pin),"legacy server fixture");
+        const auto size=server.public_der(fields.omega);
+        expect(size.has_value(),"legacy public DER");
+        fields.omega_size=*size;fields.alpha=wire_alpha;fields.beta.fill(7);
+        const auto attempt=driver.attempt();
+        const std::string_view init="clientinit client_nickname=bot";
+        const std::array<std::uint8_t,20> shared{};
+        expect(driver.bootstrap_send(next).state==S::invalid&&
+            !driver.begin_trusted(ClientHandshakeMode::legacy,0,100,wire_alpha,fields.beta,shared,init)&&
+            !driver.prepare_pending(attempt,[&](PendingSessionKeys& keys) noexcept {
+                return keys.initialize(wire_alpha,fields.beta,shared);
+            })&&!driver.prepare_legacy_from_init(attempt+1,identity,pin,fields,3000),
+            "identity-owned reply excludes external handoff");
+        expect(driver.owned_handshake_deadline(attempt)==10000&&
+            !driver.check_owned_handshake(attempt+1,10000)&&driver.fd()==fd,
+            "original deadline retained, stale timer isolated");
+        if(identity_mode==6||identity_mode==10||identity_mode==11||identity_mode==12){
+            using N=UdpNegotiationInput;
+            std::array<char,108> omega{};
+            const auto omega_size=server.public_base64(omega);
+            std::array<unsigned char,17> alpha64{},beta64{};
+            expect(omega_size&&EVP_EncodeBlock(alpha64.data(),wire_alpha.data(),10)==16&&
+                EVP_EncodeBlock(beta64.data(),fields.beta.data(),10)==16,"wire field fixtures");
+            const std::string command=std::string("initivexpand alpha=")+
+                reinterpret_cast<const char*>(alpha64.data())+" beta="+
+                reinterpret_cast<const char*>(beta64.data())+" omega="+
+                std::string(omega.data(),*omega_size);
+            std::array<std::uint8_t,receive_buffer_limit> scratch{};
+            LegacyHandshakeFields decoded{};
+            ModernHandshakeFields other{};
+            const auto n=seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+                {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},wire);
+            expect(n&&sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+                static_cast<ssize_t>(*n),"negotiation wire fixture");
+            readable(fd);
+            expect(driver.receive_owned_negotiation(attempt+1,10000,raw,scratch,decoded)==N::stale&&
+                driver.receive_owned_negotiation(attempt,3000,raw,scratch,other)==N::invalid&&
+                driver.receive_owned_negotiation(attempt,3000,raw,raw,decoded)==N::invalid,
+                "stale mode and alias do not consume candidate");
+            if(identity_mode==12){
+                expect(service_owned_handshake_io(driver,attempt,start+3s,true,false,raw,scratch)==
+                    OwnedHandshakeStep::progress&&!driver.ready(),"dispatcher admits owned candidate");
+                expect(driver.poll_owned_init_retry(attempt,start+3s)==P::failed&&driver.fd()==fd,
+                    "candidate stops step4 retries");
+            }else expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
+                decoded.alpha==wire_alpha&&decoded.beta==fields.beta&&decoded.omega==fields.omega&&
+                !driver.ready(),"decode actual UDP candidate without readiness");
+            expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::invalid&&
+                decoded.omega_size==0,"candidate closes initial receive lane");
+            expect(!driver.prepare_owned_negotiation(attempt,3000,identity,pin,0)&&
+                !driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                !driver.initial_ack_schedule(attempt+1,3000)&&
+                driver.poll_initial_ack(attempt+1,10000)==P::failed&&driver.fd()==fd,
+                "key prep waits for ACK, stale ACK cannot close");
+            const auto ack_plan=driver.owned_bootstrap_plan(attempt,start+3s);
+            expect(ack_plan&&ack_plan->phase==UdpOwnedPhase::initial_ack&&ack_plan->write_interest,
+                "initial ACK plan requests writable readiness");
+            const auto ack_schedule=driver.initial_ack_schedule(attempt,3000);
+            expect(ack_schedule&&ack_schedule->write_interest&&ack_schedule->deadline_ms==10000,
+                "initial ACK deadline retained");
+            if(identity_mode==12)expect(service_owned_handshake_io(driver,attempt,start+3s,false,true,
+                raw,scratch)==OwnedHandshakeStep::progress,"dispatcher commits initial ACK");
+            else expect(driver.poll_initial_ack(attempt,3000)==P::sent,"initial ACK sent");
+            expect(driver.poll_initial_ack(attempt,3000)==P::idle,"exactly one bootstrap ACK");
+            readable(peer.fd);
+            const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
+            expect(ack>0,"initial ACK wire");
+            const auto ack_view=open_bootstrap_packet(Direction::client_to_server,
+                std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
+            expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.packet_id==0&&
+                ack_view->header.client_id==0&&ack_view->size==2&&read_be16(scratch.data())==0,
+                "initial ACK uses public bootstrap key and correct counter");
+            if(identity_mode==11){
+                const auto initial_ack=raw;
+                const auto repeat=[&](std::span<const std::uint8_t> packet){
+                    expect(sendto(peer.fd,packet.data(),packet.size(),0,
+                        reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(packet.size()),
+                        "repeat initial packet");
+                    readable(fd);
+                };
+                auto changed=wire;changed[0]^=1;
+                repeat(std::span{changed}.first(*n));
+                expect(driver.receive_initial_retry(attempt,3001,raw)==N::ignored&&
+                    driver.poll_initial_ack(attempt,3001)==P::idle,"modified packet cannot request retry");
+                repeat(std::span{wire}.first(*n));repeat(std::span{wire}.first(*n));
+                expect(driver.receive_initial_retry(attempt+1,10000,raw)==N::stale&&
+                    driver.receive_initial_retry(attempt,3001,std::span{raw}.first(1))==N::invalid&&
+                    driver.receive_initial_retry(attempt,3001,raw)==N::duplicate&&
+                    driver.receive_initial_retry(attempt,3001,raw)==N::duplicate,
+                    "exact duplicate retry coalesced; invalid calls leave input queued");
+                const auto retry=driver.initial_ack_schedule(attempt,3001);
+                expect(retry&&!retry->write_interest&&retry->deadline_ms==4000&&
+                    driver.poll_initial_ack(attempt,3999)==P::wait&&
+                    driver.poll_initial_ack(attempt,4000)==P::sent&&
+                    driver.poll_initial_ack(attempt,4000)==P::idle,"rate limited retry");
+                readable(peer.fd);
+                const auto count=recv(peer.fd,raw.data(),raw.size(),0);
+                expect(count==ack&&count>0&&std::equal(raw.begin(),raw.begin()+count,initial_ack.begin()),
+                    "retry preserves exact ACK bytes and ID");
+                expect(driver.prepare_owned_negotiation(attempt,4000,identity,pin,0)&&
+                    driver.activate_prepared(attempt,4000,20000,init)==1,
+                    "retransmit does not consume another counter");
+                expect(driver.close(1),"retry session close");
+                return;
+            }
+        }
+        if(identity_mode==9){
+            expect(!driver.prepare_owned_negotiation(attempt,3000,identity,pin,0)&&
+                !driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                !driver.activate_prepared(attempt,3000,10000,init)&&driver.fd()==fd,
+                "owned mode requires an admitted and acknowledged candidate");
+        }else if(identity_mode==10){
+            fields.beta[0]^=1;
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
+                "substituted beta after ACK closes attempt");
+        }else if(identity_mode==7){
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
+                "configured modern profile refuses legacy negotiation and closes");
+        }else if(identity_mode==3){
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,10000)&&driver.fd()<0,
+                "key negotiation cannot outlive Init1 deadline");
+        }else if(identity_mode==4){
+            expect(driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&
+                !driver.activate_prepared(attempt,10000,20000,init)&&driver.fd()<0,
+                "pending activation cannot extend Init1 deadline");
+        }else if(identity_mode==5){
+            expect(!driver.check_owned_handshake(attempt,2999)&&driver.fd()<0,
+                "post-Init1 clock rollback closes endpoint");
+        }else if(identity_mode==2){
+            fields.alpha[0]^=1;
+            expect(!driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000)&&driver.fd()<0,
+                "wrong echoed alpha closes endpoint");
+        }else{
+            if(strict){
+                const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
+                expect(plan&&plan->phase==UdpOwnedPhase::prepare_keys&&!plan->write_interest,
+                    "key preparation is owner work");
+            }
+            bool keys=false;
+            if(identity_mode==12){
+                using H=OwnedHandshakeStep;
+                expect(service_owned_handshake_io(driver,attempt,start+3s,true,true,raw,raw)==H::needs_work&&
+                    service_owned_handshake_work(driver,attempt+1,start+10s,identity,pin,0,init,3)==H::stale,
+                    "dispatcher separates work from network and rejects stale jobs");
+                keys=service_owned_handshake_work(driver,attempt,start+3s,identity,pin,0,init,3)==H::progress;
+            }else keys=strict?driver.prepare_owned_negotiation(attempt,3000,identity,pin,0):
+                driver.prepare_legacy_from_init(attempt,identity,pin,fields,3000);
+            if(strict){
+                const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
+                expect(plan&&plan->phase==UdpOwnedPhase::activate,"prepared key activation plan");
+            }
+            expect(keys,"key preparation succeeded");
+            const bool activated=identity_mode==12?
+                service_owned_handshake_work(driver,attempt,start+3s,identity,pin,0,init,3)==
+                    OwnedHandshakeStep::activated:
+                driver.activate_prepared(attempt,3000,20000,init)==1;
+            expect(activated&&!driver.ready()&&
+                !driver.read_interest(1)&&!driver.owned_bootstrap_plan(attempt,start+3s)&&
+                driver.schedule(1,3000)&&driver.schedule(1,3000)->deadline_ms==10000&&
+                driver.poll_send(1,3001)==P::sent&&driver.read_interest(1),
+                "legacy negotiation uses emitted alpha; reads enabled only after send");
+            readable(peer.fd);
+            const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+            PublicPoint client_point{};SharedSecret secret{};
+            CryptoMaterial material;
+            expect(n>0&&identity.public_point(client_point)&&server.legacy_shared_secret(client_point,secret)&&
+                material.initialize(wire_alpha,fields.beta,secret),"server reference key");
+            const auto opened=open_encrypted_packet(material,Direction::client_to_server,0,
+                std::span{raw}.first(static_cast<std::size_t>(n)),wire);
+            expect(opened&&opened->header.packet_id==1&&opened->header.type==Type::command,
+                "clientinit uses reference negotiated key");
+            if(identity_mode==6||identity_mode==12){
+                std::array<std::uint8_t,receive_buffer_limit> scratch{};
+                const std::string_view confirm="initserver aclid=7";
+                const auto send_confirm=[&](std::uint16_t id){
+                    const auto size=seal_encrypted_packet(material,Direction::server_to_client,
+                        Header{id,0,Type::command,0},Sequence{id,0},
+                        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},wire);
+                    expect(size&&sendto(peer.fd,wire.data(),*size,0,
+                        reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(*size),
+                        "encrypted confirmation wire");
+                    readable(fd);
+                };
+                send_confirm(0);
+                expect(driver.receive_one(1,3002,raw,scratch)==UdpCommandInput::ignored&&!driver.ready(),
+                    "consumed bootstrap command ID cannot confirm");
+                send_confirm(1);
+                expect(driver.receive_one(1,3003,raw,scratch)==UdpCommandInput::admitted,
+                    "session command ID continues at one");
+                std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+                std::array<std::uint8_t,command_text_limit> text{};
+                expect(driver.take(1,3003,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+                    driver.ready()&&driver.poll_send(1,3003)==P::sent,"ordered confirmation and ACK");
+                readable(peer.fd);
+                const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
+                expect(ack>0,"session ACK wire");
+                const auto decoded=open_encrypted_packet(material,Direction::client_to_server,0,
+                    std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
+                expect(decoded&&decoded->header.type==Type::ack&&decoded->header.packet_id==1&&
+                    decoded->header.client_id==7&&decoded->size==2&&read_be16(scratch.data())==1,
+                    "encrypted ACK counter continues at one");
+            }
+            expect(driver.close(1),"legacy identity session close");
+        }
+    }
+    driver.close_bootstrap();
+    expect(driver.fd()==-1&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
+        driver.begin_init(1,4,start,start+1s)&&driver.poll_init_send(start+1s)==P::failed&&
+        driver.fd()==-1,"terminal deadline closes bootstrap");
+}
+void stale_init_after_reopen()
+{
+    using namespace std::chrono_literals;
+    const InitState::Time now{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"reopen peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"reopen bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"reopen address");
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    std::array<char,64> body{};
+    std::array<std::uint8_t,receive_buffer_limit> raw{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(endpoint,len)==0&&driver.begin_owned_init(1,ClientHandshakeMode::legacy,1,now,now+1s)&&
+        driver.close_bootstrap(1)&&driver.open(endpoint,len)==0&&
+        driver.begin_owned_init(2,ClientHandshakeMode::legacy,2,now,now+2s),"fresh attempt after close");
+    expect(!driver.close_bootstrap(1)&&!driver.check_init_time(1,now+2s)&&
+        driver.poll_init_send(1,now+2s)==ReliablePoll::failed&&
+        driver.receive_init_one(1,now+2s,raw).transport==UdpSocket::State::invalid&&
+        driver.advance_init(1,1,now+2s).status==ChallengeStatus::invalid&&
+        !driver.finish_init(1,now+2s)&&driver.attempt()==2&&
+        driver.init_phase()==InitPhase::waiting_echo,"old attempt events do not touch replacement");
+    expect(driver.check_init_time(2,now+1s)&&!driver.check_init_time(2,now+2s)&&driver.fd()<0,
+        "current timer closes without socket readiness");
+    pollfd p{peer.fd,POLLIN,0};expect(poll(&p,1,0)==0,"timer and stale callbacks send nothing");
+}
+void owned_connection_lifecycle()
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"owner peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"owner bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"owner address");
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"owner identity");
+    scalar.back()=2;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"owner independent pin");
+    std::array<char,64> body{};
+    OwnedConnection<2,2> owner(identity,pin,body);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    const std::string_view init="clientinit client_nickname=bot";
+    expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,1,start,start+1s,"notclientinit"),
+        "owner validates config before opening");
+    const auto first=owner.start(endpoint,len,ClientHandshakeMode::legacy,1,start,start+1s,init);
+    expect(first==1&&!owner.ready()&&owner.plan(1,start)&&
+        owner.plan(1,start)->phase==OwnedConnectionPhase::bootstrap&&
+        owner.plan(1,start)->write_interest&&!owner.plan(1,start)->needs_work,
+        "owner bootstrap plan");
+    expect(owner.service_io(1,start,false,false,raw,scratch).step==H::waiting&&
+        owner.service_io(1,start,false,true,raw,scratch).step==H::progress,
+        "owner sends only on readiness");
+    readable(peer.fd);
+    const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(n>0&&open_init1_packet(Direction::client_to_server,
+        std::span{raw}.first(static_cast<std::size_t>(n))),"owner actual initial wire");
+    expect(owner.service_io(1,start+1s,false,false,raw,scratch).step==H::failed&&
+        owner.attempt()==0&&!owner.plan(1,start+1s),"owner independent timeout");
+    expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+1s,start+2s,init)==2&&
+        owner.service_io(1,start+2s,true,true,raw,scratch).step==H::stale&&
+        !owner.stop(1)&&owner.attempt()==2,"owner isolates replacement attempt");
+    std::stop_source cancellation;cancellation.request_stop();
+    expect(owner.service_work(2,start+1s,0,3,cancellation.get_token())==H::failed&&
+        owner.attempt()==0,"cancel current owner attempt");
+}
+void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;using I=UdpCommandInput;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"confirmation peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"confirmation bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"confirmation address");
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"confirmation identity");
+    scalar.back()=2;PublicPoint pin{},client_point{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin)&&identity.public_point(client_point),
+        "confirmation independent peer pin");
+    std::array<char,64> body{};
+    OwnedConnection<2,2> owner(identity,pin,body);
+    std::string init="clientinit client_nickname=bot";
+    ReconnectConfig reconnect_config;
+    OwnedReconnect<2,2> reconnect(owner,reconnect_config);
+    ConnectionPollSet<1,2,2> poll_set;
+    const auto handle=poll_set.attach(reconnect);
+    expect(handle.has_value(),"confirmation poll registration");
+    const ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,start+10s,init};
+    expect(reconnect.start(start,launch)&&reconnect.transport_attempt()==1,"confirmation start");
+    init.assign("clientinit client_nickname=changed");
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    const auto receive_peer=[&](){
+        readable(peer.fd);
+        const auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,
+            reinterpret_cast<sockaddr*>(&client),&client_len);
+        expect(n>0,"owner peer receives");
+        return std::span{raw}.first(static_cast<std::size_t>(n));
+    };
+    const auto send_peer=[&](std::span<const std::uint8_t> bytes){
+        expect(sendto(peer.fd,bytes.data(),bytes.size(),0,
+            reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(bytes.size()),
+            "owner peer sends");
+        const auto plan=owner.plan(1,start+2s);
+        expect(plan.has_value(),"owner endpoint still planned");readable(plan->fd);
+    };
+    const auto init_reply=[&](std::span<const std::uint8_t> payload){
+        const auto n=seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,wire);
+        expect(n.has_value(),"owner init wire");send_peer(std::span{wire}.first(*n));
+    };
+    const auto io=[&](InitState::Time now,bool read,bool write){
+        return owner.service_io(1,now,read,write,raw,scratch).step;
+    };
+    std::optional<ConnectionPollSet<1,2,2>::WorkLease> old_lease;
+    const auto work=[&](InitState::Time now){
+        const auto round=poll_set.wait(now,0);
+        expect(!round.error&&round.count==1&&
+            poll_set.dispatch_one(round.items[0],now,raw,scratch).kind==ConnectionDispatchKind::work,
+            "confirmation work requested");
+        const auto lease=poll_set.acquire_work(round.items[0],now);
+        expect(lease.has_value()&&!poll_set.current(round.items[0],now)&&
+            !poll_set.acquire_work(round.items[0],now)&&!poll_set.detach(*handle),
+            "confirmation exclusive work lease");
+        expect(poll_set.dispatch_one(round.items[0],now,raw,scratch).kind==ConnectionDispatchKind::stale&&
+            poll_set.wait(now,0).count==0,"confirmation leased bot not polled or dispatched");
+        if(old_lease)expect(!poll_set.release_work(*old_lease),"confirmation stale lease rejected");
+        const auto result=lease->run(now,0,3);
+        expect(poll_set.release_work(*lease)&&!poll_set.release_work(*lease),
+            "confirmation one-shot lease return");
+        old_lease=lease;return result;
+    };
+    expect(io(start,false,true)==H::progress,"owner step0");
+    auto packet=open_init1_packet(Direction::client_to_server,receive_peer());
+    expect(packet&&packet->payload.size()>=5&&packet->payload[4]==0,"owner step0 wire");
+    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;init_reply(echo);
+    expect(io(start+1s,true,false)==H::progress&&io(start+1s,false,true)==H::progress,"owner step2");
+    packet=open_init1_packet(Direction::client_to_server,receive_peer());
+    expect(packet&&packet->payload.size()>=5&&packet->payload[4]==2,"owner step2 wire");
+    std::array<std::uint8_t,init_challenge_size> challenge{};
+    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;init_reply(challenge);
+    expect(io(start+2s,true,false)==H::progress&&owner.plan(1,start+2s)->needs_work&&
+        io(start+2s,true,true)==H::needs_work&&work(start+2s)==H::progress&&
+        work(start+2s)==H::progress&&io(start+2s,false,true)==H::progress,"owner solve and identity");
+    packet=open_init1_packet(Direction::client_to_server,receive_peer());
+    expect(packet&&packet->payload.size()>init_reply_prefix_size&&packet->payload[4]==4,"owner step4 wire");
+    const auto command=packet->payload.subspan(init_reply_prefix_size);
+    ParsedCommandText parsed{};InitAlpha alpha{},beta{};beta.fill(7);
+    expect(handshake_detail::parse(std::string_view(reinterpret_cast<const char*>(command.data()),command.size()),
+        "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
+        "owner actual alpha");
+    // Simulate saturated admission before handing work to the queue.
+    // The pending work remains visible, but cannot force a zero-time poll.
+    const auto wait_begin=InitState::Clock::now();
+    const auto saturated=poll_set.wait(start+2s,20,-1,false);
+    expect(!saturated.error&&saturated.count==1&&saturated.items[0].plan.transport&&
+        saturated.items[0].plan.transport->needs_work&&saturated.items[0].revents==0&&
+        InitState::Clock::now()-wait_begin>=10ms,"saturated work does not spin poll");
+    using Queue=ConnectionWorkQueue<1,1,1,2,2>;
+    Queue::ClockSample sample{start+2s,0};
+    Queue queue(poll_set,[](void* context) noexcept {
+        return *static_cast<const Queue::ClockSample*>(context);
+    },&sample);
+    const auto async_work=[&](){
+        const auto round=queue.wait(start+2s,0);
+        expect(!round.error&&round.count==1&&queue.can_submit(),"worker admission round");
+        using A=Queue::WorkAdmission;
+        using K=ConnectionDispatchKind;
+        const auto invalid=queue.dispatch_one(round.items[0],start+2s,0,raw,scratch);
+        expect(invalid.connection.kind==K::work&&invalid.admission==A::invalid_budget&&
+            !invalid.connection.io&&queue.can_submit()&&queue.outstanding()==0&&
+            poll_set.current(round.items[0],start+2s),"invalid work budget retains ownership");
+        const auto admitted=queue.dispatch_one(round.items[0],start+2s,3,raw,scratch);
+        expect(admitted.connection.kind==K::work&&admitted.admission==A::submitted&&
+            !admitted.connection.io&&queue.outstanding()==1&&
+            !queue.can_submit()&&!queue.submit(round.items[0],start+2s,3)&&
+            !poll_set.detach(*handle),"worker exclusive admission and backpressure");
+        const auto stale=queue.dispatch_one(round.items[0],start+2s,3,raw,scratch);
+        expect(stale.connection.kind==K::stale&&stale.admission==A::not_requested&&
+            queue.outstanding()==1,"leased snapshot cannot dispatch or admit again");
+        const auto waiting=queue.wait(start+2s,1000);
+        expect(!waiting.error&&waiting.count==0&&(waiting.worker_events&POLLIN)&&!waiting.control_events,
+            "leased bot omitted and completion wakes poll");
+        std::array<std::uint8_t,16> leased_assembled{},leased_text{};
+        std::array<char,64> leased_request{};
+        expect(poll_set.take(*handle,1,1,start+2s,Type::command,leased_assembled,leased_text).status==
+            SessionGateOutput::invalid&&poll_set.request(*handle,1,1,start+2s,"whoami",{},42,5000,
+            leased_request).status==TrackedSendStatus::not_ready&&
+            !poll_set.recover(*handle,1)&&!poll_set.confirm(*handle,1,start+2s)&&
+            !poll_set.stop(*handle,1)&&!poll_set.fail(*handle,1,ReconnectReason::timeout,start+2s),
+            "leased application and lifecycle operations refused");
+        const auto completed=queue.collect();
+        expect(completed.wake_ok&&completed.count==1&&completed.items[0].released&&
+            completed.items[0].handle==*handle&&completed.items[0].epoch==1&&completed.items[0].attempt==1&&
+            completed.items[0].state==mssv::WorkerCompletionState::finished&&completed.items[0].step&&
+            queue.outstanding()==0&&queue.collect().count==0,"collect and return ownership");
+        return *completed.items[0].step;
+    };
+    expect(async_work()==H::progress,"owner finish Init1 via worker");
+    std::array<char,108> omega{};
+    std::array<unsigned char,17> a64{},b64{};
+    const auto omega_size=server.public_base64(omega);
+    expect(omega_size&&EVP_EncodeBlock(a64.data(),alpha.data(),10)==16&&
+        EVP_EncodeBlock(b64.data(),beta.data(),10)==16,"owner negotiation fixture");
+    const std::string negotiation=std::string("initivexpand alpha=")+
+        reinterpret_cast<const char*>(a64.data())+" beta="+reinterpret_cast<const char*>(b64.data())+
+        " omega="+std::string(omega.data(),*omega_size);
+    auto n=seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+        {reinterpret_cast<const std::uint8_t*>(negotiation.data()),negotiation.size()},wire);
+    expect(n.has_value(),"owner candidate wire");send_peer(std::span{wire}.first(*n));
+    expect(io(start+2s,true,false)==H::progress&&io(start+2s,false,true)==H::progress,"owner negotiation ACK");
+    const auto ack=open_bootstrap_packet(Direction::client_to_server,receive_peer(),scratch);
+    expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==0&&ack->size==2&&
+        read_be16(scratch.data())==0,"owner initial ACK");
+    expect(async_work()==H::progress&&async_work()==H::activated&&
+        owner.plan(1,start+2s)->phase==OwnedConnectionPhase::confirming&&!owner.ready()&&
+        !owner.plan(1,start+2s)->read_interest,"owner activated but not confirmed");
+    expect(io(start+2s,false,true)==H::progress,"owner clientinit");
+    SharedSecret secret{};CryptoMaterial material;
+    expect(server.legacy_shared_secret(client_point,secret)&&material.initialize(alpha,beta,secret),
+        "owner independent negotiated material");
+    const auto clientinit_wire=receive_peer();
+    const auto clientinit_size=clientinit_wire.size();
+    std::array<std::uint8_t,normal_outgoing_limit> original_clientinit{};
+    expect(clientinit_size<=original_clientinit.size(),"owner clientinit wire bound");
+    std::copy(clientinit_wire.begin(),clientinit_wire.end(),original_clientinit.begin());
+    const auto clientinit=open_encrypted_packet(material,Direction::client_to_server,0,clientinit_wire,scratch);
+    expect(clientinit&&clientinit->header.packet_id==1&&
+        std::string_view(reinterpret_cast<const char*>(scratch.data()),clientinit->size)=="clientinit client_nickname=bot",
+        "owner retained original clientinit copy");
+    const std::string_view confirm="initserver aclid=7";
+    n=seal_encrypted_packet(material,Direction::server_to_client,Header{1,0,Type::command,0},Sequence{1,0},
+        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},wire);
+    expect(n.has_value(),"owner confirmation wire");send_peer(std::span{wire}.first(*n));
+    const auto before_retry=start+3s-1ms;
+    const auto received=owner.service_io(1,before_retry,true,false,raw,scratch);
+    expect(received.step==H::progress&&received.input==I::admitted&&!owner.ready(),"owner queued confirmation");
+    sample.steady=before_retry;
+    const auto iteration=queue.run_once(100,3,raw,scratch);
+    const auto& command_round=iteration.polled;
+    expect(!iteration.error&&iteration.count==1&&iteration.completed.count==0&&
+        !command_round.error&&command_round.count==1&&
+        command_round.items[0].plan.transport&&command_round.items[0].plan.transport->normal_command&&
+        !command_round.items[0].plan.transport->low_command,"ordered confirmation wakes owner");
+    const auto& dispatch=iteration.dispatched[0];
+    expect(dispatch.connection.kind==ConnectionDispatchKind::command&&
+        dispatch.connection.normal_command&&!dispatch.connection.low_command&&
+        !dispatch.connection.io&&dispatch.admission==Queue::WorkAdmission::not_requested,
+        "queued command dispatched without new socket receive");
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    expect(poll_set.take(*handle,2,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
+        poll_set.take(*handle,1,2,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
+        !owner.ready(),"stale application identities cannot consume confirmation");
+    struct SeenCommands {std::size_t confirmed=0,normal=0,low=0;bool valid=true;};
+    SeenCommands seen{};
+    const auto sink=[](void* context,Type lane,const CommandSessionMessage& m,std::string_view wire) noexcept {
+        auto& seen=*static_cast<SeenCommands*>(context);
+        if(m.status==SessionGateOutput::confirmed){
+            ++seen.confirmed;seen.valid=seen.valid&&lane==Type::command&&wire=="initserver aclid=7";
+        }else if(m.status==SessionGateOutput::application){
+            if(lane==Type::command){++seen.normal;seen.valid=seen.valid&&wire=="notifycliententerview clid=8";}
+            else{++seen.low;seen.valid=seen.valid&&wire=="notifyclientleftview clid=8";}
+        }else seen.valid=false;
+        return true;
+    };
+    using D=Queue::DrainStatus;
+    // The earlier stale identity calls did not advance either clock.
+    expect(queue.drain_commands(command_round.items[0],0,assembled,text,sink,&seen).status==D::invalid&&
+        queue.drain_commands(command_round.items[0],1,assembled,assembled,sink,&seen).status==D::invalid&&
+        !owner.ready()&&seen.confirmed==0,"invalid command drain leaves confirmation queued");
+    auto stale_item=command_round.items[0];++stale_item.plan.epoch;
+    expect(queue.drain_commands(stale_item,1,assembled,text,sink,&seen).status==D::stale&&
+        !owner.ready(),"stale drain leaves confirmation queued");
+    const auto drained=queue.drain_commands(command_round.items[0],2,assembled,text,sink,&seen);
+    expect(drained.status==D::confirmed&&drained.count==1&&seen.confirmed==1&&seen.valid&&
+        owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected&&
+        !owner.plan(1,start+3s)->normal_command,
+        "owner confirms only after authenticated ordered initserver");
+    // The peer has not ACKed clientinit. At exactly +1000 ms the
+    // reliable sender must retry its original ciphertext before the new ACK.
+    expect(io(start+3s,false,true)==H::progress,"owner due clientinit retry");
+    const auto retry_wire=receive_peer();
+    expect(retry_wire.size()==clientinit_size&&
+        std::equal(retry_wire.begin(),retry_wire.end(),original_clientinit.begin()),
+        "owner exact clientinit retry before confirmation ACK");
+    expect(io(start+3s,false,true)==H::progress,"owner confirmation ACK");
+    const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
+    expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
+        read_be16(scratch.data())==1,"owner ACK counter handoff");
+    std::array<char,normal_outgoing_limit> command_buffer{};
+    const std::array<std::uint8_t,3> audio{0xaa,0xbb,0xcc};
+    using V=VoiceStageStatus;
+    expect(poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::not_ready,
+        "voice waits for owner lifecycle confirmation");
+    expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
+        TrackedSendStatus::not_ready&&!poll_set.confirm(*handle,2,start+3s)&&
+        poll_set.confirm(*handle,1,start+3s),"confirmation lifecycle gates application requests");
+    expect(poll_set.request(*handle,1,2,start+3s,"whoami",{},42,5000,command_buffer).status==
+        TrackedSendStatus::not_ready,"stale application request refused");
+    // Authenticated normal and low lanes can both contain queued records.
+    const auto notification=[&](Type lane,std::uint16_t id,std::string_view value){
+        const auto size=seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,lane,0},Sequence{id,0},
+            {reinterpret_cast<const std::uint8_t*>(value.data()),value.size()},wire);
+        expect(size.has_value(),"notification wire");send_peer(std::span{wire}.first(*size));
+        expect(owner.service_io(1,start+3s,true,false,raw,scratch).input==I::admitted,"notification admitted");
+    };
+    notification(Type::command,2,"notifycliententerview clid=8");
+    notification(Type::command_low,0,"notifyclientleftview clid=8");
+    sample.steady=start+3s;
+    const auto ready_round=queue.run_once(0,3,raw,scratch);
+    expect(!ready_round.error&&ready_round.count==1&&
+        ready_round.dispatched[0].connection.kind==ConnectionDispatchKind::command&&
+        ready_round.dispatched[0].connection.normal_command&&ready_round.dispatched[0].connection.low_command,
+        "both authenticated lanes are ready");
+    const auto first_drain=queue.drain_commands(ready_round.polled.items[0],1,assembled,text,sink,&seen);
+    expect(first_drain.status==D::budget_exhausted&&first_drain.count==1&&
+        seen.normal==1&&seen.low==0&&seen.valid,"bounded normal drain");
+    const auto second_drain=queue.drain_commands(ready_round.polled.items[0],2,assembled,text,sink,&seen);
+    expect(second_drain.status==D::idle&&second_drain.count==1&&
+        seen.normal==1&&seen.low==1&&seen.valid,"low drain and no duplicate delivery");
+    // Both authenticated notifications require ACKs. Drain these before
+    // trying to stage another application request or voice packet.
+    expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
+        TrackedSendStatus::busy&&
+        poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::busy,
+        "queued ACKs retain priority");
+    // Exercise the playback reactor's held-packet contract against
+    // the real confirmed session, not a mock transport.
+    struct AudioFixture {
+        using Packet=mssv::NativePlaybackSession::Packet;
+        using Step=mssv::NativePlaybackSession::Step;
+        using Action=mssv::NativePlaybackSession::Action;
+        unsigned ticks=0;
+        void pause() noexcept {}
+        void resume() noexcept {}
+        Step tick(std::uint64_t now,Packet& packet) noexcept
+        {
+            Step step{};
+            if(ticks++){step.action=Action::completed;return step;}
+            packet.size=3;packet.bytes[0]=0xaa;packet.bytes[1]=0xbb;packet.bytes[2]=0xcc;
+            step.action=Action::packet;step.deadline_ns=now+20'000'000;return step;
+        }
+    } player;
+    using AudioSink=PlaybackVoiceSink<Queue::PollSet>;
+    using AudioReactor=mssv::PlaybackReactor<AudioFixture,1>;
+    AudioSink audio_sink(poll_set,*handle,1,1,VoiceCodec::opus_music,
+        [](void* context) noexcept {return *static_cast<InitState::Time*>(context);},&sample.steady);
+    AudioReactor audio_reactor;
+    const auto audio_token=audio_reactor.attach(player,audio_sink);
+    constexpr std::uint64_t audio_now=3'000'000'000;
+    expect(audio_token&&audio_reactor.run_ready(audio_now)&&
+        audio_reactor.interest(*audio_token)->state==AudioReactor::State::blocked&&
+        audio_reactor.interest(*audio_token)->write_fd==-1&&player.ticks==1,
+        "playback holds audio behind queued ACKs without polling UDP writability");
+    expect(audio_reactor.run_ready(audio_now)&&player.ticks==1,
+        "blocked playback does not decode another packet");
+    expect(io(start+3s,false,true)==H::progress,"normal notification ACK");
+    const auto normal_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
+    expect(normal_ack&&normal_ack->header.type==Type::ack&&normal_ack->header.packet_id==2&&
+        normal_ack->size==2&&read_be16(scratch.data())==2,"normal notification ACK wire");
+    expect(audio_reactor.notify_writable(*audio_token,-1)&&audio_reactor.run_ready(audio_now)&&
+        audio_reactor.interest(*audio_token)->state==AudioReactor::State::blocked&&player.ticks==1,
+        "first ACK progress cannot bypass the second queued ACK");
+    expect(io(start+3s,false,true)==H::progress,"low notification ACK");
+    const auto low_ack=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    expect(low_ack&&low_ack->header.type==Type::ack_low&&low_ack->payload.size()==2&&
+        read_be16(low_ack->payload.data())==0,"low notification ACK wire");
+    expect(poll_set.stage_voice(*handle,2,1,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
+        poll_set.stage_voice(*handle,1,2,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
+        poll_set.stage_voice(*handle,1,1,start+3s,static_cast<VoiceCodec>(127),audio)==V::rejected,
+        "voice rejects stale identities and invalid codec");
+    expect(audio_reactor.notify_writable(*audio_token,-1)&&audio_reactor.run_ready(audio_now)&&
+        audio_reactor.interest(*audio_token)->state==AudioReactor::State::active&&player.ticks==1&&
+        poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::busy,
+        "playback transfers exactly one held packet into the sole pending slot");
+    expect(audio_reactor.run_ready(audio_now+1)&&player.ticks==1,
+        "no catch-up packet after delayed acceptance");
+    expect(io(start+3s,false,true)==H::progress,"voice datagram sent");
+    const auto voice=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    expect(voice&&voice->header.type==Type::voice&&voice->header.packet_id==0&&
+        voice->header.client_id==7&&voice->payload.size()==audio.size()+3&&
+        read_be16(voice->payload.data())==0&&voice->payload[2]==5&&
+        std::equal(audio.begin(),audio.end(),voice->payload.begin()+3),"voice wire through owned connection");
+    expect(audio_reactor.run_ready(audio_now+20'000'000)&&
+        audio_reactor.outcome(*audio_token)->state==AudioReactor::State::completed&&
+        audio_reactor.detach(*audio_token),"playback completes and detaches");
+    // Whisper shares the confirmed owner/ACK/pending-slot gate, but has
+    // an independent wire sequence and explicit target format.
+    std::array<std::uint64_t,1> channels{0x0102030405060708ULL};
+    std::array<std::uint16_t,1> clients{0x1234};
+    const auto now=sample.steady;
+    expect(poll_set.stage_whisper(*handle,2,1,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
+        poll_set.stage_whisper(*handle,1,2,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
+        poll_set.stage_whisper(*handle,1,1,now,VoiceCodec::opus_music,{},{},audio)==V::rejected,
+        "whisper refuses stale identity and empty destinations");
+    const std::array<std::uint16_t,256> too_many_clients{};
+    expect(!WhisperDestination::copy({}, {})&&!WhisperDestination::copy({},too_many_clients),
+        "whisper binding rejects empty and overflowing target lists");
+    auto destination=WhisperDestination::copy(channels,clients);
+    expect(destination.has_value(),"whisper binding owns its target lists");
+    channels[0]=99;
+    clients[0]=98;
+    const auto voice_clock=[](void* context) noexcept {return *static_cast<InitState::Time*>(context);};
+    PlaybackVoiceSink<Queue::PollSet,WhisperDestination> whisper_sink(poll_set,*handle,1,1,
+        VoiceCodec::opus_music,std::move(*destination),voice_clock,&sample.steady);
+    PlaybackVoiceSink<Queue::PollSet,GroupWhisperDestination> group_sink(poll_set,*handle,1,1,
+        VoiceCodec::opus_music,{WhisperGroupType::server_group,WhisperGroupTarget::current_channel,9},
+        voice_clock,&sample.steady);
+    expect(whisper_sink.send(audio)==AudioSink::Result::accepted&&
+        poll_set.stage_voice(*handle,1,1,now,VoiceCodec::opus_music,audio)==V::busy,
+        "targeted whisper shares single pending slot");
+    AudioFixture group_player;
+    AudioReactor group_reactor;
+    const auto group_token=group_reactor.attach(group_player,group_sink);
+    expect(group_token&&group_reactor.run_ready(audio_now)&&
+        group_reactor.interest(*group_token)->state==AudioReactor::State::blocked&&
+        group_reactor.interest(*group_token)->write_fd==-1&&group_player.ticks==1,
+        "group playback retains audio behind targeted whisper");
+    const auto sent_round=queue.run_once(0,3,raw,scratch);
+    expect(!sent_round.error&&sent_round.count==1,"targeted whisper owner iteration");
+    const auto& sent_item=sent_round.polled.items[0];
+    const auto& sent_dispatch=sent_round.dispatched[0].connection;
+    expect(sent_dispatch.kind==ConnectionDispatchKind::io&&sent_dispatch.io&&
+        sent_dispatch.io->datagram_sent,"targeted whisper datagram accepted by UDP");
+    const auto targeted=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    const std::array<std::uint8_t,18> targeted_bytes{0,0,5,1,1,1,2,3,4,5,6,7,8,0x12,0x34,0xaa,0xbb,0xcc};
+    expect(targeted&&targeted->header.type==Type::voice_whisper&&targeted->header.packet_id==0&&
+        targeted->header.client_id==7&&!targeted->header.has(Flag::new_protocol)&&
+        targeted->payload.size()==targeted_bytes.size()&&
+        std::equal(targeted_bytes.begin(),targeted_bytes.end(),targeted->payload.begin()),
+        "targeted whisper exact wire");
+    auto stale_send_item=sent_item;
+    ++stale_send_item.handle.generation;
+    auto no_send=sent_dispatch;
+    no_send.io->datagram_sent=false;
+    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_send_item,sent_dispatch)&&
+        !group_sink.notify_after_send(group_reactor,*group_token,sent_item,no_send)&&
+        !whisper_sink.notify_after_send(group_reactor,*group_token,sent_item,sent_dispatch)&&
+        !group_reactor.interest(*group_token)->immediate,
+        "no playback wake for stale connection, unrelated progress or wrong sink");
+    stale_send_item=sent_item;
+    ++stale_send_item.plan.transport->attempt;
+    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_send_item,sent_dispatch),
+        "no playback wake across transport attempts");
+    expect(group_sink.notify_after_send(group_reactor,*group_token,sent_item,sent_dispatch)&&
+        group_reactor.run_ready(audio_now)&&
+        group_reactor.interest(*group_token)->state==AudioReactor::State::active&&group_player.ticks==1,
+        "group playback retries the held audio after targeted whisper send");
+    expect(io(now,false,true)==H::progress,"group whisper sent");
+    const auto grouped=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    const std::array<std::uint8_t,16> grouped_bytes{0,1,5,0,1,0,0,0,0,0,0,0,9,0xaa,0xbb,0xcc};
+    expect(grouped&&grouped->header.type==Type::voice_whisper&&grouped->header.packet_id==1&&
+        grouped->header.client_id==7&&grouped->header.has(Flag::new_protocol)&&
+        grouped->payload.size()==grouped_bytes.size()&&
+        std::equal(grouped_bytes.begin(),grouped_bytes.end(),grouped->payload.begin()),
+        "group whisper exact wire");
+    expect(group_reactor.detach(*group_token),"group playback detaches");
+#ifdef MSSV_TEST_OWNED_FFMPEG
+    if(ffmpeg){
+        // Acknowledge the original reliable clientinit before advancing
+        // real media time, so retransmissions cannot masquerade as audio.
+        const auto clientinit_ack=encode_ack(1);
+        const auto ack_size=seal_encrypted_packet(material,Direction::server_to_client,
+            Header{0,0,Type::ack,0},Sequence{0,0},clientinit_ack,wire);
+        expect(ack_size.has_value(),"media clientinit ACK fixture");
+        send_peer(std::span{wire}.first(*ack_size));
+        expect(owner.service_io(1,start+3s,true,false,raw,scratch).input==I::admitted,
+            "media clientinit ACK admitted");
+        const auto run_media=[&](auto& media_sink,Type type,bool group,
+            std::uint16_t first_id,std::span<const std::uint8_t> destination_prefix){
+            mssv::NativePlaybackSession media(2,64000);
+            const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
+                "-filter_threads","1","-threads","1","-f","lavfi","-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.4",
+                "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+            expect(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==
+                MSSV_SESSION_STARTED,"owned real FFmpeg starts");
+            using MediaReactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,1>;
+            MediaReactor media_reactor;
+            RuntimePoll<Queue,MediaReactor> runtime;
+            const auto token=media_reactor.attach(media,media_sink);
+            expect(token.has_value(),"owned real media attached");
+            int error=OPUS_OK;
+            std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)> decoder(
+                opus_decoder_create(48000,2,&error),opus_decoder_destroy);
+            expect(decoder&&error==OPUS_OK,"independent Opus decoder");
+            std::array<opus_int16,1920> decoded{};
+            std::size_t packets=0;
+            bool audible=false,complete=false;
+            const auto session_time=sample.steady;
+            const auto wall_start=InitState::Clock::now();
+            const auto wall_end=wall_start+10s;
+            const auto refresh_time=[&](){
+                sample.steady=session_time+(InitState::Clock::now()-wall_start);
+                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    sample.steady.time_since_epoch()).count());
+            };
+            while(InitState::Clock::now()<wall_end){
+                const auto before=refresh_time();
+                const auto round=runtime.run_once(queue,media_reactor,before,25,3,raw,scratch);
+                expect(!round.error&&round.count==1&&!round.completed.count&&
+                    !round.polled.control_events,"owned media shared wait");
+                const auto& dispatch=round.dispatched[0].connection;
+                expect(dispatch.kind==ConnectionDispatchKind::idle||
+                    (dispatch.kind==ConnectionDispatchKind::io&&dispatch.io&&
+                     (dispatch.io->step==H::progress||dispatch.io->step==H::waiting)),
+                    "owned media connection progress");
+                for(;;){
+                    const auto bytes=recv(peer.fd,raw.data(),raw.size(),MSG_DONTWAIT);
+                    if(bytes<0){
+                        if(errno==EINTR)continue;
+                        expect(errno==EAGAIN||errno==EWOULDBLOCK,"owned peer nonblocking receive");
+                        break;
+                    }
+                    expect(bytes>0&&packets<20,"owned media exact bounded packet count");
+                    const auto packet=open_plain_packet(material,Direction::client_to_server,
+                        std::span{raw}.first(static_cast<std::size_t>(bytes)));
+                    const auto audio_offset=2+destination_prefix.size();
+                    expect(packet&&packet->header.type==type&&packet->header.client_id==7&&
+                        packet->header.packet_id==first_id+packets&&packet->payload.size()>audio_offset&&
+                        packet->header.has(Flag::new_protocol)==group&&
+                        read_be16(packet->payload.data())==first_id+packets&&
+                        std::equal(destination_prefix.begin(),destination_prefix.end(),packet->payload.begin()+2),
+                        "owned real Opus wire sequence, codec and destination");
+                    const auto audio_bytes=packet->payload.subspan(audio_offset);
+                    expect(opus_decode(decoder.get(),audio_bytes.data(),
+                        static_cast<opus_int32>(audio_bytes.size()),decoded.data(),960,0)==960,
+                        "owned wire decodes to 20 ms stereo");
+                    audible=audible||std::any_of(decoded.begin(),decoded.end(),
+                        [](opus_int16 value){return value>100||value< -100;});
+                    ++packets;
+                }
+                (void)media_sink.notify_after_send(media_reactor,*token,round.polled.items[0],dispatch);
+                expect(media_reactor.run_ready(refresh_time()),"owned real media dispatch");
+                const auto result=media_reactor.outcome(*token);
+                expect(result&&result->state!=MediaReactor::State::failed,"owned real media healthy");
+                if(result->state==MediaReactor::State::completed&&packets==20){
+                    expect(result->player_step.discarded_tail==0&&
+                        result->player_step.exit_kind==MSSV_SESSION_EXIT_CODE&&
+                        result->player_step.exit_value==0,"owned media natural EOF");
+                    complete=true;break;
+                }
+            }
+            expect(complete&&audible&&packets==20,"owned real FFmpeg to UDP complete and audible");
+            expect(media_reactor.detach(*token)&&media.stop(100,1000)==0&&
+                mssv_session_active_count()==0,"owned real media cleanup");
+        };
+        const std::array<std::uint8_t,1> channel_prefix{5};
+        run_media(audio_sink,Type::voice,false,1,channel_prefix);
+        run_media(whisper_sink,Type::voice_whisper,false,2,std::span{targeted_bytes}.subspan(2,13));
+        run_media(group_sink,Type::voice_whisper,true,22,std::span{grouped_bytes}.subspan(2,11));
+        std::cout<<"owned FFmpeg to confirmed UDP: 20 stereo Opus packets decoded per destination\n";
+    }
+#endif
+    queue.shutdown();
+    expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
+    const auto request=poll_set.request(*handle,1,1,sample.steady,"whoami",{},42,5000,command_buffer);
+    expect(request.status==TrackedSendStatus::staged&&request.request,
+        "owner stages tracked request");
+    expect(!poll_set.stop(*handle,2)&&poll_set.stop(*handle,1)&&!owner.ready()&&owner.attempt()==0,
+        "owner closes confirmed session");
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    const std::string_view replacement="clientinit client_nickname=bot";
+    const auto replacement_time=sample.steady+1s;
+    expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,2,replacement_time,replacement_time+10s,replacement)&&
+        owner.attempt()==0,"owner refuses replacement while old request needs recovery");
+    expect(!poll_set.recover(*handle,2),"stale recovery cannot drain old request");
+    const auto abandoned=poll_set.recover(*handle,1);
+    expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
+        !poll_set.recover(*handle,1)&&poll_set.detach(*handle)&&
+        !poll_set.stop(*handle,1),"owner returns abandoned request exactly once");
+    expect(audio_sink.send(audio)==AudioSink::Result::failed&&
+        whisper_sink.send(audio)==AudioSink::Result::failed&&group_sink.send(audio)==AudioSink::Result::failed,
+        "detached connection rejects old playback bindings for all destinations");
+    expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,replacement_time,replacement_time+10s,replacement)==2,
+        "owner replacement starts after recovery without consuming an attempt on rejection");
+    expect(owner.service_io(1,replacement_time,true,true,raw,scratch).step==H::stale&&
+        !owner.stop(1)&&owner.stop(2),"owner stale callbacks cannot affect recovered replacement");
+}
+void owned_reconnect_lifecycle()
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"retry peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"retry bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"retry address");
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"retry identity");
+    scalar.back()=2;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"retry pin");
+    std::array<char,64> body{};
+    OwnedConnection<2,2> owner(identity,pin,body);
+    ReconnectConfig config;
+    OwnedReconnect<2,2> retry(owner,config);
+    ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,start+1s,"clientinit client_nickname=bot"};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    expect(retry.start(start,launch)&&retry.epoch()==1&&retry.transport_attempt()==1&&
+        retry.phase()==ReconnectPhase::attempt&&!retry.confirmed(1,start),
+        "retry initial attempt not confirmed");
+    expect(owner.service_io(1,start+1s,false,false,raw,scratch).step==H::failed&&
+        owner.attempt()==0,"retry transport already timed out");
+    expect(retry.failed(1,ReconnectReason::timeout,start+1s)&&retry.deadline_ms()==2000&&
+        retry.phase()==ReconnectPhase::waiting,"retry first configured delay");
+    launch.timestamp=2;launch.deadline=start+3s;
+    expect(!retry.retry(1,start+1999ms,launch)&&!retry.retry(2,start+2s,launch)&&
+        retry.retry(1,start+2s,launch)&&retry.epoch()==2&&retry.transport_attempt()==2,
+        "retry timer claimed exactly once");
+    expect(!retry.retry(1,start+2s,launch)&&!retry.failed(1,ReconnectReason::timeout,start+2s)&&
+        !retry.stop(1)&&owner.attempt()==2,"retry stale logical callbacks isolated");
+    expect(retry.failed(2,ReconnectReason::timeout,start+3s)&&retry.deadline_ms()==5000&&
+        owner.attempt()==0,"retry second configured delay and active transport cleanup");
+    launch.timestamp=3;launch.deadline=start+6s;
+    expect(retry.retry(2,start+5s,launch)&&retry.epoch()==3&&
+        retry.failed(3,ReconnectReason::ban,start+5s)&&retry.phase()==ReconnectPhase::stopped&&
+        !retry.deadline_ms()&&owner.attempt()==0,"retry disabled ban strategy");
+    expect(retry.start(start+5s,launch)&&retry.epoch()==4&&
+        retry.failed(4,ReconnectReason::timeout,start+5s)&&retry.deadline_ms()==6000&&
+        retry.stop(4)&&!retry.retry(4,start+6s,launch),"retry cancellation while waiting");
+    launch.deadline=start+7s;launch.clientinit="invalid";
+    expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
+        owner.attempt()==0,"retry invalid launch stops without implicit loop");
+}
+void shared_connection_poll_set()
+{
+    using namespace std::chrono_literals;
+    const InitState::Time start{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"poll peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"poll bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"poll address");
+    Identity identity,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(identity.import_scalar(scalar),"poll identity");
+    scalar.back()=2;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"poll pin");
+    std::array<char,64> body_a{},body_b{};
+    OwnedConnection<2,2> a(identity,pin,body_a),b(identity,pin,body_b);
+    ReconnectConfig config;
+    OwnedReconnect<2,2> ra(a,config),rb(b,config);
+    ConnectionPollSet<2,2,2> set;
+    const auto ha=set.attach(ra),hb=set.attach(rb);
+    expect(ha&&hb&&!set.attach(ra),"poll unique registration");
+    ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,start+1s,"clientinit client_nickname=bot"};
+    expect(ra.start(start,launch)&&rb.start(start,launch),"poll start two bots");
+    using Queue=ConnectionWorkQueue<2,1,2,2,2>;
+    Queue::ClockSample sample{start,0};
+    Queue queue(set,[](void* context) noexcept {
+        return *static_cast<const Queue::ClockSample*>(context);
+    },&sample);
+    using K=ConnectionDispatchKind;
+    using H=OwnedHandshakeStep;
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    const auto invalid=queue.run_once(0,0,raw,scratch);
+    expect(invalid.error==EINVAL&&!invalid.count&&
+        queue.run_once(0,3,raw,raw).error==EINVAL,"iteration rejects invalid input");
+    int media_pipe[2]{};
+    expect(pipe(media_pipe)==0,"runtime media pipe");
+    Fd media_read{media_pipe[0]},media_write{media_pipe[1]};
+    struct MediaFixture {
+        using Packet=mssv::NativePlaybackSession::Packet;
+        using Step=mssv::NativePlaybackSession::Step;
+        using Action=mssv::NativePlaybackSession::Action;
+        int fd=-1;
+        unsigned ticks=0;
+        void pause() noexcept {}
+        void resume() noexcept {}
+        Step tick(std::uint64_t,Packet&) noexcept
+        {
+            ++ticks;Step step{};step.action=Action::wait;step.read_fd=fd;return step;
+        }
+    } media{media_read.fd};
+    struct MediaSink final:mssv::AudioPacketSink {
+        Result send(std::span<const std::uint8_t>) noexcept override {return Result::failed;}
+    } media_sink;
+    using MediaReactor=mssv::PlaybackReactor<MediaFixture,1>;
+    MediaReactor playback;
+    RuntimePoll<Queue,MediaReactor> runtime;
+    const auto media_token=playback.attach(media,media_sink);
+    expect(media_token&&playback.run_ready(0)&&media.ticks==1&&
+        !playback.interest(*media_token)->immediate,"runtime registers decoder read interest");
+    const char media_byte='m';
+    expect(write(media_write.fd,&media_byte,1)==1,"runtime media wake");
+    const auto iteration=runtime.run_once(queue,playback,0,100,3,raw,scratch);
+    expect(media.ticks==1&&playback.interest(*media_token)->immediate,
+        "single wait marks media readiness without ticking before connection policy");
+    expect(playback.run_ready(0)&&media.ticks==2,"owner dispatches media after connection policy");
+    const auto& first=iteration.polled;
+    expect(!iteration.error&&iteration.count==2&&!iteration.completed.count&&
+        !first.error&&first.count==2&&first.items[0].handle==*ha&&
+        first.items[1].handle==*hb&&set.current(first.items[0],start)&&
+        (first.items[0].revents&POLLOUT)&&(first.items[1].revents&POLLOUT),
+        "poll both writable sockets");
+    for(std::size_t i=0;i<first.count;++i){
+        const auto& sent=iteration.dispatched[i].connection;
+        expect(sent.kind==K::io&&sent.io&&sent.io->step==H::progress,
+            "poll dispatch sends each bot initial datagram");
+        readable(peer.fd);
+        const auto n=recv(peer.fd,raw.data(),raw.size(),0);
+        expect(n>0&&open_init1_packet(Direction::client_to_server,
+            std::span{raw}.first(static_cast<std::size_t>(n))),"poll actual bot datagram");
+    }
+    const auto second=set.wait(start,0);
+    expect(!second.error&&second.items[0].handle==*hb,"poll rotates order");
+    expect(set.dispatch_one(second.items[0],start,raw,scratch).kind==K::idle,
+        "poll no readiness no dispatch");
+    expect(ra.failed(1,ReconnectReason::timeout,start)&&!set.current(first.items[0],start),
+        "poll old snapshot rejected after transition");
+    const auto waiting=set.wait(start+1s,100,-1,false);
+    expect(!waiting.error&&waiting.items[0].plan.retry_deadline_ms==1000&&
+        !waiting.items[0].plan.transport&&waiting.items[1].plan.transport,
+        "poll retry deadline independent of other socket");
+    expect(set.dispatch_one(first.items[0],start+1s,raw,scratch).kind==K::stale,
+        "poll dispatcher rejects previous lifecycle");
+    expect(set.dispatch_one(waiting.items[0],start+1s,raw,scratch).kind==K::retry,
+        "poll exposes due retry without launching");
+    const auto expired=set.dispatch_one(waiting.items[1],start+1s,raw,scratch);
+    expect(expired.kind==K::io&&expired.io&&expired.io->step==H::failed&&b.attempt()==0,
+        "poll services deadline without socket readiness");
+    const auto failed=rb.plan(start+1s);
+    expect(failed.report_failure,"poll exposes failure for policy classification");
+    launch.deadline=start+2s;
+    expect(set.retry(*ha,1,start+1s,launch)&&!set.current(waiting.items[0],start+1s),
+        "poll retry epoch invalidates waiting snapshot");
+    expect(set.detach(*ha)&&!set.detach(*ha),"poll detach once");
+    const auto replacement=set.attach(ra);
+    expect(replacement&&replacement->generation!=ha->generation&&
+        !set.current(first.items[0],start+1s),"poll slot reuse invalidates old generation");
+    int pipefds[2]{};
+    expect(pipe(pipefds)==0,"poll control pipe");
+    Fd read_end{pipefds[0]},write_end{pipefds[1]};
+    const char wake='x';
+    expect(write(write_end.fd,&wake,1)==1,"poll wake");
+    const auto control=set.wait(start+1s,0,read_end.fd);
+    expect(!control.error&&(control.control_events&POLLIN)&&!control.worker_events,"poll shared control wake");
+    mssv::LinuxWorkerWake completion_wake;
+    expect(completion_wake.fd()>=0&&!completion_wake.error(),"poll worker eventfd");
+    mssv::LinuxWorkerWake::notify(&completion_wake);
+    const auto both=set.wait(start+1s,0,read_end.fd,false,completion_wake.fd());
+    expect(!both.error&&(both.control_events&POLLIN)&&(both.worker_events&POLLIN)&&
+        both.count==control.count,"poll independent application and worker wakes");
+    expect(set.wait(start+1s,0,read_end.fd,true,read_end.fd).error==EINVAL,
+        "poll rejects duplicate wake descriptors");
+    expect(completion_wake.drain(),"poll drains worker wake only");
+    const auto app_only=set.wait(start+1s,0,read_end.fd,false,completion_wake.fd());
+    expect(!app_only.error&&(app_only.control_events&POLLIN)&&!app_only.worker_events,
+        "poll application wake remains independent");
+    sample.steady=start+1s;
+    const auto control_first=runtime.run_once(queue,playback,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    expect(!control_first.error&&control_first.polled.control_events&POLLIN&&
+        control_first.count==0&&!control_first.completed.count&&
+        media.ticks==2&&!playback.interest(*media_token)->immediate&&
+        ra.epoch()==2&&rb.epoch()==1,"runtime prioritizes application control over ready media");
+    std::array<pollfd,2> duplicate{{{media_read.fd,POLLIN,POLLIN},{media_read.fd,POLLIN,POLLIN}}};
+    expect(set.wait(start+1s,0,-1,true,-1,duplicate).error==EINVAL&&
+        !duplicate[0].revents&&!duplicate[1].revents,"runtime rejects duplicate auxiliary fds");
+    std::array<pollfd,1> alias{{{read_end.fd,POLLIN,POLLIN}}};
+    expect(set.wait(start+1s,0,read_end.fd,true,-1,alias).error==EINVAL&&!alias[0].revents,
+        "runtime rejects auxiliary control alias");
+    expect(playback.detach(*media_token),"runtime detaches media");
+    queue.shutdown();
+    expect(ra.stop(2)&&rb.stop(1)&&set.detach(*replacement)&&set.detach(*hb),
+        "poll explicit teardown");
+}
+void unavailable_modern_backend()
+{
+    if(modern_key_available())return;
+    TemporaryKey temporary;
+    LicenseKey point{};point.fill(1);
+    ModernSharedSecret secret{};secret.fill(1);
+    UnverifiedLicenseChain chain{};
+    expect(!temporary.generate()&&!temporary.import_clamped(point)&&!temporary.ready()&&
+        !temporary.public_key(point)&&point==LicenseKey{}&&
+        !temporary.shared_secret(point,secret)&&secret==ModernSharedSecret{},
+        "disabled temporary key operations clear outputs");
+    point.fill(1);
+    expect(!derive_license_key(chain,point)&&point==LicenseKey{},"disabled derivation clears output");
+    Identity identity;
+    PublicPoint pin{};
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    ClientEkProof proof{};
+    proof.proof_size=1;proof.public_key.fill(1);
+    CryptoMaterial material;
+    PendingSessionKeys pending;
+    expect(!prepare_modern_session(temporary,identity,pin,{},{},{},0,alpha,beta,material,proof)&&
+        !material.ready()&&!proof.proof_size&&proof.public_key==LicenseKey{},
+        "disabled modern material preparation links and rejects");
+    expect(pending.initialize(alpha,beta,shared),"independent pending material fixture");
+    proof.proof_size=1;
+    expect(!prepare_modern_session(temporary,identity,pin,{},{},{},0,alpha,beta,pending,proof)&&
+        pending.ready()&&!proof.proof_size,"disabled preparation preserves ready pending material");
+    std::array<char,320> command{};command.fill('x');
+    const auto original=command;
+    expect(!build_clientek_command(proof,command)&&command==original,
+        "disabled serializer leaves storage unchanged");
+}
+void staged_clientek()
+{
+    using P=ReliablePoll;
+    struct Capture {
+        WireSend result=WireSend::would_block;
+        std::array<std::uint8_t,normal_outgoing_limit> bytes{};
+        std::size_t size=0;
+        static WireSend send(void* context,std::span<const std::uint8_t> wire) noexcept
+        {
+            auto& c=*static_cast<Capture*>(context);
+            std::copy(wire.begin(),wire.end(),c.bytes.begin());c.size=wire.size();
+            return c.result;
+        }
+    } capture;
+    ClientEkExchange exchange;
+    std::array<char,64> command{};
+    const std::string_view initial="clientek ek=AAAA proof=AQ==";
+    std::copy(initial.begin(),initial.end(),command.begin());
+    expect(!exchange.stage(1,0,30001,initial)&&exchange.stage(1,0,3000,
+        {command.data(),initial.size()}),"bounded clientek stage");
+    const auto schedule=exchange.schedule(1,0);
+    expect(schedule&&schedule->write_interest&&schedule->deadline_ms==3000&&
+        !exchange.schedule(2,0)&&!exchange.finish(1,0),"initial readiness and attempt gate");
+    expect(exchange.poll(1,0,Capture::send,&capture)==P::blocked&&!exchange.accepted(),
+        "blocked send not accepted");
+    const auto first=capture.bytes;
+    command.fill('x');
+    capture.result=WireSend::accepted;
+    expect(exchange.poll(1,1,Capture::send,&capture)==P::sent&&exchange.accepted()&&
+        capture.bytes==first,"immutable wire after caller mutation");
+    expect(exchange.poll(1,1000,Capture::send,&capture)==P::wait&&
+        exchange.poll(1,1001,Capture::send,&capture)==P::sent&&capture.bytes==first,
+        "retry interval and exact bytes");
+    expect(!exchange.finish(2,1001)&&exchange.finish(1,1001)&&!exchange.active(),
+        "explicit attempt handoff");
+    expect(exchange.stage(2,2000,3000,initial)&&
+        exchange.poll(2,3000,Capture::send,&capture)==P::failed&&!exchange.active(),
+        "hard expiry clears stage");
+    expect(exchange.stage(3,4000,5000,initial)&&
+        exchange.poll(3,3999,Capture::send,&capture)==P::failed&&!exchange.active(),
+        "clock rollback clears stage");
+    capture.result=WireSend::fatal;
+    expect(exchange.stage(4,5000,6000,initial)&&
+        exchange.poll(4,5000,Capture::send,&capture)==P::failed&&!exchange.active(),
+        "fatal transport clears stage");
+}
+void modern_transport_handoff()
+{
+    using S=UdpSocket::State;
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"modern peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"modern bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"modern address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==1,
+        "first transport attempt");
+    driver.close_bootstrap();
+    expect(driver.attempt()==0&&driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&
+        driver.attempt()==2,"fresh transport attempt");
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    PendingSessionKeys pending;
+    expect(pending.initialize(alpha,beta,shared),"synthetic modern inputs");
+    const std::string_view init="clientinit client_nickname=bot";
+    const std::string_view ek="clientek ek=AAAA proof=AQ==";
+    expect(!driver.activate_pending(2,pending,0,100,init)&&pending.ready(),
+        "modern activation requires transport acceptance");
+    expect(driver.send_clientek(1,ek).state==S::invalid&&
+        driver.send_clientek(2,"clientek ek=AAAA").state==S::invalid,
+        "stale attempt and malformed command");
+    expect(driver.stage_clientek(2,0,100,ek)&&
+        !driver.activate_pending(2,pending,0,100,init)&&
+        driver.send_clientek(2,ek).state==S::invalid&&
+        driver.poll_clientek(2,0)==ReliablePoll::sent,"staged clientek actual acceptance");
+    readable(peer.fd);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    auto n=recvfrom(peer.fd,raw.data(),raw.size(),0,reinterpret_cast<sockaddr*>(&client),&client_len);
+    expect(n>0,"clientek datagram");
+    const auto decoded=open_bootstrap_packet(Direction::client_to_server,
+        std::span{raw}.first(static_cast<std::size_t>(n)),scratch);
+    expect(decoded&&decoded->header.packet_id==1&&decoded->header.type==Type::command&&
+        std::string_view(reinterpret_cast<const char*>(scratch.data()),decoded->size)==ek,
+        "exact bootstrap clientek wire");
+    expect(!driver.activate_pending(1,pending,0,100,init)&&pending.ready()&&
+        driver.activate_pending(2,pending,0,100,init)==1&&!pending.ready()&&!driver.ready(),
+        "attempt-checked modern activation");
+    const auto early_payload=encode_ack(1);
+    const auto early_size=seal_bootstrap_packet(Direction::server_to_client,
+        Header{0,0,Type::ack,0},early_payload,raw);
+    expect(early_size&&sendto(peer.fd,raw.data(),*early_size,0,
+        reinterpret_cast<sockaddr*>(&client),client_len)==static_cast<ssize_t>(*early_size),
+        "early ACK queued before clientinit");
+    readable(driver.fd());
+    expect(!driver.read_interest(1)&&driver.receive_one(1,0,raw,scratch)==UdpCommandInput::invalid&&
+        driver.fd()>=0,"receive gate leaves early ACK queued");
+    expect(driver.poll_send(1,1)==ReliablePoll::sent&&driver.read_interest(1),"modern clientinit sent");
+    readable(peer.fd);n=recv(peer.fd,raw.data(),raw.size(),0);
+    CryptoMaterial server;
+    expect(n>0&&server.initialize(alpha,beta,shared),"modern material");
+    const auto opened=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(n)),scratch);
+    expect(opened&&opened->header.packet_id==2&&opened->header.type==Type::command,
+        "modern counter continues after clientek");
+    const auto reply=[&](std::span<const std::uint8_t> bytes){
+        expect(sendto(peer.fd,bytes.data(),bytes.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==
+            static_cast<ssize_t>(bytes.size()),"modern peer reply");readable(driver.fd());
+    };
+    using I=UdpCommandInput;
+    const auto bootstrap_ack=[&](std::uint16_t acknowledged){
+        const auto payload=encode_ack(acknowledged);
+        const auto size=seal_bootstrap_packet(Direction::server_to_client,
+            Header{0,0,Type::ack,0},payload,raw);
+        expect(size.has_value(),"early ACK fixture");reply(std::span{raw}.first(*size));
+    };
+    expect(driver.receive_one(1,2,raw,scratch)==I::bootstrap_ack&&!driver.ready(),
+        "queued early clientek ACK recognized as untrusted after send");
+    bootstrap_ack(2);
+    expect(driver.receive_one(1,2,raw,scratch)==I::ignored&&!driver.ready(),
+        "public ACK cannot acknowledge encrypted clientinit");
+    bootstrap_ack(1);
+    expect(driver.receive_one(1,2,raw,scratch)==I::ignored,"early permission consumed");
+    const auto payload=encode_ack(2);
+    const auto ack_size=seal_encrypted_packet(server,Direction::server_to_client,Header{0,0,Type::ack,0},
+        Sequence{0,0},payload,raw);
+    expect(ack_size.has_value(),"session ACK fixture");reply(std::span{raw}.first(*ack_size));
+    expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&!driver.ready(),
+        "same header ID still available to authenticated ACK replay lane");
+    const std::string_view confirm="initserver aclid=7";
+    const auto confirm_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{0,0,Type::command,0},Sequence{0,0},
+        {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},raw);
+    expect(confirm_size.has_value(),"modern confirmation fixture");reply(std::span{raw}.first(*confirm_size));
+    expect(driver.receive_one(1,4,raw,scratch)==I::admitted,"modern confirmation admitted");
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    expect(driver.take(1,4,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+        driver.ready(),"only encrypted initserver confirms session");
+    bootstrap_ack(1);
+    expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
+        "no bootstrap fallback after confirmation");
+    expect(driver.close(1)&&driver.attempt()==0,"close modern endpoint");
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==3&&
+        driver.stage_clientek(3,100,200,ek),"new staged attempt");
+    const std::array<std::uint8_t,1> unrelated{42};
+    expect(driver.bootstrap_send(unrelated).state==S::invalid&&
+        driver.poll_clientek(2,100)==ReliablePoll::failed&&driver.attempt()==3,
+        "exclusive stage and stale poll isolation");
+    expect(driver.poll_clientek(3,200)==ReliablePoll::failed&&driver.fd()==-1&&
+        !driver.clientek_schedule(3,200),"expired driver stage closes transport");
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0&&driver.attempt()==4&&
+        driver.stage_clientek(4,201,300,ek),"reopen has no old acceptance");
+    driver.close_bootstrap();
+    expect(!driver.clientek_schedule(4,201)&&driver.attempt()==0,"close clears staged exchange");
+}
+void owned_pending_handoff()
+{
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"owned pending peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"owned pending bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"owned pending address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const std::string_view init="clientinit client_nickname=bot";
+    unsigned calls=0;
+    const auto prepare=[&](PendingSessionKeys& keys) noexcept {
+        ++calls;return keys.initialize(alpha,beta,shared);
+    };
+    expect(driver.open(endpoint,len)==0&&driver.attempt()==1,"owned first attempt");
+    expect(!driver.prepare_pending(2,prepare)&&calls==0,"stale prepare does not invoke callback");
+    expect(!driver.prepare_pending(1,[&](PendingSessionKeys& keys) noexcept {
+        (void)prepare(keys);return false;
+    })&&calls==1,"failed preparation discards initialized keys");
+    const std::array<std::uint8_t,54> modern_beta{};
+    const std::array<std::uint8_t,64> modern_shared{};
+    expect(!driver.prepare_pending(1,[&](PendingSessionKeys& keys) noexcept {
+        return keys.initialize(alpha,modern_beta,modern_shared);
+    })&&!driver.activate_prepared(1,0,100,init),"generic preparation rejects modern inputs");
+    expect(!driver.activate_prepared(1,0,100,init)&&driver.prepare_pending(1,prepare)&&
+        !driver.prepare_pending(1,prepare)&&calls==2,"prepare once per live pending state");
+    PendingSessionKeys external;
+    expect(external.initialize(alpha,beta,shared)&&
+        !driver.begin_pending(external,false,0,100,init)&&external.ready()&&
+        !driver.begin_trusted(ClientHandshakeMode::legacy,0,100,alpha,beta,shared,init)&&
+        !driver.stage_clientek(1,0,100,"clientek ek=AAAA proof=AQ==")&&
+        driver.bootstrap_send(alpha).state==UdpSocket::State::invalid,
+        "owned legacy preparation excludes external handoff and clientek");
+    driver.close_bootstrap();
+    expect(driver.open(endpoint,len)==0&&driver.attempt()==2&&
+        !driver.activate_prepared(1,0,100,init)&&!driver.activate_prepared(2,0,100,init),
+        "closed attempt keys cannot survive reopen");
+    expect(driver.prepare_pending(2,prepare)&&driver.activate_prepared(2,0,100,init)==1&&
+        !driver.activate_prepared(2,0,100,init)&&!driver.ready(),
+        "fresh owned keys consumed once, confirmation still required");
+    expect(driver.close(1),"owned session close");
+}
+void loopback_command_session()
+{
+    using I=UdpCommandInput;using P=ReliablePoll;using O=SessionGateOutput;
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    Fd other{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,IPPROTO_UDP)};
+    expect(peer.fd>=0&&other.fd>=0,"socket fixture");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"loopback bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"bound address");
+    std::array<char,64> body{};
+    UdpCommandDriver<2,2> driver(body);
+    expect(driver.open(reinterpret_cast<const sockaddr*>(&address),len)==0,"open selected endpoint");
+    const int fd=driver.fd();
+    const std::array<std::uint8_t,1> bootstrap{42};
+    expect(driver.bootstrap_send(bootstrap).state==UdpSocket::State::ok,"same-socket bootstrap");
+    readable(peer.fd);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    sockaddr_in client{};socklen_t client_len=sizeof(client);
+    expect(recvfrom(peer.fd,raw.data(),raw.size(),0,reinterpret_cast<sockaddr*>(&client),&client_len)==1&&
+        raw[0]==42,"capture local endpoint");
+    const auto reply=[&](int from,std::span<const std::uint8_t> bytes){
+        expect(sendto(from,bytes.data(),bytes.size(),0,reinterpret_cast<sockaddr*>(&client),client_len)==
+            static_cast<ssize_t>(bytes.size()),"peer reply");
+    };
+    reply(peer.fd,bootstrap);readable(fd);
+    expect(driver.bootstrap_receive(raw).size==1&&raw[0]==42,"bootstrap receive");
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};
+    CryptoMaterial server;
+    PendingSessionKeys keys;
+    expect(server.initialize(alpha,beta,shared)&&keys.initialize(alpha,beta,shared)&&
+        !keys.initialize(alpha,beta,shared)&&
+        driver.begin_pending(keys,false,0,100,"clientinit client_nickname=bot")==1&&
+        !keys.ready()&&driver.fd()==fd,"one-shot pending handoff on same socket");
+    expect(!driver.begin_pending(keys,false,0,100,"clientinit client_nickname=bot"),
+        "cannot consume keys twice");
+    expect(driver.bootstrap_send(bootstrap).state==UdpSocket::State::invalid&&
+        driver.bootstrap_receive(raw).state==UdpSocket::State::invalid,"bootstrap closed");
+    const auto pending=driver.schedule(1,0);
+    expect(pending&&pending->write_interest&&pending->deadline_ms==100,"pending init readiness");
+    expect(driver.poll_send(1,1)==P::sent,"send clientinit");
+    const auto waiting=driver.schedule(1,1);
+    expect(waiting&&!waiting->write_interest&&waiting->deadline_ms==100,"handshake timer without write");
+    readable(peer.fd);
+    const auto init=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(init>0,"init datagram");
+    const auto opened=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(init)),scratch);
+    expect(opened&&opened->header.type==Type::command&&opened->header.packet_id==1,"clientinit wire");
+    const std::string_view confirm="initserver aclid=7";
+    const auto n=seal_encrypted_packet(server,Direction::server_to_client,Header{0,0,Type::command,0},
+        Sequence{0,0},{reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},raw);
+    expect(n.has_value(),"confirmation wire");
+    const auto wire=std::span<const std::uint8_t>(raw).first(*n);
+    reply(other.fd,wire);
+    auto forged=raw;forged[0]^=1;reply(peer.fd,std::span{forged}.first(*n));
+    reply(peer.fd,wire);readable(fd);
+    std::array<std::uint8_t,receive_buffer_limit+1> overlap{};
+    expect(driver.receive_one(1,2,raw,raw)==I::invalid&&
+        driver.receive_one(1,2,std::span{overlap}.first(receive_buffer_limit),
+            std::span{overlap}.subspan(1))==I::invalid,"overlapping storage rejected before receive");
+    expect(driver.receive_one(1,2,std::span{raw}.first(1),scratch)==I::invalid&&
+        driver.receive_one(1,2,raw,scratch)==I::ignored&&!driver.ready(),"wrong endpoint and forged tag");
+    readable(fd);
+    expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&
+        driver.receive_one(1,3,raw,scratch)==I::would_block,"one selected authenticated input");
+    std::array<std::uint8_t,CommandAssembly::message_capacity+command_text_limit> output{};
+    auto assembled=std::span{output}.first(CommandAssembly::message_capacity);
+    auto text=std::span{output}.last(command_text_limit);
+    expect(driver.take(1,3,Type::command,assembled,std::span{output}.first(command_text_limit)).status==
+        O::invalid&&!driver.ready(),"overlap must not consume confirmation");
+    expect(driver.take(1,3,Type::command,assembled,text).status==O::confirmed&&driver.ready()&&
+        driver.poll_send(1,3)==P::sent,"confirmation and outgoing ACK");
+    const auto retry=driver.schedule(1,3);
+    const auto due=driver.schedule(1,1001);
+    expect(retry&&!retry->write_interest&&retry->deadline_ms==1001&&
+        due&&due->write_interest&&due->deadline_ms==30001,"retry readiness and hard expiry");
+    expect(!driver.schedule(2,3),"stale schedule");
+    readable(peer.fd);
+    const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
+    expect(ack>0,"ack datagram");
+    const auto ack_view=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
+    expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.client_id==7&&
+        read_be16(scratch.data())==0,"ACK wire");
+    expect(!driver.close(2)&&driver.fd()==fd&&driver.receive_one(2,4,raw,scratch)==I::stale,"stale epoch");
+    std::array<std::uint8_t,receive_buffer_limit+1> large{};reply(peer.fd,large);readable(fd);
+    expect(driver.receive_one(1,4,raw,scratch)==I::ignored&&driver.ready(),"oversized datagram discarded");
+    expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
+}
+}
+int main(int argc,char** argv){if(argc>2)return 2;try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
