@@ -153,8 +153,8 @@ public:
             if(!ek)return UdpOwnedPlan{P::expired,false,false,now};
             const auto due=time(ek->deadline_ms.value_or(*owned_deadline_ms_));
             if(!ek->write_interest&&due<=now)return UdpOwnedPlan{P::expired,false,false,now};
-            if(clientek_.accepted())return UdpOwnedPlan{P::activate,false,false,limit};
-            return UdpOwnedPlan{P::clientek,false,ek->write_interest,due};
+            if(clientek_.accepted()&&clientek_verified_)return UdpOwnedPlan{P::activate,false,false,limit};
+            return UdpOwnedPlan{P::clientek,clientek_.accepted(),ek->write_interest,due};
         }
         return UdpOwnedPlan{owned_pending_.ready()?P::activate:P::prepare_keys,false,false,limit};
     }
@@ -615,6 +615,24 @@ public:
         if(result==ReliablePoll::failed)abort_init();
         return result;
     }
+    // Owned modern path: local send acceptance alone is insufficient.
+    // Wait for a session-key ACK targeting clientek (command ID 1).
+    // No fallback to public ACK, no exposure of pending secret material.
+    [[nodiscard]] UdpNegotiationInput receive_clientek_ack(std::uint64_t attempt_id,
+        std::uint64_t now,std::span<std::uint8_t> raw) noexcept
+    {
+        using R=UdpNegotiationInput;using S=UdpSocket::State;
+        if(!attempt_id||attempt_id!=attempt())return R::stale;
+        if(owned_mode_!=ClientHandshakeMode::modern||!clientek_.accepted()||
+            !owned_pending_.ready()||clientek_verified_||session_.active())return R::invalid;
+        if(!check_owned_handshake(attempt_id,now))return R::failed;
+        if(raw.size()<receive_buffer_limit)return R::invalid;
+        const auto input=socket_.receive(raw.first(receive_buffer_limit));
+        if(input.state==S::would_block)return R::would_block;
+        if(input.state==S::failed){abort_init();return R::failed;}
+        if(input.state!=S::ok||!owned_pending_.verifies_clientek_ack(raw.first(input.size)))return R::ignored;
+        clientek_verified_=true;return R::candidate;
+    }
     // Send canonical clientek via the actual connected transport, once.
     // The external owner prepares the proof with pinned modern material.
     // Would-block leaves acceptance false; caller retries identical text.
@@ -654,7 +672,8 @@ public:
             deadline=std::min(deadline,*owned_deadline_ms_);
         }
         if(clientek_.active()){
-            if(pending.mode()!=ClientHandshakeMode::modern)return std::nullopt;
+            if(pending.mode()!=ClientHandshakeMode::modern||
+                (owned_mode_==ClientHandshakeMode::modern&&!clientek_verified_))return std::nullopt;
             if(!clientek_.finish(attempt_id,now)){
                 if(!clientek_.active())abort_init();
                 return std::nullopt;
@@ -896,6 +915,7 @@ private:
         OPENSSL_cleanse(initial_wires_.data(),sizeof(initial_wires_));initial_sizes_.fill(0);
         OPENSSL_cleanse(initial_text_.data(),initial_text_.size());initial_text_size_=0;
         initial_assembly_.reset();initial_count_=initial_acked_=initial_retry_id_=0;
+        clientek_verified_=false;
         initial_candidate_=initial_ack_sent_=initial_ack_pending_=false;initial_ack_next_ms_=0;
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
@@ -941,7 +961,7 @@ private:
     std::optional<std::uint64_t> owned_deadline_ms_;
     std::uint64_t owned_last_ms_=0;
     std::uint64_t attempt_=0;
-    bool init_active_=false,init_used_=false,clientek_accepted_=false;
+    bool init_active_=false,init_used_=false,clientek_accepted_=false,clientek_verified_=false;
     ClientCommandSession<SendCapacity,AckCapacity> session_;
 };
 } // namespace mssv::ts

@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_PENDING_KEYS_H
 #define MSSV_TS_PENDING_KEYS_H
 #include "mssv/ts_client_lifecycle.h"
+#include "mssv/ts_crypto.h"
 #include <openssl/crypto.h>
 
 namespace mssv::ts {
@@ -37,6 +38,22 @@ public:
     {
         if(!ready())return std::nullopt;
         return beta_size_==10?ClientHandshakeMode::legacy:ClientHandshakeMode::modern;
+    }
+    // Check possession of this attempt's negotiated key without exposing
+    // pending material or consuming it. Public bootstrap ACKs cannot pass.
+    [[nodiscard]] bool verifies_clientek_ack(std::span<const std::uint8_t> raw) const noexcept
+    {
+        if(mode()!=ClientHandshakeMode::modern)return false;
+        const auto packet=parse_datagram(Direction::server_to_client,raw);
+        if(!packet||packet->header.type!=Type::ack||packet->header.packet_id>127||
+            (packet->header.flags&~static_cast<unsigned>(Flag::new_protocol))!=0||
+            packet->payload.size()!=2)return false;
+        CryptoMaterial material;
+        if(!material.initialize(alpha_,std::span{beta_}.first(beta_size_),
+            std::span{shared_}.first(alpha_.size()+beta_size_)))return false;
+        std::array<std::uint8_t,2> plaintext{};
+        return open_encrypted_packet(material,Direction::server_to_client,0,raw,plaintext)&&
+            read_be16(plaintext.data())==1;
     }
     // Consume on success OR failure. Callback must not retain spans,
     // reenter this object, or throw. Call only after transport/phase checks.

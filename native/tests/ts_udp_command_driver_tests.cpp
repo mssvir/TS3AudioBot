@@ -237,16 +237,38 @@ void loopback_init_exchange(unsigned identity_mode=0)
             ModernHandshakeFields other{};
             const auto n=seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
                 {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},wire);
-            expect(n&&sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
-                static_cast<ssize_t>(*n),"negotiation wire fixture");
+            expect(n.has_value(),"negotiation wire fixture");
+            const std::uint16_t initial_count=identity_mode==12?3:1;
+            if(initial_count==1){
+                expect(sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+                    static_cast<ssize_t>(*n),"single negotiation wire fixture");
+            }else{
+                const auto fragmented=command+std::string(1,'\0');
+                const auto cut=fragmented.size()/3;
+                for(const std::uint16_t id:std::array<std::uint16_t,3>{2,0,1}){
+                    const auto off=id*cut;
+                    const auto length=id==2?fragmented.size()-off:cut;
+                    const auto size=seal_bootstrap_packet(Direction::server_to_client,
+                        Header{id,0,Type::command,static_cast<std::uint8_t>(id==1?0:static_cast<unsigned>(Flag::fragmented))},
+                        {reinterpret_cast<const std::uint8_t*>(fragmented.data()+off),length},wire);
+                    expect(size&&sendto(peer.fd,wire.data(),*size,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+                        static_cast<ssize_t>(*size),"out-of-order fragment fixture");
+                }
+            }
             readable(fd);
             expect(driver.receive_owned_negotiation(attempt+1,10000,raw,scratch,decoded)==N::stale&&
                 driver.receive_owned_negotiation(attempt,3000,raw,scratch,other)==N::invalid&&
                 driver.receive_owned_negotiation(attempt,3000,raw,raw,decoded)==N::invalid,
                 "stale mode and alias do not consume candidate");
             if(identity_mode==12){
-                expect(service_owned_handshake_io(driver,attempt,start+3s,true,false,raw,scratch)==
-                    OwnedHandshakeStep::progress&&!driver.ready(),"dispatcher admits owned candidate");
+                for(std::uint16_t i=0;i<initial_count;++i){
+                    expect(service_owned_handshake_io(driver,attempt,start+3s,true,false,raw,scratch)==
+                        OwnedHandshakeStep::progress&&!driver.ready(),"dispatcher collects owned fragments");
+                    if(i+1<initial_count){
+                        const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
+                        expect(plan&&plan->phase==UdpOwnedPhase::negotiation,"incomplete candidate cannot activate");
+                    }
+                }
                 expect(driver.poll_owned_init_retry(attempt,start+3s)==P::failed&&driver.fd()==fd,
                     "candidate stops step4 retries");
             }else expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
@@ -268,7 +290,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
             if(identity_mode==12)expect(service_owned_handshake_io(driver,attempt,start+3s,false,true,
                 raw,scratch)==OwnedHandshakeStep::progress,"dispatcher commits initial ACK");
             else expect(driver.poll_initial_ack(attempt,3000)==P::sent,"initial ACK sent");
-            expect(driver.poll_initial_ack(attempt,3000)==P::idle,"exactly one bootstrap ACK");
+            for(std::uint16_t i=1;i<initial_count;++i)
+                expect(driver.poll_initial_ack(attempt,3000)==P::sent,"remaining bootstrap ACK");
+            expect(driver.poll_initial_ack(attempt,3000)==P::idle,"exact bootstrap ACK count");
             readable(peer.fd);
             const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
             expect(ack>0,"initial ACK wire");
@@ -277,6 +301,15 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.packet_id==0&&
                 ack_view->header.client_id==0&&ack_view->size==2&&read_be16(scratch.data())==0,
                 "initial ACK uses public bootstrap key and correct counter");
+            for(std::uint16_t i=1;i<initial_count;++i){
+                readable(peer.fd);
+                const auto bytes=recv(peer.fd,raw.data(),raw.size(),0);
+                expect(bytes>0,"fragment ACK wire");
+                const auto packet=open_bootstrap_packet(Direction::client_to_server,
+                    std::span{raw}.first(static_cast<std::size_t>(bytes)),scratch);
+                expect(packet&&packet->header.type==Type::ack&&packet->header.packet_id==i&&
+                    packet->size==2&&read_be16(scratch.data())==i,"fragment ACK order");
+            }
             if(identity_mode==11){
                 const auto initial_ack=raw;
                 const auto repeat=[&](std::span<const std::uint8_t> packet){
@@ -391,9 +424,10 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 send_confirm(0);
                 expect(driver.receive_one(1,3002,raw,scratch)==UdpCommandInput::ignored&&!driver.ready(),
                     "consumed bootstrap command ID cannot confirm");
-                send_confirm(1);
+                const std::uint16_t next=identity_mode==12?3:1;
+                send_confirm(next);
                 expect(driver.receive_one(1,3003,raw,scratch)==UdpCommandInput::admitted,
-                    "session command ID continues at one");
+                    "session command ID continues after all bootstrap fragments");
                 std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
                 std::array<std::uint8_t,command_text_limit> text{};
                 expect(driver.take(1,3003,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
@@ -403,9 +437,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 expect(ack>0,"session ACK wire");
                 const auto decoded=open_encrypted_packet(material,Direction::client_to_server,0,
                     std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
-                expect(decoded&&decoded->header.type==Type::ack&&decoded->header.packet_id==1&&
-                    decoded->header.client_id==7&&decoded->size==2&&read_be16(scratch.data())==1,
-                    "encrypted ACK counter continues at one");
+                expect(decoded&&decoded->header.type==Type::ack&&decoded->header.packet_id==next&&
+                    decoded->header.client_id==7&&decoded->size==2&&read_be16(scratch.data())==next,
+                    "encrypted ACK counter continues after all bootstrap ACKs");
             }
             expect(driver.close(1),"legacy identity session close");
         }

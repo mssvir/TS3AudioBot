@@ -12,6 +12,8 @@ Run the executable with a numeric IPv4 endpoint, UDP port, explicit handshake pr
 2. The independently obtained server P-256 public point, encoded as 130 hex characters.
 3. An escaped TeamSpeak `clientinit` command that fits in one client command datagram and includes the appropriate version fields, identity offset and channel or login settings.
 
+The owned handshake accepts bounded, potentially fragmented bootstrap negotiation (up to 32 packets and 12 KiB command text), preserves the consumed command and ACK counts, and requires a negotiated-key ACK of clientek before modern session activation. These changes are experimental and require exact-source runner validation. Public bootstrap ACKs are not authentication.
+
 The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
 
 During playback the client periodically queries its own client record over the authenticated command lane. An authenticated reply or matched acknowledgement refreshes session liveness. The existing transport idle timeout still applies if the peer stops responding.
