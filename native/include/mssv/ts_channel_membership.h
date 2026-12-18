@@ -61,6 +61,46 @@ enum class ChannelSnapshotIssue : std::uint8_t {
     return inspect_self_channel_snapshot(response,token,expected_channel,expected_uid)==
         ChannelSnapshotIssue::none;
 }
+// Diagnostic-only shape of a clientinfo notification. Never use these
+// flags as authorization or as a substitute for a correlated response.
+[[nodiscard]] inline unsigned inspect_clientinfo_notification_shape(
+    std::string_view wire,std::uint16_t client,std::uint64_t channel,
+    std::string_view uid) noexcept
+{
+    ParsedCommandText parsed{};
+    if(!parse_command_text(wire,CommandTextKind::named,parsed,nullptr,
+        CommandTextDialect::server_empty_fields)||parsed.name!="notifyclientinfo")
+        return 0;
+    unsigned bits=1; // syntax
+    if(parsed.row_count!=1||parsed.option_count)return bits;
+    bits|=2; // single row
+    const auto numeric_match=[](std::string_view value,std::uint64_t expected){
+        std::uint64_t actual=0;
+        const auto n=std::from_chars(value.data(),value.data()+value.size(),actual);
+        return expected&&n.ec==std::errc{}&&n.ptr==value.data()+value.size()&&actual==expected;
+    };
+    for(std::size_t i=0;i<parsed.field_count;++i){
+        const auto& field=parsed.fields[i];
+        if(field.key=="clid"){
+            bits|=4;if(numeric_match(field.value,client))bits|=8;
+        }else if(field.key=="cid"){
+            bits|=16;if(numeric_match(field.value,channel))bits|=32;
+        }else if(field.key=="client_unique_identifier"){
+            bits|=64;
+            std::array<char,28> decoded{};
+            const auto n=unescape_command_value(field.value,decoded);
+            if(n&&*n==decoded.size()&&std::string_view(decoded.data(),decoded.size())==uid)
+                bits|=128;
+        }else if(field.key=="return_code"){
+            bits|=256;
+        }else if(field.key=="ctid"){
+            bits|=512;if(numeric_match(field.value,channel))bits|=1024;
+        }else if(field.key=="client_channel_id"){
+            bits|=2048;if(numeric_match(field.value,channel))bits|=4096;
+        }
+    }
+    return bits;
+}
 // A fail-closed, serialized policy for a future explicitly authorized
 // channel-audio owner. A successful self snapshot is necessary but not a
 // permission grant. Feed only admitted authenticated notifications.

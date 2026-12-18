@@ -808,6 +808,22 @@ void channel_snapshot()
         !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
         "mixed-case exception scoped to exact response key");
 }
+void clientinfo_notification_shape()
+{
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const auto inspect=[&](std::string_view wire){
+        return inspect_clientinfo_notification_shape(wire,7,42,uid);
+    };
+    expect(inspect("notifyclientinfo clid=7 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_away_message")==255,
+        "single self notification shape");
+    expect(inspect("notifyclientinfo clid=9 cid=43 client_unique_identifier=BBBBBBBBBBBBBBBBBBBBBBBBBBB=")==87,
+        "other client/channel/UID never marked matching");
+    expect(inspect("notifyclientinfo clid=7 ctid=42 client_channel_id=42 return_code=1")==7951,
+        "alternate fields reported without granting proof");
+    expect(inspect("notifyclientinfo clid=7 clid=7")==0&&
+        inspect("notifyclientinfo clid=7|clid=9")==1&&
+        inspect("notifyclientmoved clid=7 ctid=42")==0,"invalid or different notification");
+}
 void channel_playback_guard()
 {
     const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -846,5 +862,5 @@ void channel_playback_guard()
     expect(!guard.permits(6)&&!guard.begin(6,7,42,7,uid),"closed epoch cannot be reused");
 }
 }
-int main(){try{channel_playback_guard();channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{clientinfo_notification_shape();channel_playback_guard();channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -99,8 +99,13 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                 }
                 if(msg.size){
                     const std::string_view wire{reinterpret_cast<const char*>(text.data()),msg.size};
-                    if(channel_pending&&wire.substr(0,wire.find(' '))=="notifyclientinfo")
+                    if(channel_pending&&wire.substr(0,wire.find(' '))=="notifyclientinfo"){
                         ++clientinfo_notifications;
+                        // No raw notification values or identifiers leave the probe.
+                        std::printf("probe_clientinfo_shape=%u\\n",
+                            inspect_clientinfo_notification_shape(wire,client_id,
+                                expected_channel,{self_uid.data(),self_uid.size()}));
+                    }
                     const auto error=parse_command_error({reinterpret_cast<const char*>(text.data()),msg.size});
                     if(error&&!error->ok()){
                         std::printf("probe_server_error=%u\n",static_cast<unsigned>(error->id));return 1;
