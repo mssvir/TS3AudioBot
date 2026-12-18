@@ -2,6 +2,7 @@
 #include "endpoint_trust.h"
 #include "mssv/ts_playback_voice_sink.h"
 #include "mssv/ts_runtime_poll.h"
+#include "mssv/ts_client_commands.h"
 #include <arpa/inet.h>
 #include <cerrno>
 #include <charconv>
@@ -35,10 +36,10 @@ struct InputLine {
     InputLine& operator=(const InputLine&) = delete;
     ~InputLine() { clear(); }
     void clear() noexcept { OPENSSL_cleanse(bytes.data(),bytes.size()); }
-    std::optional<std::string_view> read()
+    std::optional<std::string_view> read(bool allow_empty=false)
     {
         if(!std::cin.getline(bytes.data(),static_cast<std::streamsize>(bytes.size())) ||
-            std::cin.eof() || std::cin.gcount()<2) return std::nullopt;
+            std::cin.eof() || std::cin.gcount()<(allow_empty?1:2)) return std::nullopt;
         const std::string_view value(bytes.data(),static_cast<std::size_t>(std::cin.gcount()-1));
         if(value.find('\0')!=std::string_view::npos || value.find('\r')!=std::string_view::npos)
             return std::nullopt;
@@ -190,7 +191,10 @@ void usage(std::ostream& out)
     out<<"Usage: mssv_native_playback_client <IPv4> <port> <legacy|modern> <absolute-ffmpeg> <absolute-audio-file>\n"
         <<"Optional: --trust-dir <absolute-private-directory> to remember the key per IP and port.\n"
         <<"Read three LF-terminated lines on private stdin: identity, hex server pin, escaped clientinit.\n"
-        <<"With --trust-dir, use - for the pin line. Verify the destination before first use.\n";
+        <<"With --trust-dir, use - for the pin line. Verify the destination before first use.\n"
+        <<"Alternatively --build-clientinit requires an explicit pin and seven more private stdin lines:\n"
+        <<"nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
+        <<"Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n";
 }
 } // namespace
 
@@ -198,7 +202,8 @@ int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){usage(std::cout);return 0;}
     const bool use_trust=argc==8&&std::string_view(argv[6])=="--trust-dir";
-    if(argc!=6&&!use_trust){usage(std::cerr);return 2;}
+    const bool build_init=argc==7&&std::string_view(argv[6])=="--build-clientinit";
+    if(argc!=6&&!use_trust&&!build_init){usage(std::cerr);return 2;}
     sockaddr_in peer{};
     peer.sin_family=AF_INET;
     const std::string_view port=argv[2], profile=argv[3];
@@ -216,13 +221,39 @@ int main(int argc,char** argv)
     InputLine<normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> init_line;
     const auto encoded=identity_line.read();
     const auto pin_text=pin_line.read();
-    const auto init=init_line.read();
     Identity identity;
     IdentityOffsets offsets{};
     PublicPoint pin{};
-    if(!encoded||!pin_text||!init||!identity.import_identity_string(*encoded,offsets)||
+    if(!encoded||!pin_text||(build_init&&encoded->find('V')==std::string_view::npos)||!identity.import_identity_string(*encoded,offsets)||
         !(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){std::cerr<<"invalid_private_input\n";return 2;}
     identity_line.clear();
+    std::optional<std::string_view> init;
+    if(build_init){
+        InputLine<128> nickname,version,platform;
+        InputLine<256> sign,channel;
+        InputLine<64> channel_hash,server_hash;
+        const auto n=nickname.read(),v=version.read(),p=platform.read(),s=sign.read(),c=channel.read(),
+            ch=channel_hash.read(true),sh=server_hash.read(true);
+        ClientUid uid{};
+        const auto hash_shape=[](std::string_view h){
+            if(h.empty())return true;
+            if(h.size()!=28||h.back()!='=')return false;
+            for(char x:h.substr(0,27))
+                if(!((x>='A'&&x<='Z')||(x>='a'&&x<='z')||(x>='0'&&x<='9')||x=='+'||x=='/'))return false;
+            return true;
+        };
+        if(!n||!v||!p||!s||!c||!ch||!sh||!hash_shape(*ch)||!hash_shape(*sh)||!identity.uid(uid)){
+            std::cerr<<"invalid_clientinit_fields\n";return 2;
+        }
+        ClientInitFields fields{};
+        fields.nickname=*n;fields.version=*v;fields.platform=*p;fields.version_sign=*s;
+        fields.default_channel=*c;fields.default_channel_password_hash=*ch;fields.server_password_hash=*sh;
+        fields.key_offset=offsets.valid;fields.hwid=std::string_view(uid.data(),uid.size());
+        const auto count=build_clientinit_command(fields,std::span{init_line.bytes}.first(init_line.bytes.size()-1));
+        OPENSSL_cleanse(uid.data(),uid.size());
+        if(count)init=std::string_view(init_line.bytes.data(),*count);
+    }else init=init_line.read();
+    if(!init){std::cerr<<"invalid_clientinit\n";return 2;}
     const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())

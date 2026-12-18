@@ -135,6 +135,22 @@ void exercise()
     expect(prepare_modern_session(client,client_identity,pin,presented,license,
         server_proof,license_epoch+1,alpha,beta,handoff,ek)&&
         !client.ready()&&handoff.mode()==ClientHandshakeMode::modern,"modern handoff prepared");
+    // The pre-activation proof must be an encrypted ACK under this exact key.
+    std::array<std::uint8_t,64> ack_wire{};
+    const std::array<std::uint8_t,2> correct_ack{0,1}, wrong_ack{0,2};
+    const Header ack_header{7,0,Type::ack,0};
+    const auto verify_ack=[&](const CryptoMaterial& key,auto payload, std::uint16_t id){
+        auto h=ack_header;h.packet_id=id;
+        const auto n=seal_encrypted_packet(key,Direction::server_to_client,h,{id,0},payload,ack_wire);
+        return n&&handoff.verifies_clientek_ack(std::span{ack_wire}.first(*n));
+    };
+    expect(verify_ack(reference,correct_ack,7)&&handoff.ready(),"session encrypted clientek ACK");
+    expect(!verify_ack(reference,wrong_ack,8),"wrong ACK target");
+    auto different=expected;different[0]^=1;CryptoMaterial other_key;
+    expect(other_key.initialize(alpha,beta,different)&&!verify_ack(other_key,correct_ack,9),"wrong session key");
+    const auto public_ack=seal_bootstrap_packet(Direction::server_to_client,ack_header,correct_ack,ack_wire);
+    expect(public_ack&&!handoff.verifies_clientek_ack(std::span{ack_wire}.first(*public_ack))&&handoff.ready(),
+        "public ACK cannot activate pending material");
     CryptoMaterial handed;
     expect(handoff.consume([&](ClientHandshakeMode mode,auto a,auto b,auto secret_bytes)
         noexcept -> std::optional<std::uint64_t>{
