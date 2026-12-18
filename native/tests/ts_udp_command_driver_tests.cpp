@@ -2,6 +2,7 @@
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
+#include "mssv/ts_playback_probe.h"
 #include "mssv/ts_runtime_poll.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
@@ -17,6 +18,83 @@ struct Fd {int fd;~Fd(){if(fd>=0)(void)::close(fd);}};
 void readable(int fd)
 {
     pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
+}
+
+
+void shared_playback_probe_epochs()
+{
+    struct Set {
+        using Time=InitState::Time;
+        std::array<std::uint32_t,2> codes{};
+        std::array<unsigned,2> calls{};
+        TrackedSendResult request(ConnectionPollHandle h,std::uint64_t,std::uint64_t,Time,
+            std::string_view name,std::span<const CommandField> fields,std::uint64_t token,
+            std::uint64_t,std::span<char>) noexcept
+        {
+            if(h.slot>=2||name!="clientinfo"||fields.size()!=1||fields[0].key!="clid"||
+                fields[0].value!=(h.slot?"8":"7"))return {TrackedSendStatus::rejected,{}};
+            ++calls[h.slot];return {TrackedSendStatus::staged,CommandRequest{++codes[h.slot],token,100}};
+        }
+    } set;
+    PlaybackProbe a,b;
+    constexpr ConnectionPollHandle ha{0,1},hb{1,1};
+    constexpr std::string_view ua="AAAAAAAAAAAAAAAAAAAAAAAAAAA=",ub="BBBBBBBBBBBBBBBBBBBBBBBBBBB=";
+    const auto make_item=[](ConnectionPollHandle h,std::uint64_t epoch,std::uint64_t attempt){
+        ConnectionPollItem i{};i.handle=h;i.plan.epoch=epoch;i.plan.phase=ReconnectPhase::attempt;
+        i.plan.transport.emplace();i.plan.transport->attempt=attempt;
+        i.plan.transport->phase=OwnedConnectionPhase::connected;i.plan.confirm=true;return i;
+    };
+    auto ia=make_item(ha,1,1),ib=make_item(hb,1,1);
+    expect(a.begin_attempt(ha,1,1,42,ua)&&b.begin_attempt(hb,1,1,43,ub),"probe independent attempts");
+    auto ca=a.context(ia),cb=b.context(ib);
+    const CommandSessionMessage confirmed{SessionGateOutput::confirmed,0,{}};
+    expect(!a.confirm(ia)&&PlaybackProbe::receive(&ca,Type::command,confirmed,"initserver aclid=7")&&
+        PlaybackProbe::receive(&cb,Type::command,confirmed,"initserver aclid=8")&&
+        a.confirm(ia)&&b.confirm(ib),"probe authenticated confirmation before proof");
+    ia.plan.phase=ib.plan.phase=ReconnectPhase::connected;ia.plan.confirm=ib.plan.confirm=false;
+    std::array<char,128> scratch{};
+    expect(a.request(set,ia.plan,{},scratch)==TrackedSendStatus::staged&&
+        b.request(set,ib.plan,{},scratch)==TrackedSendStatus::staged&&
+        a.request(set,ia.plan,{},scratch)==TrackedSendStatus::busy&&
+        a.pending()&&b.pending()&&!a.guard().permits(1)&&!b.guard().permits(1),
+        "probe independent ordered request lanes");
+    const auto complete=[](std::uint32_t code,std::string_view body){
+        CommandSessionMessage m{SessionGateOutput::application,0,{}};
+        m.response=ResponseResult{ResponseInput::completed,CommandRequest{code,PlaybackProbe::token,100},
+            CommandErrorView{},body};return m;
+    };
+    const auto ar=complete(1,"cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    const auto br=complete(1,"cid=43 client_unique_identifier=BBBBBBBBBBBBBBBBBBBBBBBBBBB=");
+    auto wrong=a.context(ib);
+    expect(!PlaybackProbe::receive(&wrong,Type::command,br,"error id=0 msg=ok return_code=1")&&
+        a.pending()&&b.pending(),"cross-connection callback ignored even for matching token/code");
+    expect(PlaybackProbe::receive(&ca,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        a.guard().permits(1)&&!a.pending()&&b.pending()&&!b.guard().permits(1),
+        "first response cannot authorize second probe");
+    expect(PlaybackProbe::receive(&cb,Type::command,br,"error id=0 msg=ok return_code=1")&&
+        b.guard().permits(1),"second response authorizes second probe");
+    expect(a.request(set,ia.plan,{},scratch)==TrackedSendStatus::staged&&
+        !PlaybackProbe::receive(&ca,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        !a.guard().permits(1)&&b.guard().permits(1),"old code cannot satisfy periodic probe");
+    expect(a.close(ha,1,1)&&!a.close(ha,1,1),"probe close once");
+    expect(!a.begin_attempt(ha,1,1,42,ua)&&a.begin_attempt(ha,2,2,42,ua),"fresh epoch required");
+    auto fresh=make_item(ha,2,2);auto fc=a.context(fresh);
+    expect(!PlaybackProbe::receive(&ca,Type::command,confirmed,"initserver aclid=7")&&
+        PlaybackProbe::receive(&fc,Type::command,confirmed,"initserver aclid=7")&&a.confirm(fresh),
+        "stale confirmation cannot change fresh attempt");
+    fresh.plan.phase=ReconnectPhase::connected;fresh.plan.confirm=false;
+    set.codes[0]=0; // real command codes restart after a fresh transport
+    expect(a.request(set,fresh.plan,{},scratch)==TrackedSendStatus::staged&&
+        !PlaybackProbe::receive(&ca,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        !a.close(ha,1,1)&&a.pending()&&!a.guard().permits(2),
+        "stale result with reused return code cannot authorize fresh transport");
+    expect(PlaybackProbe::receive(&fc,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        a.guard().permits(2)&&b.guard().permits(1),"fresh independent snapshot");
+    expect(a.request(set,fresh.plan,{},scratch)==TrackedSendStatus::staged&&
+        !PlaybackProbe::receive(&fc,Type::command,complete(2,"cid=99 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            "error id=0 msg=ok return_code=2")&& !a.guard().permits(2)&&b.guard().permits(1),
+        "periodic wrong channel revokes only matching connection");
+    expect(a.close(ha,2,2)&&b.close(hb,1,1),"probe cleanup");
 }
 
 void shared_guarded_playback_bindings()
@@ -1641,5 +1719,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(int argc,char** argv){if(argc>2)return 2;try{shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(int argc,char** argv){if(argc>2)return 2;try{shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
