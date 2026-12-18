@@ -61,7 +61,7 @@ std::optional<ObservedKey> local_key(std::uint16_t port,std::uint32_t seconds)
         const auto plan=driver.owned_bootstrap_plan(attempt,now);
         if(!plan||plan->phase==Phase::expired) return std::nullopt;
         if(plan->phase==Phase::solve||plan->phase==Phase::identity_reply||plan->phase==Phase::finish_init){
-            if(service_owned_handshake_work(driver,attempt,now,temporary,PublicPoint{},seconds,1024)!=Step::progress)
+            if(service_owned_handshake_work(driver,attempt,now,temporary,PublicPoint{},seconds,{},1024)!=Step::progress)
                 return std::nullopt;
             continue;
         }
