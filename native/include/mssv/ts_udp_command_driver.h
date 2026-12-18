@@ -334,6 +334,23 @@ public:
         if(result.state==S::failed)abort_init();
         return result;
     }
+    // Pre-session diagnostic only. Check an encrypted ACK with the alpha
+    // belonging to this attempt without exposing it or activating a session.
+    [[nodiscard]] bool matches_observed_clientek_ack(std::uint64_t attempt_id,
+        std::span<const std::uint8_t,54> beta,std::span<const std::uint8_t,64> shared,
+        std::span<const std::uint8_t> raw) const noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||owned_mode_!=ClientHandshakeMode::modern||
+            !identity_reply_||init_active_||session_.active()||initial_candidate_)return false;
+        const auto packet=parse_datagram(Direction::server_to_client,raw);
+        if(!packet||packet->header.type!=Type::ack||packet->header.flags!=0||packet->payload.size()!=2)
+            return false;
+        CryptoMaterial material;
+        if(!material.initialize(init_alpha_,beta,shared))return false;
+        std::array<std::uint8_t,2> plaintext{};
+        return open_encrypted_packet(material,Direction::server_to_client,0,raw,plaintext)&&
+            read_be16(plaintext.data())==1;
+    }
     // Optional narrow wire-to-fields receive path for the configured
     // profile. A candidate stages eligibility for one bootstrap ACK and
     // is retained privately for comparison at key preparation. It does
