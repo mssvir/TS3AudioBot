@@ -59,23 +59,41 @@ std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool
     if(command.empty())return std::nullopt;
     observation.terminal_null=command.back()==0;
     if(observation.terminal_null)command=command.first(command.size()-1);
-    const std::string_view text(reinterpret_cast<const char*>(command.data()),command.size());
-    ParsedCommandText parsed{};
-    observation.decode_stage="command_text";
-    if(!parse_command_text(text,CommandTextKind::named,parsed))return std::nullopt;
-    observation.decode_stage=parsed.name=="error"?"server_error":"command_shape";
-    if(parsed.row_count!=1||parsed.option_count||(parsed.name!="initivexpand"&&parsed.name!="initivexpand2"))
+    std::string_view text(reinterpret_cast<const char*>(command.data()),command.size());
+    const auto first_space=text.find(' ');
+    const auto name=text.substr(0,first_space);
+    observation.decode_stage=name=="error"?"server_error":"command_name";
+    if(first_space==std::string_view::npos||(name!="initivexpand"&&name!="initivexpand2"))
         return std::nullopt;
+    text.remove_prefix(first_space+1);
+    observation.decode_stage="command_shape";
+    if(text.find('|')!=std::string_view::npos||text.find('\0')!=std::string_view::npos)
+        return std::nullopt;
+    // ReSpeak section 3.2 identifies omega as the only field needed to observe
+    // the public point. The managed reader separates fields on ASCII space
+    // and ignores unrelated tokens. Keep this reader out of session setup.
+    std::optional<std::string_view> omega;
+    while(!text.empty()){
+        const auto next=text.find(' ');
+        const auto token=text.substr(0,next);
+        if(token.starts_with("omega=")){
+            if(omega)return std::nullopt;
+            omega=token.substr(std::string_view("omega=").size());
+        }
+        if(next==std::string_view::npos)break;
+        text.remove_prefix(next+1);
+    }
+    observation.decode_stage="omega_absent";
+    if(!omega)return std::nullopt;
     PublicKeyDer der{};
-    const auto omega=handshake_detail::field(parsed,"omega");
-    observation.omega_size=omega.size();
+    observation.omega_size=omega->size();
     observation.decode_stage="omega_base64";
-    const auto size=handshake_detail::decode(omega,der);
+    const auto size=handshake_detail::decode(*omega,der);
     if(!size||!*size)return std::nullopt;
     observation.decode_stage="public_der";
     observation.der_size=*size;
     if(*size>=6&&der[0]==0x30&&der[2]==3&&der[3]==2)observation.der_unused_bits=der[4];
-    ObservedKey key{{},parsed.name=="initivexpand"?ClientHandshakeMode::legacy:ClientHandshakeMode::modern};
+    ObservedKey key{{},name=="initivexpand"?ClientHandshakeMode::legacy:ClientHandshakeMode::modern};
     if(!Identity::parse_public_der(std::span{der}.first(*size),key.point))return std::nullopt;
     return key;
 }
