@@ -50,7 +50,17 @@ void ping_probe(){
     pong.payload=zero;
     const auto wrapped=probe.observe_pong(pong,40002000);
     expect(wrapped&&wrapped->elapsed_us==1000,"rollover echo");
+    const auto receipt=probe.receipt();
+    expect(receipt.sent==4&&receipt.matched==2&&receipt.superseded==1&&
+        receipt.expired==1&&!receipt.pending&&receipt.min_us==250&&receipt.max_us==1000,
+        "untrusted probe accounting separates matched, superseded, expired");
+    expect(probe.record_sent({1,1},40003000)&&probe.receipt().pending&&
+        probe.receipt().sent==5,"pending is not counted as missing");
     probe.reset();
+    const auto cleared=probe.receipt();
+    expect(!cleared.pending&&cleared.sent==0&&cleared.matched==0&&
+        cleared.superseded==0&&cleared.expired==0&&!cleared.min_us&&!cleared.max_us,
+        "no statistics inherited across a fresh session");
     expect(!probe.pending()&&probe.record_sent({0,0},0),"new session reset");
 }
 
