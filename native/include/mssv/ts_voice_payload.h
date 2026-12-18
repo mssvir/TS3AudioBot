@@ -3,6 +3,7 @@
 #define MSSV_TS_VOICE_PAYLOAD_H
 #include "mssv/ts_packet.h"
 #include <algorithm>
+#include <limits>
 
 namespace mssv::ts {
 // C2S voice payloads from TsFullClient.SendAudio* and PacketHandler.
@@ -24,6 +25,15 @@ inline constexpr std::size_t voice_payload_limit=
     normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);
 inline constexpr std::size_t whisper_payload_limit=
     receive_buffer_limit-mac_size-header_size(Direction::client_to_server);
+[[nodiscard]] inline constexpr std::optional<std::size_t> whisper_audio_offset(
+    std::size_t channels,std::size_t clients) noexcept
+{
+    constexpr auto max_targets=std::numeric_limits<std::uint8_t>::max();
+    if(channels>max_targets||clients>max_targets||(channels==0&&clients==0))return std::nullopt;
+    const auto offset=5+channels*8+clients*2;
+    if(offset>=whisper_payload_limit)return std::nullopt;
+    return offset;
+}
 namespace voice_detail {
 inline constexpr bool valid_codec(VoiceCodec codec) noexcept
 {
@@ -61,10 +71,8 @@ inline bool fits(VoiceCodec codec,std::span<const std::uint8_t> audio,
     std::span<const std::uint16_t> clients,std::span<const std::uint8_t> audio,
     std::span<std::uint8_t> out) noexcept
 {
-    if(channels.size()>255||clients.size()>255||(channels.empty()&&clients.empty()))
-        return std::nullopt;
-    const auto offset=5+channels.size()*8+clients.size()*2;
-    if(!voice_detail::fits(codec,audio,offset,whisper_payload_limit,out))return std::nullopt;
+    const auto offset=whisper_audio_offset(channels.size(),clients.size());
+    if(!offset||!voice_detail::fits(codec,audio,*offset,whisper_payload_limit,out))return std::nullopt;
     voice_detail::prefix(out,id,codec);
     out[3]=static_cast<std::uint8_t>(channels.size());
     out[4]=static_cast<std::uint8_t>(clients.size());
@@ -72,7 +80,7 @@ inline bool fits(VoiceCodec codec,std::span<const std::uint8_t> audio,
     for(const auto channel:channels){voice_detail::write64(out.data()+cursor,channel);cursor+=8;}
     for(const auto client:clients){write_be16(out.data()+cursor,client);cursor+=2;}
     std::copy(audio.begin(),audio.end(),out.begin()+cursor);
-    return offset+audio.size();
+    return *offset+audio.size();
 }
 // Group whisper additionally requires Flag::new_protocol. The caller
 // selects the correct group ID and target semantics and checks permissions.

@@ -813,6 +813,58 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     expect(audio_reactor.run_ready(audio_now+20'000'000)&&
         audio_reactor.outcome(*audio_token)->state==AudioReactor::State::completed&&
         audio_reactor.detach(*audio_token),"playback completes and detaches");
+    // Whisper shares the confirmed owner/ACK/pending-slot gate, but has
+    // an independent wire sequence and explicit target format.
+    std::array<std::uint64_t,1> channels{0x0102030405060708ULL};
+    std::array<std::uint16_t,1> clients{0x1234};
+    const auto now=sample.steady;
+    expect(poll_set.stage_whisper(*handle,2,1,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
+        poll_set.stage_whisper(*handle,1,2,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
+        poll_set.stage_whisper(*handle,1,1,now,VoiceCodec::opus_music,{},{},audio)==V::rejected,
+        "whisper refuses stale identity and empty destinations");
+    const std::array<std::uint16_t,256> too_many_clients{};
+    expect(!WhisperDestination::copy({}, {})&&!WhisperDestination::copy({},too_many_clients),
+        "whisper binding rejects empty and overflowing target lists");
+    auto destination=WhisperDestination::copy(channels,clients);
+    expect(destination.has_value(),"whisper binding owns its target lists");
+    channels[0]=99;
+    clients[0]=98;
+    const auto voice_clock=[](void* context) noexcept {return *static_cast<InitState::Time*>(context);};
+    PlaybackVoiceSink<Queue::PollSet,WhisperDestination> whisper_sink(poll_set,*handle,1,1,
+        VoiceCodec::opus_music,std::move(*destination),voice_clock,&sample.steady);
+    PlaybackVoiceSink<Queue::PollSet,GroupWhisperDestination> group_sink(poll_set,*handle,1,1,
+        VoiceCodec::opus_music,{WhisperGroupType::server_group,WhisperGroupTarget::current_channel,9},
+        voice_clock,&sample.steady);
+    expect(whisper_sink.send(audio)==AudioSink::Result::accepted&&
+        poll_set.stage_voice(*handle,1,1,now,VoiceCodec::opus_music,audio)==V::busy,
+        "targeted whisper shares single pending slot");
+    AudioFixture group_player;
+    AudioReactor group_reactor;
+    const auto group_token=group_reactor.attach(group_player,group_sink);
+    expect(group_token&&group_reactor.run_ready(audio_now)&&
+        group_reactor.interest(*group_token)->state==AudioReactor::State::blocked&&
+        group_reactor.interest(*group_token)->write_fd==-1&&group_player.ticks==1,
+        "group playback retains audio behind targeted whisper");
+    expect(io(now,false,true)==H::progress,"targeted whisper sent");
+    const auto targeted=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    const std::array<std::uint8_t,18> targeted_bytes{0,0,5,1,1,1,2,3,4,5,6,7,8,0x12,0x34,0xaa,0xbb,0xcc};
+    expect(targeted&&targeted->header.type==Type::voice_whisper&&targeted->header.packet_id==0&&
+        targeted->header.client_id==7&&!targeted->header.has(Flag::new_protocol)&&
+        targeted->payload.size()==targeted_bytes.size()&&
+        std::equal(targeted_bytes.begin(),targeted_bytes.end(),targeted->payload.begin()),
+        "targeted whisper exact wire");
+    expect(group_reactor.notify_writable(*group_token,-1)&&group_reactor.run_ready(audio_now)&&
+        group_reactor.interest(*group_token)->state==AudioReactor::State::active&&group_player.ticks==1,
+        "group playback retries the held audio after targeted whisper send");
+    expect(io(now,false,true)==H::progress,"group whisper sent");
+    const auto grouped=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    const std::array<std::uint8_t,16> grouped_bytes{0,1,5,0,1,0,0,0,0,0,0,0,9,0xaa,0xbb,0xcc};
+    expect(grouped&&grouped->header.type==Type::voice_whisper&&grouped->header.packet_id==1&&
+        grouped->header.client_id==7&&grouped->header.has(Flag::new_protocol)&&
+        grouped->payload.size()==grouped_bytes.size()&&
+        std::equal(grouped_bytes.begin(),grouped_bytes.end(),grouped->payload.begin()),
+        "group whisper exact wire");
+    expect(group_reactor.detach(*group_token),"group playback detaches");
 #ifdef MSSV_TEST_OWNED_FFMPEG
     if(ffmpeg){
         // Acknowledge the original reliable clientinit before advancing
@@ -824,116 +876,94 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         send_peer(std::span{wire}.first(*ack_size));
         expect(owner.service_io(1,start+3s,true,false,raw,scratch).input==I::admitted,
             "media clientinit ACK admitted");
-        mssv::NativePlaybackSession media(2,64000);
-        const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
-            "-filter_threads","1","-threads","1","-f","lavfi","-i",
-            "sine=frequency=440:sample_rate=48000:duration=0.4",
-            "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
-        expect(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==
-            MSSV_SESSION_STARTED,"owned real FFmpeg starts");
-        using MediaReactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,1>;
-        MediaReactor media_reactor;
-        RuntimePoll<Queue,MediaReactor> runtime;
-        const auto token=media_reactor.attach(media,audio_sink);
-        expect(token.has_value(),"owned real media attached");
-        int error=OPUS_OK;
-        std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)> decoder(
-            opus_decoder_create(48000,2,&error),opus_decoder_destroy);
-        expect(decoder&&error==OPUS_OK,"independent Opus decoder");
-        std::array<opus_int16,1920> decoded{};
-        std::size_t packets=0;
-        bool audible=false,complete=false;
-        const auto wall_start=InitState::Clock::now();
-        const auto wall_end=wall_start+10s;
-        const auto refresh_time=[&](){
-            sample.steady=start+3s+(InitState::Clock::now()-wall_start);
-            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                sample.steady.time_since_epoch()).count());
-        };
-        while(InitState::Clock::now()<wall_end){
-            const auto before=refresh_time();
-            const auto round=runtime.run_once(queue,media_reactor,before,25,3,raw,scratch);
-            expect(!round.error&&round.count==1&&!round.completed.count&&
-                !round.polled.control_events,"owned media shared wait");
-            const auto& dispatch=round.dispatched[0].connection;
-            expect(dispatch.kind==ConnectionDispatchKind::idle||
-                (dispatch.kind==ConnectionDispatchKind::io&&dispatch.io&&
-                 (dispatch.io->step==H::progress||dispatch.io->step==H::waiting)),
-                "owned media connection progress");
-            bool delivered=false;
-            for(;;){
-                const auto bytes=recv(peer.fd,raw.data(),raw.size(),MSG_DONTWAIT);
-                if(bytes<0){
-                    if(errno==EINTR)continue;
-                    expect(errno==EAGAIN||errno==EWOULDBLOCK,"owned peer nonblocking receive");
-                    break;
+        const auto run_media=[&](mssv::AudioPacketSink& media_sink,Type type,bool group,
+            std::uint16_t first_id,std::span<const std::uint8_t> destination_prefix){
+            mssv::NativePlaybackSession media(2,64000);
+            const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
+                "-filter_threads","1","-threads","1","-f","lavfi","-i",
+                "sine=frequency=440:sample_rate=48000:duration=0.4",
+                "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+            expect(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==
+                MSSV_SESSION_STARTED,"owned real FFmpeg starts");
+            using MediaReactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,1>;
+            MediaReactor media_reactor;
+            RuntimePoll<Queue,MediaReactor> runtime;
+            const auto token=media_reactor.attach(media,media_sink);
+            expect(token.has_value(),"owned real media attached");
+            int error=OPUS_OK;
+            std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)> decoder(
+                opus_decoder_create(48000,2,&error),opus_decoder_destroy);
+            expect(decoder&&error==OPUS_OK,"independent Opus decoder");
+            std::array<opus_int16,1920> decoded{};
+            std::size_t packets=0;
+            bool audible=false,complete=false;
+            const auto session_time=sample.steady;
+            const auto wall_start=InitState::Clock::now();
+            const auto wall_end=wall_start+10s;
+            const auto refresh_time=[&](){
+                sample.steady=session_time+(InitState::Clock::now()-wall_start);
+                return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    sample.steady.time_since_epoch()).count());
+            };
+            while(InitState::Clock::now()<wall_end){
+                const auto before=refresh_time();
+                const auto round=runtime.run_once(queue,media_reactor,before,25,3,raw,scratch);
+                expect(!round.error&&round.count==1&&!round.completed.count&&
+                    !round.polled.control_events,"owned media shared wait");
+                const auto& dispatch=round.dispatched[0].connection;
+                expect(dispatch.kind==ConnectionDispatchKind::idle||
+                    (dispatch.kind==ConnectionDispatchKind::io&&dispatch.io&&
+                     (dispatch.io->step==H::progress||dispatch.io->step==H::waiting)),
+                    "owned media connection progress");
+                bool delivered=false;
+                for(;;){
+                    const auto bytes=recv(peer.fd,raw.data(),raw.size(),MSG_DONTWAIT);
+                    if(bytes<0){
+                        if(errno==EINTR)continue;
+                        expect(errno==EAGAIN||errno==EWOULDBLOCK,"owned peer nonblocking receive");
+                        break;
+                    }
+                    expect(bytes>0&&packets<20,"owned media exact bounded packet count");
+                    const auto packet=open_plain_packet(material,Direction::client_to_server,
+                        std::span{raw}.first(static_cast<std::size_t>(bytes)));
+                    const auto audio_offset=2+destination_prefix.size();
+                    expect(packet&&packet->header.type==type&&packet->header.client_id==7&&
+                        packet->header.packet_id==first_id+packets&&packet->payload.size()>audio_offset&&
+                        packet->header.has(Flag::new_protocol)==group&&
+                        read_be16(packet->payload.data())==first_id+packets&&
+                        std::equal(destination_prefix.begin(),destination_prefix.end(),packet->payload.begin()+2),
+                        "owned real Opus wire sequence, codec and destination");
+                    const auto audio_bytes=packet->payload.subspan(audio_offset);
+                    expect(opus_decode(decoder.get(),audio_bytes.data(),
+                        static_cast<opus_int32>(audio_bytes.size()),decoded.data(),960,0)==960,
+                        "owned wire decodes to 20 ms stereo");
+                    audible=audible||std::any_of(decoded.begin(),decoded.end(),
+                        [](opus_int16 value){return value>100||value< -100;});
+                    ++packets;delivered=true;
                 }
-                expect(bytes>0&&packets<20,"owned media exact bounded packet count");
-                const auto packet=open_plain_packet(material,Direction::client_to_server,
-                    std::span{raw}.first(static_cast<std::size_t>(bytes)));
-                expect(packet&&packet->header.type==Type::voice&&packet->header.client_id==7&&
-                    packet->header.packet_id==packets+1&&packet->payload.size()>3&&
-                    read_be16(packet->payload.data())==packets+1&&packet->payload[2]==5,
-                    "owned real Opus wire sequence and codec");
-                const auto audio_bytes=packet->payload.subspan(3);
-                expect(opus_decode(decoder.get(),audio_bytes.data(),
-                    static_cast<opus_int32>(audio_bytes.size()),decoded.data(),960,0)==960,
-                    "owned wire decodes to 20 ms stereo");
-                audible=audible||std::any_of(decoded.begin(),decoded.end(),
-                    [](opus_int16 value){return value>100||value< -100;});
-                ++packets;delivered=true;
+                if(delivered&&media_reactor.interest(*token)->state==MediaReactor::State::blocked)
+                    expect(media_reactor.notify_writable(*token,-1),"owned media resumes after UDP progress");
+                expect(media_reactor.run_ready(refresh_time()),"owned real media dispatch");
+                const auto result=media_reactor.outcome(*token);
+                expect(result&&result->state!=MediaReactor::State::failed,"owned real media healthy");
+                if(result->state==MediaReactor::State::completed&&packets==20){
+                    expect(result->player_step.discarded_tail==0&&
+                        result->player_step.exit_kind==MSSV_SESSION_EXIT_CODE&&
+                        result->player_step.exit_value==0,"owned media natural EOF");
+                    complete=true;break;
+                }
             }
-            if(delivered&&media_reactor.interest(*token)->state==MediaReactor::State::blocked)
-                expect(media_reactor.notify_writable(*token,-1),"owned media resumes after UDP progress");
-            expect(media_reactor.run_ready(refresh_time()),"owned real media dispatch");
-            const auto result=media_reactor.outcome(*token);
-            expect(result&&result->state!=MediaReactor::State::failed,"owned real media healthy");
-            if(result->state==MediaReactor::State::completed&&packets==20){
-                expect(result->player_step.discarded_tail==0&&
-                    result->player_step.exit_kind==MSSV_SESSION_EXIT_CODE&&
-                    result->player_step.exit_value==0,"owned media natural EOF");
-                complete=true;break;
-            }
-        }
-        expect(complete&&audible&&packets==20,"owned real FFmpeg to UDP complete and audible");
-        expect(media_reactor.detach(*token)&&media.stop(100,1000)==0&&
-            mssv_session_active_count()==0,"owned real media cleanup");
-        std::cout<<"owned FFmpeg to confirmed UDP: 20 stereo Opus packets decoded\\n";
+            expect(complete&&audible&&packets==20,"owned real FFmpeg to UDP complete and audible");
+            expect(media_reactor.detach(*token)&&media.stop(100,1000)==0&&
+                mssv_session_active_count()==0,"owned real media cleanup");
+        };
+        const std::array<std::uint8_t,1> channel_prefix{5};
+        run_media(audio_sink,Type::voice,false,1,channel_prefix);
+        run_media(whisper_sink,Type::voice_whisper,false,2,std::span{targeted_bytes}.subspan(2,13));
+        run_media(group_sink,Type::voice_whisper,true,22,std::span{grouped_bytes}.subspan(2,11));
+        std::cout<<"owned FFmpeg to confirmed UDP: 20 stereo Opus packets decoded per destination\n";
     }
 #endif
-    // Whisper shares the confirmed owner/ACK/pending-slot gate, but has
-    // an independent wire sequence and explicit target format.
-    const std::array<std::uint64_t,1> channels{0x0102030405060708ULL};
-    const std::array<std::uint16_t,1> clients{0x1234};
-    const auto now=sample.steady;
-    expect(poll_set.stage_whisper(*handle,2,1,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
-        poll_set.stage_whisper(*handle,1,2,now,VoiceCodec::opus_music,channels,clients,audio)==V::not_ready&&
-        poll_set.stage_whisper(*handle,1,1,now,VoiceCodec::opus_music,{},{},audio)==V::rejected,
-        "whisper refuses stale identity and empty destinations");
-    expect(poll_set.stage_whisper(*handle,1,1,now,VoiceCodec::opus_music,channels,clients,audio)==V::staged&&
-        poll_set.stage_group_whisper(*handle,1,1,now,VoiceCodec::opus_music,
-            WhisperGroupType::server_group,WhisperGroupTarget::current_channel,9,audio)==V::busy&&
-        poll_set.stage_voice(*handle,1,1,now,VoiceCodec::opus_music,audio)==V::busy,
-        "targeted whisper shares single pending slot");
-    expect(io(now,false,true)==H::progress,"targeted whisper sent");
-    const auto targeted=open_plain_packet(material,Direction::client_to_server,receive_peer());
-    const std::array<std::uint8_t,18> targeted_bytes{0,0,5,1,1,1,2,3,4,5,6,7,8,0x12,0x34,0xaa,0xbb,0xcc};
-    expect(targeted&&targeted->header.type==Type::voice_whisper&&targeted->header.packet_id==0&&
-        targeted->header.client_id==7&&!targeted->header.has(Flag::new_protocol)&&
-        targeted->payload.size()==targeted_bytes.size()&&
-        std::equal(targeted_bytes.begin(),targeted_bytes.end(),targeted->payload.begin()),
-        "targeted whisper exact wire");
-    expect(poll_set.stage_group_whisper(*handle,1,1,now,VoiceCodec::opus_music,
-        WhisperGroupType::server_group,WhisperGroupTarget::current_channel,9,audio)==V::staged,
-        "group whisper staged");
-    expect(io(now,false,true)==H::progress,"group whisper sent");
-    const auto grouped=open_plain_packet(material,Direction::client_to_server,receive_peer());
-    const std::array<std::uint8_t,16> grouped_bytes{0,1,5,0,1,0,0,0,0,0,0,0,9,0xaa,0xbb,0xcc};
-    expect(grouped&&grouped->header.type==Type::voice_whisper&&grouped->header.packet_id==1&&
-        grouped->header.client_id==7&&grouped->header.has(Flag::new_protocol)&&
-        grouped->payload.size()==grouped_bytes.size()&&
-        std::equal(grouped_bytes.begin(),grouped_bytes.end(),grouped->payload.begin()),
-        "group whisper exact wire");
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     const auto request=poll_set.request(*handle,1,1,sample.steady,"whoami",{},42,5000,command_buffer);
@@ -951,7 +981,9 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
         !poll_set.recover(*handle,1)&&poll_set.detach(*handle)&&
         !poll_set.stop(*handle,1),"owner returns abandoned request exactly once");
-    expect(audio_sink.send(audio)==AudioSink::Result::failed,"detached connection rejects old playback binding");
+    expect(audio_sink.send(audio)==AudioSink::Result::failed&&
+        whisper_sink.send(audio)==AudioSink::Result::failed&&group_sink.send(audio)==AudioSink::Result::failed,
+        "detached connection rejects old playback bindings for all destinations");
     expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,replacement_time,replacement_time+10s,replacement)==2,
         "owner replacement starts after recovery without consuming an attempt on rejection");
     expect(owner.service_io(1,replacement_time,true,true,raw,scratch).step==H::stale&&
