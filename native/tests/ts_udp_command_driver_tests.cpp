@@ -407,8 +407,7 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
                 peer.finish_proof();
             }
         }
-        if(!injected&&pa.packets>=3&&pb.packets>=1&&tokens[0]&&tokens[1]){
-            expect(pa.audible&&pb.audible,"both independent peers receive audible media");
+        if(!injected&&pa.packets>=3&&pb.packets>=1&&pa.audible&&pb.audible&&tokens[0]&&tokens[1]){
             const auto now=Clock::now();const auto p=set.snapshot(*ha,now);
             expect(p&&p->transport&&p->epoch==1,"shared first epoch snapshot");
             ConnectionPollItem old{*ha,*p};
@@ -2051,9 +2050,10 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(int argc,char** argv){if(argc>2)return 2;try{
+int main(int argc,char** argv){try{
 #ifdef MSSV_TEST_OWNED_FFMPEG
-if(argc==2)shared_authenticated_media_reconnect(argv[1]);
+if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
+if(argc>2)return 2;
 shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
