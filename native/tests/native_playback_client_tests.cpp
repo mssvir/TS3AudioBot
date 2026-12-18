@@ -242,13 +242,16 @@ using PlaybackProcess=std::unique_ptr<mssv_process_session,decltype(&mssv_sessio
 constexpr std::string_view clientinit="clientinit client_nickname=loopback";
 
 PlaybackProcess launch_playback(const char* client_exe,const char* ffmpeg,LoopbackPeer& peer,
-    const TrackFile& track,const Identity& identity,const PublicPoint& pin,const char* trust_dir)
+    const TrackFile& track,const Identity& identity,const PublicPoint& pin,const char* trust_dir,
+    bool guard=false)
 {
     peer.client={};
     const auto port=std::to_string(ntohs(peer.local.sin_port));
-    const char* args[]={"127.0.0.1",port.c_str(),"legacy",ffmpeg,track.name,"--trust-dir",trust_dir};
+    expect(!guard||!trust_dir,"guard fixture uses explicit pin");
+    const char* args[]={"127.0.0.1",port.c_str(),"legacy",ffmpeg,track.name,
+        guard?"--verify-channel-id":"--trust-dir",guard?"42":trust_dir};
     mssv_process_session* raw=nullptr;
-    expect(mssv_session_open(client_exe,args,trust_dir?std::size(args):std::size(args)-2,
+    expect(mssv_session_open(client_exe,args,(guard||trust_dir)?std::size(args):std::size(args)-2,
         &raw,nullptr,nullptr)==MSSV_SESSION_STARTED,
         "spawn native client executable");
     PlaybackProcess process(raw,mssv_session_destroy);
@@ -372,6 +375,141 @@ void verify_playback(const char* client_exe,const char* ffmpeg,LoopbackPeer& pee
     expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"native client fixture cleanup");
 }
 
+
+enum class GuardCase { correct,wrong_channel,wrong_uid,move_before_snapshot,move,leave,deleted };
+
+void verify_guarded_playback(const char* client_exe,const char* ffmpeg,GuardCase test)
+{
+    LoopbackPeer peer;
+    TrackFile track;
+    make_track(track,short_packets);
+    Identity identity,server;
+    PublicPoint pin{},client_point{};
+    ClientUid uid{};
+    std::array<std::uint8_t,32> scalar{};
+    scalar.back()=1;
+    expect(identity.import_scalar(scalar)&&identity.public_point(client_point)&&identity.uid(uid),
+        "guarded synthetic identity");
+    scalar.back()=2;
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"guarded synthetic pin");
+    const auto process=launch_playback(client_exe,ffmpeg,peer,track,identity,pin,nullptr,true);
+    auto* raw=process.get();
+    const Fd output{mssv_session_take_stdout(raw)};
+    expect(output.value>=0,"guarded client stdout");
+    CryptoMaterial material;
+    peer.negotiate(server,client_point,material);
+    const auto init=open_encrypted_packet(material,Direction::client_to_server,0,peer.receive(),peer.scratch);
+    expect(init&&init->header.type==Type::command&&init->header.packet_id==1,"guarded clientinit");
+    const auto send_ack=[&](std::uint16_t id,std::uint16_t target){
+        const auto ack=encode_ack(target);
+        peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,Type::ack,0},
+            Sequence{id,0},ack,peer.wire));
+    };
+    const auto send_command=[&](std::uint16_t id,std::string_view text){
+        peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,Type::command,0},
+            Sequence{id,0},{reinterpret_cast<const std::uint8_t*>(text.data()),text.size()},peer.wire));
+    };
+    const auto receive_ack=[&](std::uint16_t target){
+        const auto ack=open_encrypted_packet(material,Direction::client_to_server,0,peer.receive(),peer.scratch);
+        expect(ack&&ack->header.type==Type::ack&&ack->size==2&&
+            read_be16(peer.scratch.data())==target,"guarded command ACK (no premature voice)");
+    };
+    const auto quiet=[&]{
+        pollfd fd{peer.fd.value,POLLIN,0};
+        expect(poll(&fd,1,100)==0,"no voice or new datagram before snapshot completion");
+    };
+    send_ack(0,1);
+    send_command(1,"initserver aclid=7");
+    receive_ack(1);
+    const auto request=open_encrypted_packet(material,Direction::client_to_server,0,peer.receive(),peer.scratch);
+    expect(request&&request->header.type==Type::command&&request->header.packet_id==2&&
+        request->header.client_id==7,"guarded self snapshot request precedes audio");
+    ParsedCommandText parsed{};
+    const std::string_view request_text(reinterpret_cast<const char*>(peer.scratch.data()),request->size);
+    expect(handshake_detail::parse(request_text,"clientinfo",2,parsed)&&
+        handshake_detail::field(parsed,"clid")=="7"&&handshake_detail::field(parsed,"return_code")=="1",
+        "guarded self snapshot target and correlation");
+    send_ack(1,2);
+    quiet();
+    if(test==GuardCase::move_before_snapshot){
+        send_command(2,"notifyclientmoved clid=7 ctid=43");
+    }else{
+        if(test==GuardCase::wrong_uid)uid[0]=uid[0]=='A'?'B':'A';
+        // Escape the UID using the same public command serializer, then
+        // remove the artificial name to form an unnamed response record.
+        std::array<char,256> body{};
+        const std::array<CommandField,2> fields{{{"cid",test==GuardCase::wrong_channel?"43":"42"},
+            {"client_unique_identifier",std::string_view(uid.data(),uid.size())}}};
+        const auto size=build_command_text("body",fields,body);
+        expect(size&&*size>5,"serialize guarded snapshot body");
+        send_command(2,std::string_view(body.data()+5,*size-5));
+        receive_ack(2);
+        quiet();
+        send_command(3,"error id=0 msg=ok return_code=1");
+    }
+    const bool authorized=test==GuardCase::correct||test==GuardCase::move||
+        test==GuardCase::leave||test==GuardCase::deleted;
+    if(authorized){
+        receive_ack(3);
+        int error=OPUS_OK;
+        const std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)> decoder(
+            opus_decoder_create(48000,2,&error),opus_decoder_destroy);
+        expect(decoder&&error==OPUS_OK,"guarded independent decoder");
+        std::array<opus_int16,1920> pcm{};
+        bool audible=false;
+        for(std::size_t i=0;i<(test==GuardCase::correct?short_packets:3);++i){
+            const auto packet=open_plain_packet(material,Direction::client_to_server,peer.receive());
+            expect(packet&&packet->header.type==Type::voice&&packet->header.packet_id==i&&
+                packet->payload.size()>3&&packet->payload[2]==5,"guarded voice after verified snapshot");
+            const auto data=packet->payload.subspan(3);
+            expect(opus_decode(decoder.get(),data.data(),static_cast<opus_int32>(data.size()),pcm.data(),960,0)==960,
+                "guarded voice decodes independently");
+            audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto v){return v>100||v< -100;});
+        }
+        expect(audible,"guarded audio is non-silent");
+        if(test!=GuardCase::correct){
+            send_command(4,test==GuardCase::move?"notifyclientmoved clid=7 ctid=43":
+                test==GuardCase::leave?"notifyclientleftview clid=7":"notifychanneldeleted cid=42");
+        }
+    }
+    // A revocation can race with previously sent UDP. Do not claim that
+    // packets already in flight can be recalled. Require an early failed
+    // exit, and for rejected snapshots require zero received voice.
+    const auto deadline=std::chrono::steady_clock::now()+3s;
+    std::size_t trailing_voice=0;
+    int status=0;
+    while((status=mssv_session_poll_exit(raw))==0&&std::chrono::steady_clock::now()<deadline){
+        pollfd ready{peer.fd.value,POLLIN,0};
+        if(poll(&ready,1,5)==1){
+            const auto packet=parse_datagram(Direction::client_to_server,peer.receive());
+            expect(packet.has_value(),"guarded trailing datagram");
+            if(packet->header.type==Type::voice)++trailing_voice;
+        }
+    }
+    for(;;){
+        pollfd ready{peer.fd.value,POLLIN,0};
+        if(poll(&ready,1,0)!=1)break;
+        const auto packet=parse_datagram(Direction::client_to_server,peer.receive());
+        expect(packet.has_value(),"guarded queued datagram");
+        if(packet->header.type==Type::voice)++trailing_voice;
+    }
+    const bool success=test==GuardCase::correct;
+    int kind=0,code=0;
+    expect(status==1&&mssv_session_exit_result(raw,&kind,&code)==1&&
+        kind==MSSV_SESSION_EXIT_CODE&&code==(success?0:1),"guarded client exit status");
+    if(!authorized)expect(trailing_voice==0,"rejected snapshot or pre-snapshot move sends zero voice");
+    else if(!success)expect(trailing_voice<short_packets-3,"revocation interrupts remaining playback");
+    else expect(trailing_voice==0,"no extra voice on successful completion");
+    std::array<char,256> result{};
+    const auto size=read(output.value,result.data(),result.size());
+    expect(size>0,"guarded result receipt");
+    const std::string_view receipt(result.data(),static_cast<std::size_t>(size));
+    expect(receipt==(success?"session_confirmed\nchannel_snapshot_verified\nplayback_complete\n":
+        authorized?"session_confirmed\nchannel_snapshot_verified\n":"session_confirmed\n"),
+        "guarded receipt never claims unauthorized completion");
+    expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"guarded fixture cleanup");
+}
+
 void verify_endpoint_trust(const char* client_exe,const char* ffmpeg)
 {
     struct Directory {
@@ -451,6 +589,12 @@ int main(int argc,char** argv)
         }
         LoopbackPeer peer;
         verify_playback(argv[1],argv[2],peer,sustained);
+        if(!sustained){
+            for(const auto scenario:{GuardCase::correct,GuardCase::wrong_channel,GuardCase::wrong_uid,
+                GuardCase::move_before_snapshot,GuardCase::move,GuardCase::leave,GuardCase::deleted})
+                verify_guarded_playback(argv[1],argv[2],scenario);
+            std::cout<<"guarded loopback: correct snapshot, rejected channel/UID, pre-snapshot move, move/leave/delete revocation\n";
+        }
         std::cout<<"native executable: confirmed UDP session, "
             <<(sustained?"1600 stereo Opus packets over 32 seconds with authenticated probes":"20 stereo Opus packets")
             <<", non-silent audio, clean exit\n";
