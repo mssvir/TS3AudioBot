@@ -118,7 +118,7 @@ void run_fanout(const char* ffmpeg)
         // Limit decoder/filter thread fanout; do not install dependencies
         // or touch the runner's existing CPU/memory/task limits.
         const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
-            "-filter_threads","1","-filter_complex_threads","1","-threads","1",
+            "-cpucount","1","-filter_threads","1","-filter_complex_threads","1","-threads","1",
             "-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=2",
             "-map","0:a:0","-ac","1","-ar","48000","-threads","1",
             "-acodec","pcm_s16le","-f","s16le","pipe:1"};
