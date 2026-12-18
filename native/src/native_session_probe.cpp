@@ -62,6 +62,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
     bool activated=false,init_sent=false,confirmed=false,channel_pending=false,channel_verified=false;
     constexpr std::uint64_t membership_token=1;
     std::uint16_t client_id=0;
+    std::size_t clientinfo_notifications=0;
     ClientUid self_uid{};
     if(expected_channel&&!identity.uid(self_uid)){(void)owner.stop(*id);return 1;}
     std::array<char,normal_outgoing_limit> query{};
@@ -97,6 +98,9 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     return 1;
                 }
                 if(msg.size){
+                    const std::string_view wire{reinterpret_cast<const char*>(text.data()),msg.size};
+                    if(channel_pending&&wire.substr(0,wire.find(' '))=="notifyclientinfo")
+                        ++clientinfo_notifications;
                     const auto error=parse_command_error({reinterpret_cast<const char*>(text.data()),msg.size});
                     if(error&&!error->ok()){
                         std::printf("probe_server_error=%u\n",static_cast<unsigned>(error->id));return 1;
@@ -111,6 +115,28 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                 if(channel_pending&&msg.response&&msg.response->kind==ResponseInput::completed){
                     if(!verify_self_channel_snapshot(*msg.response,membership_token,expected_channel,
                         {self_uid.data(),self_uid.size()})){
+                        // Redacted diagnostics only: never print the response, UID or channel fields.
+                        const auto& snapshot=*msg.response;
+                        ParsedCommandText parsed{};
+                        const bool syntax=parse_command_text(snapshot.body,CommandTextKind::response,
+                            parsed,nullptr,CommandTextDialect::server_empty_fields);
+                        bool cid_present=false,uid_present=false;
+                        if(syntax){
+                            for(std::size_t i=0;i<parsed.field_count;++i){
+                                cid_present|=parsed.fields[i].key=="cid";
+                                uid_present|=parsed.fields[i].key=="client_unique_identifier";
+                            }
+                        }
+                        std::printf("probe_clientinfo_notifications=%zu\n",clientinfo_notifications);
+                        std::printf("probe_snapshot_body_size=%zu\n",snapshot.body.size());
+                        std::printf("probe_snapshot_token_match=%u\n",static_cast<unsigned>(
+                            snapshot.request&&snapshot.request->token==membership_token));
+                        std::printf("probe_snapshot_error_ok=%u\n",static_cast<unsigned>(
+                            snapshot.error&&snapshot.error->ok()));
+                        std::printf("probe_snapshot_parse_ok=%u\n",static_cast<unsigned>(syntax));
+                        std::printf("probe_snapshot_rows=%zu\n",static_cast<std::size_t>(parsed.row_count));
+                        std::printf("probe_snapshot_cid_present=%u\n",static_cast<unsigned>(cid_present));
+                        std::printf("probe_snapshot_uid_present=%u\n",static_cast<unsigned>(uid_present));
                         std::puts("probe_channel_snapshot_failed");return 1;
                     }
                     channel_pending=false;channel_verified=true;
@@ -128,6 +154,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                         static_cast<std::size_t>(n.ptr-decimal.data())}}}};
                     const auto staged=owner.request(*id,now,"clientinfo",fields,membership_token,5000,query);
                     if(staged.status==TrackedSendStatus::staged){
+                        clientinfo_notifications=0;
                         channel_pending=true;continue;
                     }
                     if(staged.status!=TrackedSendStatus::busy){
