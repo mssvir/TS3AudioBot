@@ -858,18 +858,18 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         targeted->payload.size()==targeted_bytes.size()&&
         std::equal(targeted_bytes.begin(),targeted_bytes.end(),targeted->payload.begin()),
         "targeted whisper exact wire");
-    auto stale_item=sent_item;
-    ++stale_item.handle.generation;
+    auto stale_send_item=sent_item;
+    ++stale_send_item.handle.generation;
     auto no_send=sent_dispatch;
     no_send.io->datagram_sent=false;
-    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_item,sent_dispatch)&&
+    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_send_item,sent_dispatch)&&
         !group_sink.notify_after_send(group_reactor,*group_token,sent_item,no_send)&&
         !whisper_sink.notify_after_send(group_reactor,*group_token,sent_item,sent_dispatch)&&
         !group_reactor.interest(*group_token)->immediate,
         "no playback wake for stale connection, unrelated progress or wrong sink");
-    stale_item=sent_item;
-    ++stale_item.plan.transport->attempt;
-    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_item,sent_dispatch),
+    stale_send_item=sent_item;
+    ++stale_send_item.plan.transport->attempt;
+    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_send_item,sent_dispatch),
         "no playback wake across transport attempts");
     expect(group_sink.notify_after_send(group_reactor,*group_token,sent_item,sent_dispatch)&&
         group_reactor.run_ready(audio_now)&&
