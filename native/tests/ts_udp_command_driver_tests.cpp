@@ -117,12 +117,13 @@ void shared_guarded_playback_bindings()
         std::array<ConnectionPollHandle,2> handles{{{0,1},{1,1}}};
         std::array<std::uint64_t,2> epochs{{1,1}},attempts{{1,1}};
         std::array<unsigned,2> calls{},sent{};
-        std::array<bool,2> busy{{true,true}};
+        std::array<bool,2> busy{{true,true}},commands{},unavailable{};
         std::optional<OwnedReconnectPlan> snapshot(ConnectionPollHandle h,Time) const noexcept {
-            if(h.slot>=handles.size()||h!=handles[h.slot])return std::nullopt;
+            if(h.slot>=handles.size()||h!=handles[h.slot]||unavailable[h.slot])return std::nullopt;
             OwnedReconnectPlan p{};p.epoch=epochs[h.slot];p.phase=ReconnectPhase::connected;
             p.transport.emplace();p.transport->attempt=attempts[h.slot];
-            p.transport->phase=OwnedConnectionPhase::connected;return p;
+            p.transport->phase=OwnedConnectionPhase::connected;
+            p.transport->normal_command=commands[h.slot];return p;
         }
         VoiceStageStatus stage_voice(ConnectionPollHandle h,std::uint64_t e,std::uint64_t a,
             Time now,VoiceCodec,std::span<const std::uint8_t>) noexcept {
@@ -147,20 +148,31 @@ void shared_guarded_playback_bindings()
     expect(!bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga),"no attachment before snapshot");
     expect(ga.confirm_snapshot(1,snapshot)&&gb.confirm_snapshot(1,snapshot),"both snapshots verified");
     expect(!bindings.attach(h0,1,2,now,a,VoiceCodec::opus_music,ga),"wrong attempt rejected");
+    set.commands[0]=true;
+    expect(!bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga),"admitted commands gate attachment");
+    set.commands[0]=false;
     const auto at=bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga);
     const auto bt=bindings.attach(h1,1,1,now,b,VoiceCodec::opus_music,gb);
     expect(at&&bt&&!bindings.attach(h0,1,1,now,replacement,VoiceCodec::opus_music,ga),"unique bindings");
-    expect(reactor.run_ready(0)&&set.calls[0]==1&&set.calls[1]==1,"both packets held independently");
+    expect(bindings.run_ready(0,now)&&set.calls[0]==1&&set.calls[1]==1,"both packets held independently");
     ConnectionDispatch sent{ConnectionDispatchKind::io,OwnedConnectionIo{}};
     sent.io->datagram_sent=true;
     ConnectionPollItem first{h0,*set.snapshot(h0,now)},second{h1,*set.snapshot(h1,now)};
     set.busy={false,false};
-    expect(bindings.notify_after_send(second,sent)&&reactor.run_ready(1)&&
-        set.sent[0]==0&&set.sent[1]==1,"second connection wake cannot release first packet");
+    set.commands[0]=true;
+    expect(bindings.notify_after_send(first,sent)&&bindings.notify_after_send(second,sent)&&
+        bindings.run_ready(1,now)&&set.sent[0]==0&&set.sent[1]==1&&set.calls[0]==1,
+        "pending command defers only its own ready held packet");
+    set.commands[0]=false;set.unavailable[0]=true;
+    expect(bindings.run_ready(2,now)&&set.calls[0]==1,"leased or unavailable transport not ticked");
+    set.unavailable[0]=false;
     ga.close(1);
-    expect(bindings.notify_after_send(first,sent)&&reactor.run_ready(2)&&
-        set.calls[0]==1&&reactor.outcome(*at)->state==R::State::failed,
-        "revoked held packet fails before transport staging");
+    expect(bindings.run_ready(3,now)&&set.calls[0]==1&&
+        reactor.outcome(*at)->state==R::State::blocked,"revoked held packet never stages");
+    // Even a direct reactor call cannot stage revoked audio: the sink
+    // independently rechecks the guard. Owner will normally detach first.
+    expect(reactor.run_ready(3)&&set.calls[0]==1&&
+        reactor.outcome(*at)->state==R::State::failed,"sink independently rejects revoked packet");
     expect(bindings.detach(h0,*at),"detach revoked attachment");
     ++set.epochs[0];++set.attempts[0];
     expect(ga.begin(2,7,42,7,uid)&&!bindings.attach(h0,2,2,now,replacement,VoiceCodec::opus_music,ga),
@@ -169,7 +181,7 @@ void shared_guarded_playback_bindings()
     const auto fresh=bindings.attach(h0,2,2,now,replacement,VoiceCodec::opus_music,ga);
     expect(fresh&&*fresh!=*at&&!bindings.detach(h0,*at)&&!bindings.notify_after_send(first,sent),
         "old token and send receipt cannot affect replacement");
-    expect(reactor.run_ready(3)&&set.sent[0]==1&&replacement.ticks==1&&set.sent[1]==1,
+    expect(bindings.run_ready(4,now)&&set.sent[0]==1&&replacement.ticks==1&&set.sent[1]==1,
         "replacement sends only its newly generated packet");
     expect(bindings.detach(h0,*fresh)&&bindings.detach(h1,*bt),"shared attachments cleaned");
 }
@@ -462,11 +474,10 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             }else expect(dispatch.kind==K::idle||dispatch.kind==K::work||dispatch.kind==K::stale,
                 "shared unexpected lifecycle event");
         }
-        bool admitted_commands=false;
         for(std::size_t i=0;i<2;++i){
             const auto p=set.snapshot(handles[i],Clock::now());
             if(!p||p->phase!=ReconnectPhase::connected||!p->transport)continue;
-            if(p->transport->normal_command||p->transport->low_command){admitted_commands=true;continue;}
+            if(p->transport->normal_command||p->transport->low_command)continue;
             if(probes[i].guard().state()==ChannelPlaybackState::awaiting_snapshot&&!probes[i].pending()){
                 const auto status=probes[i].request(set,*p,Clock::now(),request);
                 expect(status==TrackedSendStatus::staged||status==TrackedSendStatus::busy,"shared self query staged");
@@ -474,8 +485,9 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             if(!tokens[i]&&probes[i].guard().permits(p->epoch)&&!p->transport->write_interest)
                 start_media(i,*p);
         }
-        // No media staging before the owner processes admitted commands.
-        if(!admitted_commands)expect(reactor.run_ready(nanos(Clock::now())),"shared reactor dispatch");
+        // A pending command only defers its own connection's media.
+        const auto media_now=Clock::now();
+        expect(bindings.run_ready(nanos(media_now),media_now),"shared eligible reactor dispatch");
         bool complete=retried;
         for(std::size_t i=0;i<2;++i){
             if(!tokens[i]){complete=false;continue;}

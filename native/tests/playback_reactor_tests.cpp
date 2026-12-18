@@ -84,6 +84,31 @@ void fair_dispatch()
         !r.notify_writable(*at, 42) && !r.detach(*at), "stale token rejected");
     expect(!r.run_ready(80'000'000), "clock regression rejected");
 }
+void selective_owner_dispatch()
+{
+    Reactor r;
+    FakePlayer a,b,c;
+    Sink sa,sb,sc;
+    sa.result=Sink::Result::would_block;
+    const auto at=r.attach(a,sa),bt=r.attach(b,sb);
+    expect(at&&bt&&r.run_ready(0),"selective initial pass");
+    sa.result=Sink::Result::accepted;
+    expect(r.notify_writable(*at,-1),"held packet ready");
+    const auto only_b=[&](Reactor::Token t) noexcept {return t==*bt;};
+    expect(r.run_ready_if(20'000'000,only_b)&&sa.calls==1&&sb.accepted==2,
+        "eligible player progresses while other held packet remains deferred");
+    expect(r.run_ready_if(40'000'000,only_b)&&sa.calls==1&&
+        r.outcome(*bt)->state==State::completed,"deferred player not retried");
+    expect(r.run_ready_if(40'000'001,[&](Reactor::Token t) noexcept {return t==*at;})&&
+        sa.accepted==1&&sa.delivered[0]==1,"held packet resumes exactly once");
+    expect(r.detach(*at),"selective detach");
+    const auto ct=r.attach(c,sc);
+    expect(ct&&ct->slot==at->slot&&ct->generation!=at->generation,"selective slot reuse");
+    expect(r.run_ready_if(40'000'002,[&](Reactor::Token t) noexcept {return t==*at;})&&
+        c.ticks==0,"old generation cannot select replacement");
+    expect(r.run_ready(40'000'003)&&c.ticks==1,"ordinary dispatch remains available");
+    expect(r.detach(*ct)&&r.detach(*bt),"selective cleanup");
+}
 void readiness_and_timeout()
 {
     Reactor r;
@@ -108,6 +133,7 @@ int main()
 {
     try {
         fair_dispatch();
+        selective_owner_dispatch();
         readiness_and_timeout();
         std::cout << "mssv playback reactor tests: ok\n";
         return 0;

@@ -190,7 +190,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
             }
             if(!token)continue;
             if(expected_channel&&!probe.guard().permits(probe.epoch()))return "channel_authorization_revoked";
-            if(!reactor.run_ready(nanos(now))) return "playback_clock_failed";
+            if(!bindings.run_ready(nanos(now),now)) return "playback_clock_failed";
             const auto outcome=reactor.outcome(*token);
             if(!outcome||outcome->state==Reactor::State::failed||outcome->state==Reactor::State::idle)
                 return "playback_failed";
