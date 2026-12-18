@@ -298,6 +298,16 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
     target_link_libraries(mssv_native_playback_client PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
     list(APPEND MSSV_TEST_TARGETS mssv_native_playback_client)
     add_test(NAME mssv_native_playback_client_usage COMMAND mssv_native_playback_client --help)
+    if(MSSV_FFMPEG_EXECUTABLE)
+        add_executable(mssv_native_playback_client_tests tests/native_playback_client_tests.cpp)
+        target_include_directories(mssv_native_playback_client_tests PRIVATE ${MSSV_OPUS_INCLUDE_DIR})
+        target_link_libraries(mssv_native_playback_client_tests PRIVATE
+            mssv_ts_crypto mssv_process_session ${MSSV_OPUS_LIBRARY} Threads::Threads)
+        list(APPEND MSSV_TEST_TARGETS mssv_native_playback_client_tests)
+        add_test(NAME mssv_native_playback_client_loopback COMMAND mssv_native_playback_client_tests
+            $<TARGET_FILE:mssv_native_playback_client> ${MSSV_FFMPEG_EXECUTABLE})
+        set_tests_properties(mssv_native_playback_client_loopback PROPERTIES TIMEOUT 20)
+    endif()
 endif()
 
 foreach(test_target IN LISTS MSSV_TEST_TARGETS)

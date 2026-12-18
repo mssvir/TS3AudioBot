@@ -1,0 +1,275 @@
+// Licensed under the Open Software License v. 3.0.
+#include "mssv/process_session.h"
+#include "mssv/ts_handshake_fields.h"
+#include "mssv/ts_init_state.h"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <fcntl.h>
+#include <iostream>
+#include <memory>
+#include <opus.h>
+#include <poll.h>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unistd.h>
+
+namespace {
+using namespace mssv::ts;
+using namespace std::chrono_literals;
+constexpr std::size_t audio_packets=20;
+
+void expect(bool condition,const char* message)
+{
+    if(!condition) throw std::runtime_error(message);
+}
+
+struct Fd {
+    int value=-1;
+    ~Fd(){if(value>=0) (void)close(value);}
+};
+
+void write_all(int fd,const void* source,std::size_t size)
+{
+    const auto* cursor=static_cast<const std::uint8_t*>(source);
+    while(size){
+        const auto count=write(fd,cursor,size);
+        if(count<0&&errno==EINTR) continue;
+        expect(count>0,"write fixture input");
+        cursor+=count;
+        size-=static_cast<std::size_t>(count);
+    }
+}
+
+struct TrackFile {
+    char name[32]="/tmp/mssv-native-track-XXXXXX";
+    bool created=false;
+    ~TrackFile(){if(created) (void)unlink(name);}
+};
+
+void make_track(TrackFile& track)
+{
+    constexpr std::size_t samples=audio_packets*960*2;
+    constexpr std::size_t header=44;
+    std::array<std::uint8_t,header+samples*2> wav{};
+    const auto put32=[&](std::size_t at,std::uint32_t value){
+        for(unsigned i=0;i<4;++i) wav[at+i]=static_cast<std::uint8_t>(value>>(i*8));
+    };
+    std::copy_n("RIFF",4,wav.begin());
+    put32(4,wav.size()-8);
+    std::copy_n("WAVEfmt ",8,wav.begin()+8);
+    put32(16,16);
+    wav[20]=1;
+    wav[22]=2;
+    put32(24,48000);
+    put32(28,48000*4);
+    wav[32]=4;
+    wav[34]=16;
+    std::copy_n("data",4,wav.begin()+36);
+    put32(40,samples*2);
+    for(std::size_t i=0;i<samples;++i){
+        const auto sample=static_cast<std::uint16_t>((i/80)%2?1800:-1800);
+        wav[header+i*2]=static_cast<std::uint8_t>(sample);
+        wav[header+i*2+1]=static_cast<std::uint8_t>(sample>>8);
+    }
+    const Fd fd{mkostemp(track.name,O_CLOEXEC)};
+    expect(fd.value>=0,"create synthetic WAV file");
+    track.created=true;
+    write_all(fd.value,wav.data(),wav.size());
+}
+
+struct LoopbackPeer {
+    Fd fd{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    sockaddr_in local{},client{};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+
+    LoopbackPeer()
+    {
+        expect(fd.value>=0,"create synthetic UDP peer");
+        local.sin_family=AF_INET;
+        local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        expect(bind(fd.value,reinterpret_cast<const sockaddr*>(&local),sizeof(local))==0,"bind synthetic UDP peer");
+        socklen_t len=sizeof(local);
+        expect(getsockname(fd.value,reinterpret_cast<sockaddr*>(&local),&len)==0,"get synthetic UDP port");
+    }
+
+    std::span<const std::uint8_t> receive()
+    {
+        pollfd ready{fd.value,POLLIN,0};
+        expect(poll(&ready,1,2500)==1&&(ready.revents&POLLIN),"native client datagram deadline");
+        sockaddr_in remote{};
+        socklen_t len=sizeof(remote);
+        const auto count=recvfrom(fd.value,raw.data(),raw.size(),0,reinterpret_cast<sockaddr*>(&remote),&len);
+        expect(count>0&&len==sizeof(remote)&&remote.sin_addr.s_addr==htonl(INADDR_LOOPBACK),"loopback datagram source");
+        expect(client.sin_port==0||remote.sin_port==client.sin_port,"single client UDP endpoint");
+        client=remote;
+        return std::span{raw}.first(static_cast<std::size_t>(count));
+    }
+
+    void send(std::optional<std::size_t> size)
+    {
+        expect(size&&sendto(fd.value,wire.data(),*size,0,reinterpret_cast<const sockaddr*>(&client),
+            sizeof(client))==static_cast<ssize_t>(*size),"send synthetic peer datagram");
+    }
+
+    DatagramView init_step(std::uint8_t step)
+    {
+        const auto packet=open_init1_packet(Direction::client_to_server,receive());
+        expect(packet&&packet->payload.size()>=5&&packet->payload[4]==step,"native client Init1 step");
+        return *packet;
+    }
+
+    void init_reply(std::span<const std::uint8_t> payload)
+    {
+        send(seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,wire));
+    }
+
+    void negotiate(Identity& server,const PublicPoint& client_point,CryptoMaterial& material)
+    {
+        (void)init_step(0);
+        std::array<std::uint8_t,21> echo{};
+        echo[0]=1;
+        echo.back()=7;
+        init_reply(echo);
+        (void)init_step(2);
+        std::array<std::uint8_t,init_challenge_size> challenge{};
+        challenge[0]=3;
+        challenge[64]=3;
+        challenge[128]=17;
+        challenge[132]=3;
+        init_reply(challenge);
+        const auto reply=init_step(4);
+        expect(reply.payload.size()>init_reply_prefix_size,"native client identity reply");
+        const auto command=reply.payload.subspan(init_reply_prefix_size);
+        ParsedCommandText parsed{};
+        InitAlpha alpha{},beta{};
+        beta.fill(7);
+        expect(handshake_detail::parse({reinterpret_cast<const char*>(command.data()),command.size()},
+            "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
+            "native client alpha in identity reply");
+
+        std::array<char,108> omega{};
+        std::array<unsigned char,17> a64{},b64{};
+        const auto omega_size=server.public_base64(omega);
+        expect(omega_size&&EVP_EncodeBlock(a64.data(),alpha.data(),alpha.size())==16&&
+            EVP_EncodeBlock(b64.data(),beta.data(),beta.size())==16,"encode synthetic negotiation");
+        const auto fields=std::string("initivexpand alpha=")+reinterpret_cast<const char*>(a64.data())+
+            " beta="+reinterpret_cast<const char*>(b64.data())+" omega="+std::string(omega.data(),*omega_size);
+        send(seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+            {reinterpret_cast<const std::uint8_t*>(fields.data()),fields.size()},wire));
+        const auto ack=open_bootstrap_packet(Direction::client_to_server,receive(),scratch);
+        expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==0&&ack->size==2&&
+            read_be16(scratch.data())==0,"native client negotiation ACK");
+        SharedSecret secret{};
+        expect(server.legacy_shared_secret(client_point,secret)&&material.initialize(alpha,beta,secret),
+            "derive synthetic peer session keys");
+    }
+};
+
+void verify_playback(const char* client_exe,const char* ffmpeg)
+{
+    LoopbackPeer peer;
+    TrackFile track;
+    make_track(track);
+    Identity identity,server;
+    PublicPoint pin{},client_point{};
+    std::array<std::uint8_t,32> scalar{};
+    scalar.back()=1;
+    expect(identity.import_scalar(scalar)&&identity.public_point(client_point),"synthetic client identity");
+    scalar.back()=2;
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"synthetic server pin");
+
+    const auto port=std::to_string(ntohs(peer.local.sin_port));
+    const char* args[]={"127.0.0.1",port.c_str(),"legacy",ffmpeg,track.name};
+    mssv_process_session* raw=nullptr;
+    expect(mssv_session_open(client_exe,args,std::size(args),&raw,nullptr,nullptr)==MSSV_SESSION_STARTED,
+        "spawn native client executable");
+    const std::unique_ptr<mssv_process_session,decltype(&mssv_session_destroy)> process(raw,mssv_session_destroy);
+    const Fd output{mssv_session_take_stdout(raw)};
+    expect(output.value>=0,"take native client stdout");
+    const std::string_view clientinit="clientinit client_nickname=loopback";
+    {
+        const Fd input{mssv_session_take_stdin(raw)};
+        expect(input.value>=0,"take native client stdin");
+        std::array<char,152> secret{};
+        const auto size=identity.combined_base64(secret);
+        expect(size.has_value(),"encode synthetic client identity");
+        std::string config(secret.data(),*size);
+        config+='\n';
+        for(const auto byte:pin){
+            constexpr std::string_view digits="0123456789abcdef";
+            config+=digits[byte>>4];
+            config+=digits[byte&15];
+        }
+        config+='\n';
+        config+=clientinit;
+        config+='\n';
+        write_all(input.value,config.data(),config.size());
+    }
+
+    CryptoMaterial material;
+    peer.negotiate(server,client_point,material);
+    const auto init=open_encrypted_packet(material,Direction::client_to_server,0,peer.receive(),peer.scratch);
+    expect(init&&init->header.type==Type::command&&init->header.packet_id==1&&
+        std::string_view(reinterpret_cast<const char*>(peer.scratch.data()),init->size)==clientinit,"native clientinit command");
+    const auto ack=encode_ack(1);
+    peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{0,0,Type::ack,0},
+        Sequence{0,0},ack,peer.wire));
+    const std::string_view confirm="initserver aclid=7";
+    peer.send(seal_encrypted_packet(material,Direction::server_to_client,Header{1,0,Type::command,0},
+        Sequence{1,0},{reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},peer.wire));
+    const auto confirmed_ack=open_encrypted_packet(material,Direction::client_to_server,0,peer.receive(),peer.scratch);
+    expect(confirmed_ack&&confirmed_ack->header.type==Type::ack&&confirmed_ack->size==2&&
+        read_be16(peer.scratch.data())==1,"native client confirmation ACK before audio");
+
+    int error=OPUS_OK;
+    const std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)> decoder(
+        opus_decoder_create(48000,2,&error),opus_decoder_destroy);
+    expect(decoder&&error==OPUS_OK,"independent Opus decoder");
+    std::array<opus_int16,1920> pcm{};
+    bool audible=false;
+    for(std::size_t i=0;i<audio_packets;++i){
+        const auto packet=open_plain_packet(material,Direction::client_to_server,peer.receive());
+        expect(packet&&packet->header.type==Type::voice&&packet->header.packet_id==i&&
+            packet->header.client_id==7&&packet->payload.size()>3&&read_be16(packet->payload.data())==i&&
+            packet->payload[2]==5,"native client channel voice wire");
+        const auto data=packet->payload.subspan(3);
+        expect(opus_decode(decoder.get(),data.data(),static_cast<opus_int32>(data.size()),pcm.data(),960,0)==960,
+            "native client wire decodes to 20 ms stereo");
+        audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto value){return value>100||value< -100;});
+    }
+    expect(audible,"received non-silent audio from the native executable");
+
+    const auto deadline=std::chrono::steady_clock::now()+3s;
+    int status=0;
+    while((status=mssv_session_poll_exit(raw))==0&&std::chrono::steady_clock::now()<deadline)
+        std::this_thread::sleep_for(10ms);
+    int exit_kind=0,exit_code=0;
+    expect(status==1&&mssv_session_exit_result(raw,&exit_kind,&exit_code)==1&&
+        exit_kind==MSSV_SESSION_EXIT_CODE&&exit_code==0,"native client natural exit");
+    std::array<char,128> result{};
+    const auto size=read(output.value,result.data(),result.size());
+    expect(size>0&&std::string_view(result.data(),static_cast<std::size_t>(size))==
+        "session_confirmed\nplayback_complete\n","native client reports natural playback completion");
+    expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"native client fixture cleanup");
+}
+} // namespace
+
+int main(int argc,char** argv)
+{
+    if(argc!=3||std::signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
+    try {
+        verify_playback(argv[1],argv[2]);
+        std::cout<<"native executable: confirmed UDP session, 20 audible stereo Opus packets, clean exit\n";
+        return 0;
+    } catch(const std::exception& e){
+        std::cerr<<e.what()<<'\n';
+        return 1;
+    }
+}
