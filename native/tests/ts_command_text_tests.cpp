@@ -718,6 +718,43 @@ void channel_snapshot()
         !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
         "mixed-case exception scoped to exact response key");
 }
+void channel_playback_guard()
+{
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ResponseResult result{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
+    result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ChannelPlaybackGuard guard;
+    expect(!guard.permits(1)&&!guard.begin(1,7,0,7,uid),"no implicit authorization");
+    expect(guard.begin(1,7,42,7,uid)&&!guard.permits(1),"snapshot required");
+    expect(guard.observe(1,"notifycliententerview clid=7 ctid=42")&&
+        guard.observe(1,"notifyclientmoved clid=9 ctid=50")&&!guard.permits(1),
+        "notifications alone cannot grant permission");
+    expect(guard.confirm_snapshot(1,result)&&guard.permits(1)&&!guard.permits(2),
+        "snapshot bound to current epoch");
+    expect(guard.observe(1,"notifyclientmoved clid=9 ctid=42")&&guard.permits(1),
+        "other client move has no effect");
+    expect(!guard.observe(1,"notifyclientmoved clid=7 ctid=43")&&!guard.permits(1)&&
+        !guard.confirm_snapshot(1,result),"self move revokes without automatic recovery");
+    expect(guard.begin(2,7,42,7,uid)&&!guard.permits(2)&&
+        !guard.confirm_snapshot(1,result)&&guard.confirm_snapshot(2,result),
+        "new epoch needs its own snapshot");
+    expect(!guard.observe(1,"notifyclientleftview clid=7")&&guard.permits(2),
+        "stale epoch cannot revoke current session");
+    expect(!guard.observe(2,"notifyclientleftview clid=7")&&!guard.permits(2),
+        "self leave revokes");
+    expect(guard.begin(3,7,42,7,uid)&&
+        !guard.observe(3,"notifycliententerview clid=7 ctid=43")&&!guard.confirm_snapshot(3,result),
+        "wrong initial channel fails closed");
+    expect(guard.begin(4,7,42,7,uid)&&guard.confirm_snapshot(4,result)&&
+        !guard.observe(4,"notifychanneldeleted cid=42")&&!guard.permits(4),
+        "approved channel deletion revokes");
+    expect(guard.begin(5,7,42,7,uid)&&
+        !guard.observe(5,"notifyclientmoved clid=7 ctid=invalid")&&!guard.permits(5),
+        "malformed relevant notification revokes");
+    expect(guard.begin(6,7,42,7,uid)&&guard.confirm_snapshot(6,result),"last snapshot");
+    guard.close(6);
+    expect(!guard.permits(6)&&!guard.begin(6,7,42,7,uid),"closed epoch cannot be reused");
 }
-int main(){try{channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+}
+int main(){try{channel_playback_guard();channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

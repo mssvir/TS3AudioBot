@@ -2,6 +2,7 @@
 #ifndef MSSV_TS_CHANNEL_MEMBERSHIP_H
 #define MSSV_TS_CHANNEL_MEMBERSHIP_H
 #include "mssv/ts_command_response.h"
+#include "mssv/ts_channel_event.h"
 
 namespace mssv::ts {
 // Point-in-time membership evidence, not a permission grant or durable
@@ -36,5 +37,75 @@ namespace mssv::ts {
     }
     return channel==expected_channel&&uid_matches;
 }
+// A fail-closed, serialized policy for a future explicitly authorized
+// channel-audio owner. A successful self snapshot is necessary but not a
+// permission grant. Feed only admitted authenticated notifications.
+// Revoke before sending/staging more audio on an observed move/leave or
+// deletion, and close on transport failure. In-flight UDP and notifications
+// not yet delivered are outside this policy; it is not an atomic server lock.
+enum class ChannelPlaybackState { inactive,awaiting_snapshot,verified,revoked };
+class ChannelPlaybackGuard final {
+public:
+    [[nodiscard]] bool begin(std::uint64_t epoch,std::uint16_t client,
+        std::uint64_t channel,std::uint64_t token,std::string_view uid) noexcept
+    {
+        if(!epoch||epoch<=epoch_||!client||!channel||!token||uid.size()!=uid_.size())
+            return false;
+        epoch_=epoch;client_=client;channel_=channel;token_=token;
+        std::copy(uid.begin(),uid.end(),uid_.begin());
+        state_=ChannelPlaybackState::awaiting_snapshot;
+        return true;
+    }
+    [[nodiscard]] ChannelPlaybackState state() const noexcept {return state_;}
+    [[nodiscard]] bool permits(std::uint64_t epoch) const noexcept
+    {return epoch&&epoch==epoch_&&state_==ChannelPlaybackState::verified;}
+    [[nodiscard]] bool confirm_snapshot(std::uint64_t epoch,const ResponseResult& response) noexcept
+    {
+        if(epoch!=epoch_||state_!=ChannelPlaybackState::awaiting_snapshot)return false;
+        if(!verify_self_channel_snapshot(response,token_,channel_,
+            {uid_.data(),uid_.size()})){revoke();return false;}
+        state_=ChannelPlaybackState::verified;
+        return true;
+    }
+    // Returns false for a stale/closed/revoked epoch or invalid relevant
+    // notification. Other clients' well-formed notifications cannot grant
+    // permission. Any self move (even to the approved channel) invalidates
+    // the snapshot; no automatic recovery on a subsequent enter.
+    [[nodiscard]] bool observe(std::uint64_t epoch,std::string_view wire) noexcept
+    {
+        if(epoch!=epoch_||(state_!=ChannelPlaybackState::awaiting_snapshot&&
+            state_!=ChannelPlaybackState::verified))return false;
+        const auto name=wire.substr(0,wire.find(' '));
+        const auto kind=notification_kind(name);
+        if(kind==NotificationKind::ClientEnterView||kind==NotificationKind::ClientMoved||
+            kind==NotificationKind::ClientLeftView){
+            std::array<ClientEventView,command_row_limit> events{};
+            const auto count=parse_client_events(wire,events);
+            if(!count){revoke();return false;}
+            for(const auto& event:std::span{events}.first(*count)){
+                if(event.client_id!=client_)continue;
+                if(event.kind!=ClientEventKind::enter||event.target_channel!=channel_||
+                    state_==ChannelPlaybackState::verified){revoke();return false;}
+            }
+        }else if(kind==NotificationKind::ChannelDeleted){
+            std::array<ChannelEventView,command_row_limit> events{};
+            const auto count=parse_channel_events(wire,events);
+            if(!count){revoke();return false;}
+            for(const auto& event:std::span{events}.first(*count))
+                if(event.channel_id==channel_){revoke();return false;}
+        }
+        return true;
+    }
+    void close(std::uint64_t epoch) noexcept {if(epoch&&epoch==epoch_)revoke();}
+private:
+    void revoke() noexcept
+    {
+        state_=ChannelPlaybackState::revoked;uid_.fill(0);
+    }
+    std::array<char,28> uid_{};
+    std::uint64_t epoch_=0,channel_=0,token_=0;
+    std::uint16_t client_=0;
+    ChannelPlaybackState state_=ChannelPlaybackState::inactive;
+};
 } // namespace mssv::ts
 #endif
