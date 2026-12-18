@@ -27,7 +27,7 @@ public:
     [[nodiscard]] std::size_t outstanding() const noexcept {return queue_.count();}
     [[nodiscard]] bool initialize(Direction direction,SendStart start,
         std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-        std::span<const std::uint8_t> shared,bool initial_ack_committed=false) noexcept
+        std::span<const std::uint8_t> shared,std::uint16_t initial_ack_committed=false) noexcept
     {
         if(ready())return false;
         reset();

@@ -53,7 +53,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> begin_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
-        std::string_view clientinit,bool initial_ack_committed=false,
+        std::string_view clientinit,std::uint16_t initial_ack_committed=false,
         bool allow_early_clientek_ack=false) noexcept
     {
         constexpr auto cap=normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);

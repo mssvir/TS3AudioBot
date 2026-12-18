@@ -395,9 +395,14 @@ public:
         const auto input=socket_.receive(raw.first(receive_buffer_limit));
         if(input.state==S::would_block)return R::would_block;
         if(input.state==S::failed){abort_init();return R::failed;}
-        if(input.state!=S::ok||!same_bytes(raw.first(input.size),
-            std::span{initial_wire_}.first(initial_wire_size_)))return R::ignored;
-        initial_ack_pending_=true;return R::duplicate;
+        if(input.state!=S::ok)return R::ignored;
+        const auto packet=parse_datagram(Direction::server_to_client,raw.first(input.size));
+        if(!packet||packet->header.type!=Type::command)return R::ignored;
+        const auto id=packet->header.packet_id;
+        if(id>=initial_count_||!same_bytes(raw.first(input.size),
+            std::span{initial_wires_[id]}.first(initial_sizes_[id])))return R::ignored;
+        if(initial_ack_sent_){initial_retry_id_=id;initial_ack_pending_=true;}
+        return R::duplicate;
     }
     // One fixed initial ACK on the same socket, using the public bootstrap
     // key. Would-block leaves the transition pending; successful local
@@ -420,16 +425,21 @@ public:
         if(!check_owned_handshake(attempt_id,now))return ReliablePoll::failed;
         if(!initial_ack_pending_)return ReliablePoll::idle;
         if(now<initial_ack_next_ms_)return ReliablePoll::wait;
-        const auto payload=encode_ack(0);
+        const auto id=initial_ack_sent_?initial_retry_id_:initial_acked_;
+        const auto payload=encode_ack(id);
         std::array<std::uint8_t,mac_size+header_size(Direction::client_to_server)+2> wire{};
         const auto size=seal_bootstrap_packet(Direction::client_to_server,
-            Header{0,0,Type::ack,0},payload,wire);
+            Header{id,0,Type::ack,0},payload,wire);
         if(!size){abort_init();return ReliablePoll::failed;}
         const auto result=socket_.send(std::span{wire}.first(*size));
         if(result.state==UdpSocket::State::would_block)return ReliablePoll::blocked;
         if(result.state!=UdpSocket::State::ok){abort_init();return ReliablePoll::failed;}
-        initial_ack_sent_=true;initial_ack_pending_=false;
-        initial_ack_next_ms_=now+std::min(std::uint64_t{1000},*owned_deadline_ms_-now);
+        if(!initial_ack_sent_){
+            ++initial_acked_;initial_ack_sent_=initial_acked_==initial_count_;
+        }
+        initial_ack_pending_=!initial_ack_sent_;
+        initial_ack_next_ms_=initial_ack_sent_?
+            now+std::min(std::uint64_t{1000},*owned_deadline_ms_-now):now;
         return ReliablePoll::sent;
     }
     // Called only after external bootstrap completes on THIS socket.
@@ -551,16 +561,15 @@ public:
             clientek_.active()||clientek_accepted_)return false;
         if(!check_owned_handshake(attempt_id,now))return false;
         if(!initial_candidate_||!initial_ack_sent_)return false;
-        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
-        const auto raw=std::span{initial_wire_}.first(initial_wire_size_);
+        const auto text=initial_text();
         if(*owned_mode_==ClientHandshakeMode::legacy){
             LegacyHandshakeFields fields{};
-            if(!decode_initial_negotiation(raw,scratch,fields)){abort_init();return false;}
+            if(!parse_initial_text(text,fields)){abort_init();return false;}
             return prepare_legacy_from_init(attempt_id,identity,pinned,fields,now);
         }
         ModernHandshakeFields fields{};
         TemporaryKey temporary;
-        if(!modern_key_available()||!decode_initial_negotiation(raw,scratch,fields)||
+        if(!modern_key_available()||!parse_initial_text(text,fields)||
             !temporary.generate()){
             abort_init();return false;
         }
@@ -573,15 +582,14 @@ public:
     {
         if(!attempt_id||attempt_id!=attempt()||!owned_mode_||!initial_candidate_||!initial_ack_sent_)
             return false;
-        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
-        const auto raw=std::span{initial_wire_}.first(initial_wire_size_);
+        const auto text=initial_text();
         if(*owned_mode_==ClientHandshakeMode::legacy){
             LegacyHandshakeFields fields{};
-            return decode_initial_negotiation(raw,scratch,fields)&&
+            return parse_initial_text(text,fields)&&
                 Identity::parse_public_der(std::span{fields.omega}.first(fields.omega_size),point);
         }
         ModernHandshakeFields fields{};
-        return decode_initial_negotiation(raw,scratch,fields)&&
+        return parse_initial_text(text,fields)&&
             Identity::parse_public_der(std::span{fields.omega}.first(fields.omega_size),point);
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_prepared(std::uint64_t attempt_id,
@@ -810,23 +818,60 @@ private:
         if(input.state==S::would_block)return R::would_block;
         if(input.state==S::failed)return R::failed;
         if(input.state!=S::ok)return R::ignored;
-        if(!decode_initial_negotiation(raw.first(input.size),scratch.first(receive_buffer_limit),fields))
+        if(input.size>normal_outgoing_limit)return R::ignored;
+        const auto wire=raw.first(input.size);
+        const auto opened=open_bootstrap_packet(Direction::server_to_client,wire,scratch);
+        if(!opened||opened->header.type!=Type::command||!opened->size||
+            (opened->header.flags&~(static_cast<unsigned>(Flag::new_protocol)|
+                static_cast<unsigned>(Flag::compressed)|static_cast<unsigned>(Flag::fragmented)))!=0)
             return R::ignored;
-        // Keep only the bounded wire transcript. Caller-owned parsed
-        // storage may be overwritten after return; it is not authority.
-        std::copy_n(raw.begin(),input.size,initial_wire_.begin());
-        initial_wire_size_=input.size;initial_candidate_=initial_ack_pending_=true;
+        const auto id=opened->header.packet_id;
+        if(id>=initial_fragment_limit)return R::ignored;
+        if(initial_sizes_[id]){
+            if(same_bytes(wire,std::span{initial_wires_[id]}.first(initial_sizes_[id])))return R::duplicate;
+            abort_init();return R::failed;
+        }
+        const auto received=initial_assembly_.insert(opened->header,0,scratch.first(opened->size));
+        if(received.state!=CommandAssembly::Input::accepted)return R::ignored;
+        std::copy(wire.begin(),wire.end(),initial_wires_[id].begin());
+        initial_sizes_[id]=input.size;
+        std::array<std::uint8_t,handshake_detail::initial_text_limit> assembled{};
+        const auto message=initial_assembly_.take(assembled);
+        if(message.state==CommandAssembly::Output::wait)return R::ignored;
+        if(message.state!=CommandAssembly::Output::ready){abort_init();return R::failed;}
+        initial_count_=initial_assembly_.window().base();
+        // Reject unrelated trailing fragments; only a single negotiation
+        // message is allowed before activation.
+        if(!initial_count_||initial_count_>initial_fragment_limit||initial_assembly_.occupied()){
+            abort_init();return R::failed;
+        }
+        if(message.compressed){
+            const auto expanded=QuickLzDecoder::decode(std::span{assembled}.first(message.size),initial_text_);
+            if(expanded.status!=QuickLzDecoder::Status::ok||!expanded.size){abort_init();return R::failed;}
+            initial_text_size_=expanded.size;
+        }else{
+            std::copy_n(assembled.begin(),message.size,initial_text_.begin());
+            initial_text_size_=message.size;
+        }
+        if(initial_text_size_&&initial_text_[initial_text_size_-1]==0)--initial_text_size_;
+        if(!parse_initial_text(initial_text(),fields)){abort_init();return R::failed;}
+        initial_candidate_=initial_ack_pending_=true;
         initial_ack_next_ms_=now;init_.reset();return R::candidate;
     }
+    static bool parse_initial_text(std::string_view text,LegacyHandshakeFields& fields) noexcept
+    {return parse_legacy_handshake(text,fields);}
+    static bool parse_initial_text(std::string_view text,ModernHandshakeFields& fields) noexcept
+    {return parse_modern_handshake(text,fields);}
+    [[nodiscard]] std::string_view initial_text() const noexcept
+    {return {reinterpret_cast<const char*>(initial_text_.data()),initial_text_size_};}
     static bool same_bytes(std::span<const std::uint8_t> a,
         std::span<const std::uint8_t> b) noexcept
     {return a.size()==b.size()&&std::equal(a.begin(),a.end(),b.begin());}
     [[nodiscard]] bool matches_initial_legacy(const LegacyHandshakeFields& fields) const noexcept
     {
-        if(!initial_wire_size_||fields.omega_size>fields.omega.size())return false;
+        if(!initial_text_size_||fields.omega_size>fields.omega.size())return false;
         LegacyHandshakeFields received{};
-        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
-        return decode_initial_negotiation(std::span{initial_wire_}.first(initial_wire_size_),scratch,received)&&
+        return parse_initial_text(initial_text(),received)&&
             fields.alpha==received.alpha&&fields.beta==received.beta&&
             same_bytes(std::span{fields.omega}.first(fields.omega_size),
                 std::span{received.omega}.first(received.omega_size));
@@ -835,10 +880,9 @@ private:
         std::span<const std::uint8_t> license,std::span<const std::uint8_t> proof,
         std::span<const std::uint8_t> beta) const noexcept
     {
-        if(!initial_wire_size_)return false;
+        if(!initial_text_size_)return false;
         ModernHandshakeFields received{};
-        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
-        return decode_initial_negotiation(std::span{initial_wire_}.first(initial_wire_size_),scratch,received)&&
+        return parse_initial_text(initial_text(),received)&&
             same_bytes(beta,received.beta)&&same_bytes(omega,std::span{received.omega}.first(received.omega_size))&&
             same_bytes(license,std::span{received.license}.first(received.license_size))&&
             same_bytes(proof,std::span{received.proof}.first(received.proof_size));
@@ -849,7 +893,9 @@ private:
     {
         OPENSSL_cleanse(init_alpha_.data(),init_alpha_.size());init_identity_.fill(0);identity_reply_=false;
         init_attempt_deadline_={};owned_deadline_ms_.reset();owned_last_ms_=0;owned_mode_.reset();
-        OPENSSL_cleanse(initial_wire_.data(),initial_wire_.size());initial_wire_size_=0;
+        OPENSSL_cleanse(initial_wires_.data(),sizeof(initial_wires_));initial_sizes_.fill(0);
+        OPENSSL_cleanse(initial_text_.data(),initial_text_.size());initial_text_size_=0;
+        initial_assembly_.reset();initial_count_=initial_acked_=initial_retry_id_=0;
         initial_candidate_=initial_ack_sent_=initial_ack_pending_=false;initial_ack_next_ms_=0;
     }
     [[nodiscard]] std::optional<std::uint64_t> activate_trusted(ClientHandshakeMode mode,
@@ -858,7 +904,7 @@ private:
         std::string_view clientinit) noexcept
     {
         if(owned_mode_&&(!initial_candidate_||!initial_ack_sent_)){abort_init();return std::nullopt;}
-        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_ack_sent_,
+        const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_acked_,
             mode==ClientHandshakeMode::modern&&clientek_accepted_);
         if(!result)abort_init();else clear_identity_reply();
         return result;
@@ -883,8 +929,13 @@ private:
     bool identity_reply_=false;
     bool initial_candidate_=false,initial_ack_sent_=false,initial_ack_pending_=false;
     std::uint64_t initial_ack_next_ms_=0;
-    std::array<std::uint8_t,normal_outgoing_limit> initial_wire_{};
-    std::size_t initial_wire_size_=0;
+    static constexpr std::size_t initial_fragment_limit=32;
+    CommandAssembly initial_assembly_{Type::command};
+    std::array<std::array<std::uint8_t,normal_outgoing_limit>,initial_fragment_limit> initial_wires_{};
+    std::array<std::size_t,initial_fragment_limit> initial_sizes_{};
+    std::array<std::uint8_t,handshake_detail::initial_text_limit> initial_text_{};
+    std::size_t initial_text_size_=0;
+    std::uint16_t initial_count_=0,initial_acked_=0,initial_retry_id_=0;
     std::optional<ClientHandshakeMode> owned_mode_;
     InitTime init_attempt_deadline_{};
     std::optional<std::uint64_t> owned_deadline_ms_;

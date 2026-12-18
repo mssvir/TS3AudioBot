@@ -32,13 +32,13 @@ public:
     CommandReceiver& operator=(const CommandReceiver&)=delete;
     [[nodiscard]] bool initialize(std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
-        bool initial_ack_committed=false) noexcept
+        std::uint16_t initial_ack_committed=false) noexcept
     {
         if(receiver_.ready()||failed_)return false;
         if(!receiver_.initialize(Direction::server_to_client,alpha,beta,shared))return false;
         // Move only the ordered lane, never mark public bootstrap input
         // as session-authenticated replay state.
-        if(initial_ack_committed&&!normal_.skip_initial()){reset();return false;}
+        if(initial_ack_committed&&!normal_.skip_initial(initial_ack_committed)){reset();return false;}
         return true;
     }
     void reset() noexcept
