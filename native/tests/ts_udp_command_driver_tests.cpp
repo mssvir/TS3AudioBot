@@ -3,6 +3,7 @@
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
+#include "mssv/ts_guarded_playback_owner.h"
 #include "mssv/ts_runtime_poll.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
@@ -367,13 +368,14 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     expect(ha&&hb&&ha->slot==0&&hb->slot==1,"shared actual connections registered");
     const std::array<ConnectionPollHandle,2> handles{*ha,*hb};
     NativePlaybackSession ma(2,64000),mb(2,64000);
-    std::array<NativePlaybackSession*,2> media{&ma,&mb};
-    std::array<PlaybackProbe,2> probes;
     R reactor;
     PlaybackBindings<Q::PollSet,R> bindings(set,reactor);
+    using Owner=GuardedPlaybackOwner<Q,R>;
+    Owner first(set,bindings,ma,*ha,pa.channel,{pa.uid.data(),pa.uid.size()});
+    Owner second(set,bindings,mb,*hb,pb.channel,{pb.uid.data(),pb.uid.size()});
+    std::array<Owner*,2> owners{&first,&second};
     Q queue(set);
     RuntimePoll<Q,R> runtime;
-    std::array<std::optional<R::Token>,2> tokens{};
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};
@@ -383,24 +385,20 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
         return ReconnectLaunch{reinterpret_cast<const sockaddr*>(&peers[i]->local),sizeof(sockaddr_in),
             ClientHandshakeMode::legacy,1,now+5s,"clientinit client_nickname=shared"};
     };
-    const auto bind_probe=[&](std::size_t i,const OwnedReconnect<2,2>& bot){
-        expect(probes[i].begin_attempt(handles[i],bot.epoch(),bot.transport_attempt(),peers[i]->channel,
-            {peers[i]->uid.data(),peers[i]->uid.size()}),"shared bind per-transport policy");
-    };
     expect(ra.start(Clock::now(),launch(0))&&rb.start(Clock::now(),launch(1)),"shared actual start");
-    bind_probe(0,ra);bind_probe(1,rb);
+    expect(first.adopt(Clock::now())&&second.adopt(Clock::now())&&
+        !first.adopt(Clock::now()),"shared guarded owners adopt once");
+    expect(first.start_media(Clock::now(),ffmpeg,nullptr,0)==Owner::Start::not_ready&&
+        mssv_session_active_count()==0,"owner refuses premature decoder spawn");
     const auto nanos=[](Clock::time_point now){return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());};
-    const auto start_media=[&](std::size_t i,const OwnedReconnectPlan& p){
+    const auto start_media=[&](std::size_t i){
         const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-cpucount","1",
             "-filter_threads","1","-threads","1","-f","lavfi","-i",
             i==0?"sine=frequency=440:sample_rate=48000:duration=0.4":"sine=frequency=660:sample_rate=48000:duration=2",
             "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
-        expect(media[i]->start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==MSSV_SESSION_STARTED,
-            "shared FFmpeg starts after verified proof");
-        tokens[i]=bindings.attach(handles[i],p.epoch,p.transport->attempt,Clock::now(),*media[i],
-            VoiceCodec::opus_music,probes[i].guard());
-        expect(tokens[i].has_value(),"shared guarded audio attaches");
+        expect(owners[i]->start_media(Clock::now(),ffmpeg,args,static_cast<std::uint32_t>(std::size(args)))==
+            Owner::Start::started&&owners[i]->token().has_value(),"shared guarded owner starts and attaches media");
     };
     const auto deadline=Clock::now()+12s;
     std::optional<PlaybackProbe::Context> stale_context;
@@ -414,25 +412,23 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
         for(std::size_t i=0;i<2;++i){
             auto& peer=*peers[i];
             if(peer.body_acked&&!peer.proof_sent){
-                expect(!tokens[i]&&!probes[i].guard().permits(peer.attempt)&&peer.packets==0,
+                expect(!owners[i]->token()&&!owners[i]->guard().permits(peer.attempt)&&peer.packets==0,
                     "shared body alone cannot authorize playback");
                 peer.finish_proof();
             }
         }
-        if(!injected&&pa.packets>=3&&pb.packets>=1&&pa.audible&&pb.audible&&tokens[0]&&tokens[1]){
+        if(!injected&&pa.packets>=3&&pb.packets>=1&&pa.audible&&pb.audible&&first.token()&&second.token()){
             const auto now=Clock::now();const auto p=set.snapshot(*ha,now);
             expect(p&&p->transport&&p->epoch==1,"shared first epoch snapshot");
             ConnectionPollItem old{*ha,*p};
-            stale_context=probes[0].context(old);stale_token=tokens[0];
+            stale_context=first.context(old);stale_token=first.token();
             first_packets=pa.packets;other_at_failure=pb.packets;
-            expect(probes[0].close(*ha,1,p->transport->attempt)&&bindings.detach(*ha,*tokens[0]),
-                "shared discard old guard and held packet");
-            tokens[0].reset();
-            // The test injects a classified timeout; do not pretend the
-            // real server emitted a timeout or that a kick can be retried.
-            expect(set.fail(*ha,1,ReconnectReason::timeout,now)&&ma.stop(100,1000)==0,
+            // The test injects a classified timeout; the owner retires the
+            // matching guard, attachment, transport and decoder in order.
+            expect(first.fail(2,now,ReconnectReason::timeout)==Owner::Retire::stale&&first.token()&&
+                first.fail(1,now,ReconnectReason::timeout)==Owner::Retire::retired,
                 "shared isolated transport and decoder failure cleanup");
-            expect(!oa.attempt()&&probes[1].guard().permits(1),"other authenticated session remains permitted");
+            expect(!first.token()&&!oa.attempt()&&second.guard().permits(1),"other authenticated session remains permitted");
             injected=true;
         }
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
@@ -448,13 +444,12 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             expect(i<2&&item.handle==handles[i],"shared dispatch routes by handle");
             const auto& dispatch=round.dispatched[j].connection;
             if(dispatch.kind==K::command){
-                auto ctx=probes[i].context(item);
-                const auto drained=queue.drain_commands(item,8,assembled,text,&PlaybackProbe::receive,&ctx);
+                const auto drained=owners[i]->drain(queue,item,8,assembled,text);
                 expect(drained.status==Q::DrainStatus::idle||drained.status==Q::DrainStatus::confirmed||
                     drained.status==Q::DrainStatus::budget_exhausted||drained.status==Q::DrainStatus::deferred,
                     "shared admitted command policy");
             }else if(dispatch.kind==K::confirm){
-                expect(probes[i].confirm(item)&&set.confirm(handles[i],item.plan.epoch,Clock::now()),
+                expect(owners[i]->confirm(item,Clock::now()),
                     "shared independent authenticated initserver");
             }else if(dispatch.kind==K::io){
                 expect(dispatch.io&&dispatch.io->step!=H::failed&&dispatch.io->step!=H::invalid,
@@ -463,11 +458,12 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             }else if(dispatch.kind==K::retry){
                 expect(i==0&&injected&&!retried&&item.plan.epoch==1,"shared only failed bot retry");
                 pa.pump();pa.reset_attempt();
-                expect(set.retry(*ha,1,Clock::now(),launch(0)),"shared fresh transport retry");
-                bind_probe(0,ra);retried=true;
+                expect(first.retry(1,Clock::now(),launch(0))&&
+                    !first.retry(1,Clock::now(),launch(0)),"shared fresh transport retry exactly once");
+                retried=true;
                 const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
                 expect(stale_context&&!PlaybackProbe::receive(&*stale_context,Type::command,confirmation,"initserver aclid=7")&&
-                    stale_token&&!bindings.detach(*ha,*stale_token)&&!probes[0].guard().permits(2),
+                    stale_token&&!bindings.detach(*ha,*stale_token)&&!first.guard().permits(2),
                     "shared stale callback and token rejected across actual retry");
             }else if(dispatch.kind==K::recover){
                 expect(i==0&&injected&&set.recover(*ha,item.plan.epoch).has_value(),"shared old request recovered");
@@ -478,20 +474,21 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             const auto p=set.snapshot(handles[i],Clock::now());
             if(!p||p->phase!=ReconnectPhase::connected||!p->transport)continue;
             if(p->transport->normal_command||p->transport->low_command)continue;
-            if(probes[i].guard().state()==ChannelPlaybackState::awaiting_snapshot&&!probes[i].pending()){
-                const auto status=probes[i].request(set,*p,Clock::now(),request);
+            if(owners[i]->guard().state()==ChannelPlaybackState::awaiting_snapshot&&!owners[i]->pending()){
+                const auto status=owners[i]->request(Clock::now(),request);
                 expect(status==TrackedSendStatus::staged||status==TrackedSendStatus::busy,"shared self query staged");
             }
-            if(!tokens[i]&&probes[i].guard().permits(p->epoch)&&!p->transport->write_interest)
-                start_media(i,*p);
+            if(!owners[i]->token()&&owners[i]->guard().permits(p->epoch)&&!p->transport->write_interest)
+                start_media(i);
         }
         // A pending command only defers its own connection's media.
         const auto media_now=Clock::now();
         expect(bindings.run_ready(nanos(media_now),media_now),"shared eligible reactor dispatch");
         bool complete=retried;
         for(std::size_t i=0;i<2;++i){
-            if(!tokens[i]){complete=false;continue;}
-            const auto out=reactor.outcome(*tokens[i]);
+            const auto token=owners[i]->token();
+            if(!token){complete=false;continue;}
+            const auto out=reactor.outcome(*token);
             expect(out&&out->state!=R::State::failed&&out->state!=R::State::idle,"shared media healthy");
             const auto p=set.snapshot(handles[i],Clock::now());
             complete=complete&&out->state==R::State::completed&&p&&p->transport&&!p->transport->write_interest;
@@ -508,9 +505,9 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     expect(queue.outstanding()==0,"shared workers drained");
     for(std::size_t i=0;i<2;++i){
         const auto p=set.snapshot(handles[i],Clock::now());
-        expect(p&&p->transport&&tokens[i]&&probes[i].close(handles[i],p->epoch,p->transport->attempt)&&
-            bindings.detach(handles[i],*tokens[i])&&set.stop(handles[i],p->epoch)&&
-            media[i]->stop(100,1000)==0&&set.detach(handles[i]),"shared final cleanup");
+        expect(p&&p->transport&&owners[i]->token()&&
+            owners[i]->stop(p->epoch,Clock::now())==Owner::Retire::retired&&
+            !owners[i]->token()&&owners[i]->cleanup_media()&&set.detach(handles[i]),"shared final cleanup");
     }
     expect(!oa.attempt()&&!ob.attempt()&&mssv_session_active_count()==0,"shared all transports and decoders closed");
     std::cout<<"shared authenticated UDP: two independent audible streams, fresh retry, 20/100 packets, cleanup PASS\n";
