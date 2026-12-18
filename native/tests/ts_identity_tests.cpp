@@ -61,7 +61,21 @@ void handshake_fields()
         "reject conflicting license aliases");
     expect(!parse_legacy_handshake(modern,fields)&&!parse_modern_handshake(legacy,m)&&
         m.license_size==0,"no implicit mode fallback");
-    expect(!parse_modern_handshake(modern+" unknown=1",m),"strict profile");
+    expect(parse_modern_handshake(modern+" unknown=1 tvd",m)&&m.license_size==1&&
+        m.proof_size==1,"observer-compatible opaque extension and bare flag");
+    expect(parse_modern_handshake(modern+" FutureField=opaque",m)&&m.beta.size()==54,
+        "extension key is not a cryptographic field");
+    expect(!parse_modern_handshake(modern+" unknown=1 unknown=2",m)&&m.license_size==0,
+        "duplicate extension rejected");
+    expect(!parse_modern_handshake(modern+" -x",m)&&
+        !parse_modern_handshake(modern+"| x=y",m)&&
+        !parse_modern_handshake(modern+"\nunknown=1",m),"reject options rows controls");
+    expect(!parse_modern_handshake(modern+" beta",m)&&
+        !parse_modern_handshake("initivexpand2 beta omega=AAAA l=AQ== proof=AQ==",m),
+        "required field still requires canonical base64");
+    std::string excess=modern;
+    for(unsigned i=0;i<32;++i)excess+=" x"+std::to_string(i)+"=1";
+    expect(!parse_modern_handshake(excess,m)&&m.license_size==0,"extension count bounded");
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     const auto seal=[&](Header header,std::string_view command){
         return seal_bootstrap_packet(Direction::server_to_client,header,

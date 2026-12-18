@@ -96,8 +96,8 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
     return build_command_text("clientinitiv",fields,out);
 }
 // Explicit, strict single-row profiles; no implicit downgrade. These are
-// untrusted wire fields, NOT proof or an activated session. Unknown fields
-// are rejected pending interoperability validation. On failure clear output.
+// untrusted wire fields, NOT proof or an activated session. Modern extension fields
+// are opaque and ignored. On failure clear output.
 [[nodiscard]] inline bool parse_legacy_handshake(std::string_view text,
     LegacyHandshakeFields& out) noexcept
 {
@@ -112,27 +112,51 @@ inline std::string_view field(const ParsedCommandText& p,std::string_view key) n
 [[nodiscard]] inline bool parse_modern_handshake(std::string_view text,
     ModernHandshakeFields& out) noexcept
 {
-    out={};ModernHandshakeFields candidate{};ParsedCommandText p{};
-    if(!parse_command_text(text,CommandTextKind::named,p)||p.name!="initivexpand2"||
-        p.row_count!=1||p.option_count||p.field_count<4||p.field_count>8)return false;
-    std::string_view license;
+    out={};ModernHandshakeFields candidate{};
+    // Match the successful standalone observer's required-field extraction.
+    // Modern negotiation may carry opaque extension parameters, including
+    // bare flags. They are never used as trust or cryptographic input.
+    // Keep a separate bounded grammar rather than weakening application
+    // command parsing: one exact name, no rows/control bytes, no duplicate
+    // keys (including the license alias), and canonical required base64.
+    constexpr std::string_view prefix="initivexpand2 ";
+    if(text.size()>12288||!text.starts_with(prefix)||!valid_command_utf8(text)||
+        text.find('|')!=std::string_view::npos||
+        !std::all_of(text.begin(),text.end(),command_detail::raw_byte_allowed))return false;
+    text.remove_prefix(prefix.size());
+    std::array<std::string_view,32> seen{};
+    std::size_t count=0;
+    std::string_view beta,omega,license,proof;
     bool has_license=false;
-    for(std::size_t i=0;i<p.field_count;++i){
-        const auto& field=p.fields[i];
-        if(field.key=="l"||field.key=="license"){
+    const auto key_char=[](char c){return (c>='a'&&c<='z')||
+        (c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_';};
+    while(!text.empty()){
+        command_detail::skip_spaces(text);
+        if(text.empty())break;
+        const auto next=text.find(' ');
+        const auto token=text.substr(0,next);
+        text=next==std::string_view::npos?std::string_view{}:text.substr(next+1);
+        const auto eq=token.find('=');
+        const auto key=token.substr(0,eq);
+        if(key.empty()||key.size()>64||count==seen.size()||
+            !std::all_of(key.begin(),key.end(),key_char))return false;
+        for(std::size_t i=0;i<count;++i)if(seen[i]==key)return false;
+        seen[count++]=key;
+        const auto value=eq==std::string_view::npos?std::string_view{}:token.substr(eq+1);
+        if(key=="beta")beta=value;
+        else if(key=="omega")omega=value;
+        else if(key=="proof")proof=value;
+        else if(key=="l"||key=="license"){
             if(has_license)return false;
-            license=field.value;
-            has_license=true;
-        }else if(field.key!="beta"&&field.key!="omega"&&field.key!="proof"&&
-            field.key!="ot"&&field.key!="tvd"&&field.key!="time"&&field.key!="root")return false;
+            has_license=true;license=value;
+        }
+        // Unrecognized fields are bounded, opaque and ignored; required
+        // fields must decode below. An extension cannot replace one.
     }
-    // ReSpeak Messages.toml also declares optional time and root.
-    // These are informational only: never replace the independently
-    // configured trust pin, license proof, chain or local clock.
-    const auto b=handshake_detail::decode(handshake_detail::field(p,"beta"),candidate.beta);
-    const auto o=handshake_detail::decode(handshake_detail::field(p,"omega"),candidate.omega);
+    const auto b=handshake_detail::decode(beta,candidate.beta);
+    const auto o=handshake_detail::decode(omega,candidate.omega);
     const auto l=handshake_detail::decode(license,candidate.license);
-    const auto s=handshake_detail::decode(handshake_detail::field(p,"proof"),candidate.proof);
+    const auto s=handshake_detail::decode(proof,candidate.proof);
     if(b!=candidate.beta.size()||!o||!*o||!l||!*l||!s||!*s)return false;
     candidate.omega_size=*o;candidate.license_size=*l;candidate.proof_size=*s;
     out=candidate;return true;
