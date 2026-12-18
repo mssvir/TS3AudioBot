@@ -46,10 +46,9 @@ struct GroupWhisperDestination {
 // packet buffer, network I/O or allocation.
 //
 // accepted means copied into the sole pending slot, NOT transmitted.
-// Busy retains the reactor's held packet. Never poll UDP writability for
-// busy: an ACK or command may own the slot. The owner calls
-// notify_writable(token,-1) after relevant connection progress, or
-// detaches on lifecycle failure.
+// Busy retains the reactor's held packet. An ACK or command may own the
+// slot. The owner forwards accepted sends after processing lifecycle and
+// control events. Detach on lifecycle failure.
 template<class PollSet,class Destination=ChannelVoiceDestination>
     requires (std::same_as<Destination,ChannelVoiceDestination>||
               std::same_as<Destination,WhisperDestination>||
@@ -69,6 +68,17 @@ public:
          clock_(clock?clock:&system_time),context_(context),destination_(std::move(destination)) {}
     PlaybackVoiceSink(const PlaybackVoiceSink&)=delete;
     PlaybackVoiceSink& operator=(const PlaybackVoiceSink&)=delete;
+    // Pass the matching item and result once from a fresh owner iteration.
+    // A receive, a blocked send or another connection cannot wake this sink.
+    template<class Reactor>
+    [[nodiscard]] bool notify_after_send(Reactor& reactor,typename Reactor::Token token,
+        const ConnectionPollItem& item,const ConnectionDispatch& dispatch) const noexcept
+    {
+        return item.handle==handle_&&item.plan.epoch==epoch_&&
+            item.plan.phase==ReconnectPhase::connected&&item.plan.transport&&
+            item.plan.transport->attempt==attempt_&&dispatch.kind==ConnectionDispatchKind::io&&
+            dispatch.io&&dispatch.io->datagram_sent&&reactor.notify_writable(token,*this);
+    }
     Result send(std::span<const std::uint8_t> packet) noexcept override
     {
         if(packet.empty()||!epoch_||!attempt_)return Result::failed;

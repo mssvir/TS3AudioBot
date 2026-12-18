@@ -11,8 +11,8 @@ namespace mssv::ts {
 // allocation. Caller supplies playback monotonic time from the same clock
 // used for its reactor, sampled immediately before this call.
 // This deliberately only marks media readiness: caller consumes returned
-// connection policy/completions, applies stop/reconnect, notifies blocked
-// voice sinks after relevant progress, then runs playback with fresh time.
+// connection policy/completions, applies stop/reconnect, forwards accepted
+// sends to the corresponding playback sink, then runs playback with fresh time.
 // Never tick media on control/error; never retain/reenter borrowed fds.
 template<class Queue,class Reactor>
 class RuntimePoll final {

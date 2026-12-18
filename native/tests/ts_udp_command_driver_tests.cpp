@@ -845,7 +845,12 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         group_reactor.interest(*group_token)->state==AudioReactor::State::blocked&&
         group_reactor.interest(*group_token)->write_fd==-1&&group_player.ticks==1,
         "group playback retains audio behind targeted whisper");
-    expect(io(now,false,true)==H::progress,"targeted whisper sent");
+    const auto sent_round=queue.run_once(0,3,raw,scratch);
+    expect(!sent_round.error&&sent_round.count==1,"targeted whisper owner iteration");
+    const auto& sent_item=sent_round.polled.items[0];
+    const auto& sent_dispatch=sent_round.dispatched[0].connection;
+    expect(sent_dispatch.kind==ConnectionDispatchKind::io&&sent_dispatch.io&&
+        sent_dispatch.io->datagram_sent,"targeted whisper datagram accepted by UDP");
     const auto targeted=open_plain_packet(material,Direction::client_to_server,receive_peer());
     const std::array<std::uint8_t,18> targeted_bytes{0,0,5,1,1,1,2,3,4,5,6,7,8,0x12,0x34,0xaa,0xbb,0xcc};
     expect(targeted&&targeted->header.type==Type::voice_whisper&&targeted->header.packet_id==0&&
@@ -853,7 +858,21 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         targeted->payload.size()==targeted_bytes.size()&&
         std::equal(targeted_bytes.begin(),targeted_bytes.end(),targeted->payload.begin()),
         "targeted whisper exact wire");
-    expect(group_reactor.notify_writable(*group_token,-1)&&group_reactor.run_ready(audio_now)&&
+    auto stale_item=sent_item;
+    ++stale_item.handle.generation;
+    auto no_send=sent_dispatch;
+    no_send.io->datagram_sent=false;
+    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_item,sent_dispatch)&&
+        !group_sink.notify_after_send(group_reactor,*group_token,sent_item,no_send)&&
+        !whisper_sink.notify_after_send(group_reactor,*group_token,sent_item,sent_dispatch)&&
+        !group_reactor.interest(*group_token)->immediate,
+        "no playback wake for stale connection, unrelated progress or wrong sink");
+    stale_item=sent_item;
+    ++stale_item.plan.transport->attempt;
+    expect(!group_sink.notify_after_send(group_reactor,*group_token,stale_item,sent_dispatch),
+        "no playback wake across transport attempts");
+    expect(group_sink.notify_after_send(group_reactor,*group_token,sent_item,sent_dispatch)&&
+        group_reactor.run_ready(audio_now)&&
         group_reactor.interest(*group_token)->state==AudioReactor::State::active&&group_player.ticks==1,
         "group playback retries the held audio after targeted whisper send");
     expect(io(now,false,true)==H::progress,"group whisper sent");
@@ -876,7 +895,7 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         send_peer(std::span{wire}.first(*ack_size));
         expect(owner.service_io(1,start+3s,true,false,raw,scratch).input==I::admitted,
             "media clientinit ACK admitted");
-        const auto run_media=[&](mssv::AudioPacketSink& media_sink,Type type,bool group,
+        const auto run_media=[&](auto& media_sink,Type type,bool group,
             std::uint16_t first_id,std::span<const std::uint8_t> destination_prefix){
             mssv::NativePlaybackSession media(2,64000);
             const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
@@ -915,7 +934,6 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
                     (dispatch.kind==ConnectionDispatchKind::io&&dispatch.io&&
                      (dispatch.io->step==H::progress||dispatch.io->step==H::waiting)),
                     "owned media connection progress");
-                bool delivered=false;
                 for(;;){
                     const auto bytes=recv(peer.fd,raw.data(),raw.size(),MSG_DONTWAIT);
                     if(bytes<0){
@@ -939,10 +957,9 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
                         "owned wire decodes to 20 ms stereo");
                     audible=audible||std::any_of(decoded.begin(),decoded.end(),
                         [](opus_int16 value){return value>100||value< -100;});
-                    ++packets;delivered=true;
+                    ++packets;
                 }
-                if(delivered&&media_reactor.interest(*token)->state==MediaReactor::State::blocked)
-                    expect(media_reactor.notify_writable(*token,-1),"owned media resumes after UDP progress");
+                (void)media_sink.notify_after_send(media_reactor,*token,round.polled.items[0],dispatch);
                 expect(media_reactor.run_ready(refresh_time()),"owned real media dispatch");
                 const auto result=media_reactor.outcome(*token);
                 expect(result&&result->state!=MediaReactor::State::failed,"owned real media healthy");

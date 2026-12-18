@@ -158,6 +158,14 @@ public:
         return true;
     }
 
+    // Owner events for connection-backed sinks must also match the sink
+    // attached to the reactor token. An fd-backed wait uses the fd overload.
+    [[nodiscard]] bool notify_writable(Token token,const AudioPacketSink& sink) noexcept
+    {
+        const auto* slot=find(token);
+        return slot&&slot->sink==&sink&&notify_writable(token,-1);
+    }
+
     // At most one player tick or held-packet retry per attachment per pass.
     // Rotating the starting slot prevents a permanently favored first bot.
     // A held packet freezes that player's ticks until accepted or failed.

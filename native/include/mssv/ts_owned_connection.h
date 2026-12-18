@@ -16,6 +16,7 @@ struct OwnedConnectionPlan {
 struct OwnedConnectionIo {
     OwnedHandshakeStep step=OwnedHandshakeStep::waiting;
     std::optional<UdpCommandInput> input;
+    bool datagram_sent=false;
 };
 
 // Single-connection owner, not a thread or polling loop. The identity
@@ -99,7 +100,8 @@ public:
         if((writable&&p->write_interest)||(p->deadline_ms&&*ms>=*p->deadline_ms)){
             const auto sent=driver_.poll_send(session_epoch_,*ms);
             if(sent==ReliablePoll::failed)return {R::failed,{}};
-            return {sent==ReliablePoll::sent?R::progress:R::waiting,{}};
+            const bool accepted=sent==ReliablePoll::sent;
+            return {accepted?R::progress:R::waiting,{},accepted};
         }
         if(!readable||!driver_.read_interest(session_epoch_))return {R::waiting,{}};
         const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch);
