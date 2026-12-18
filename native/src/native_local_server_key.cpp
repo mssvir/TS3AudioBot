@@ -28,6 +28,8 @@ struct Observation {
     const char* stage="before_init";
     const char* decode_stage="none";
     std::size_t command_size=0,omega_size=0,der_size=0;
+    std::size_t license_blocks=0;
+    bool proof_verified=false;
     bool compressed=false,terminal_null=false;
     int quicklz_status=-1,der_unused_bits=-1;
     int last_type=-1,last_flags=-1;
@@ -40,11 +42,44 @@ struct Observation {
         if(assembled)std::fprintf(stderr,
             "observer_decode=%s command_bytes=%zu compressed=%d terminal_null=%d quicklz_status=%d omega_bytes=%zu der_bytes=%zu der_unused_bits=%d\n",
             decode_stage,command_size,compressed,terminal_null,quicklz_status,omega_size,der_size,der_unused_bits);
+        if(proof_verified)std::fprintf(stderr,"observer_proof_verified=1 license_blocks=%zu\n",license_blocks);
     }
 };
 
+bool verify_modern_observation(const PublicPoint& point,const PublicPoint& pin,
+    std::span<const std::uint8_t> der,
+    std::string_view license_text,std::string_view proof_text,std::string_view beta_text,
+    std::uint32_t seconds,Observation& observation) noexcept
+{
+    observation.decode_stage="pin_mismatch";
+    if(point!=pin)return false;
+    observation.decode_stage="modern_fields";
+    std::array<std::uint8_t,max_license_size> license{};
+    std::array<std::uint8_t,72> proof{};
+    std::array<std::uint8_t,54> beta{};
+    const auto license_size=handshake_detail::decode(license_text,license);
+    const auto proof_size=handshake_detail::decode(proof_text,proof);
+    if(!license_size||!*license_size||!proof_size||!*proof_size||
+        handshake_detail::decode(beta_text,beta)!=beta.size())return false;
+    const auto license_bytes=std::span{license}.first(*license_size);
+    const auto proof_bytes=std::span{proof}.first(*proof_size);
+    observation.decode_stage="license_proof";
+    if(!verify_license_proof(der,license_bytes,proof_bytes))return false;
+    observation.proof_verified=true;
+    observation.decode_stage="license_structure";
+    UnverifiedLicenseChain chain{};
+    if(!parse_license(license_bytes,chain)||chain.count==0)return false;
+    observation.license_blocks=chain.count;
+    observation.decode_stage="license_time";
+    for(std::size_t i=0;i<chain.count;++i){
+        const auto& block=chain.blocks[i];
+        if(seconds<block.not_before||seconds>block.not_after)return false;
+    }
+    return true;
+}
+
 std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool compressed,
-    Observation& observation) noexcept
+    std::uint32_t seconds,const std::optional<PublicPoint>& pin,Observation& observation) noexcept
 {
     observation.compressed=compressed;
     observation.command_size=command.size();
@@ -69,21 +104,24 @@ std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool
     observation.decode_stage="command_shape";
     if(text.find('|')!=std::string_view::npos||text.find('\0')!=std::string_view::npos)
         return std::nullopt;
-    // ReSpeak section 3.2 identifies omega as the only field needed to observe
-    // the public point. The managed reader separates fields on ASCII space
-    // and ignores unrelated tokens. Keep this reader out of session setup.
-    std::optional<std::string_view> omega;
+    // ReSpeak section 3.2: observe omega by default, or verify the modern
+    // response against the caller's pin. Neither path activates a session.
+    struct Field { std::string_view name; std::optional<std::string_view> value{}; };
+    std::array<Field,4> fields{{{"omega="},{"l="},{"proof="},{"beta="}}};
     while(!text.empty()){
         const auto next=text.find(' ');
         const auto token=text.substr(0,next);
-        if(token.starts_with("omega=")){
-            if(omega)return std::nullopt;
-            omega=token.substr(std::string_view("omega=").size());
+        for(auto& field:std::span{fields}.first(pin?fields.size():1)){
+            if(!token.starts_with(field.name))continue;
+            if(field.value)return std::nullopt;
+            field.value=token.substr(field.name.size());
+            break;
         }
         if(next==std::string_view::npos)break;
         text.remove_prefix(next+1);
     }
     observation.decode_stage="omega_absent";
+    const auto& omega=fields[0].value;
     if(!omega)return std::nullopt;
     PublicKeyDer der{};
     observation.omega_size=omega->size();
@@ -94,11 +132,19 @@ std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool
     observation.der_size=*size;
     if(*size>=6&&der[0]==0x30&&der[2]==3&&der[3]==2)observation.der_unused_bits=der[4];
     ObservedKey key{{},name=="initivexpand"?ClientHandshakeMode::legacy:ClientHandshakeMode::modern};
-    if(!Identity::parse_public_der(std::span{der}.first(*size),key.point))return std::nullopt;
+    const auto public_der=std::span{der}.first(*size);
+    if(!Identity::parse_public_der(public_der,key.point))return std::nullopt;
+    if(pin){
+        observation.decode_stage="modern_fields";
+        if(key.mode!=ClientHandshakeMode::modern||!fields[1].value||!fields[2].value||!fields[3].value||
+            !verify_modern_observation(key.point,*pin,public_der,*fields[1].value,*fields[2].value,
+                *fields[3].value,seconds,observation))return std::nullopt;
+    }
     return key;
 }
 
-std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t seconds,Observation& observation)
+std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t seconds,
+    const std::optional<PublicPoint>& pin,Observation& observation)
 {
     using Phase=UdpOwnedPhase;
     using Step=OwnedHandshakeStep;
@@ -176,7 +222,7 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
                 if(message.state==CommandAssembly::Output::wait)continue;
                 if(message.state!=CommandAssembly::Output::ready)return std::nullopt;
                 ++observation.assembled;
-                return decode_key(std::span{command}.first(message.size),message.compressed,observation);
+                return decode_key(std::span{command}.first(message.size),message.compressed,seconds,pin,observation);
             }
             continue;
         }
@@ -190,8 +236,8 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
 
 int main(int argc,char** argv)
 {
-    if(argc!=2&&argc!=3){std::fputs("Usage: mssv_native_local_server_key [IPv4] <UDP-port>\n",stderr);return 2;}
-    const std::string_view port=argv[argc-1];
+    if(argc<2||argc>4){std::fputs("Usage: mssv_native_local_server_key [IPv4] <UDP-port> [base64-server-pin]\n",stderr);return 2;}
+    const std::string_view port=argv[argc==2?1:2];
     unsigned value=0;
     const auto parsed=std::from_chars(port.data(),port.data()+port.size(),value);
     if(parsed.ec!=std::errc{}||parsed.ptr!=port.data()+port.size()||value==0||value>65535) return 2;
@@ -199,14 +245,20 @@ int main(int argc,char** argv)
     endpoint.sin_family=AF_INET;
     endpoint.sin_port=htons(static_cast<std::uint16_t>(value));
     endpoint.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
-    if(argc==3&&inet_pton(AF_INET,argv[1],&endpoint.sin_addr)!=1) return 2;
+    if(argc>=3&&inet_pton(AF_INET,argv[1],&endpoint.sin_addr)!=1) return 2;
+    std::optional<PublicPoint> pin;
+    if(argc==4){
+        pin.emplace();
+        if(handshake_detail::decode(argv[3],*pin)!=pin->size()||pin->front()!=4)return 2;
+    }
     const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max()) return 2;
     Observation observation{};
-    const auto key=observe_key(endpoint,static_cast<std::uint32_t>(seconds),observation);
+    const auto key=observe_key(endpoint,static_cast<std::uint32_t>(seconds),pin,observation);
     if(!key){observation.report();std::fputs("local_protocol_key_unavailable\n",stderr);return 1;}
     std::fprintf(stderr,"observed_local_protocol=%s\n",key->mode==ClientHandshakeMode::modern?"modern":"legacy");
+    if(pin)std::fprintf(stderr,"observer_proof_verified=1 license_blocks=%zu\n",observation.license_blocks);
     constexpr std::string_view hex="0123456789abcdef";
     std::array<char,PublicPoint{}.size()*2+1> output{};
     for(std::size_t i=0;i<key->point.size();++i){
