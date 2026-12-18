@@ -247,10 +247,15 @@ struct CommandLexicalDiagnostic {
         CommandTextKind::response:CommandTextKind::named;
     const auto kind=mode==CommandTextKind::named?notification_kind(first):NotificationKind::Unknown;
     // TeaSpeak encodes empty values without '=' in server notifications
-    // and response rows. Keep unknown commands and bootstrap/error parsing strict.
+    // and response rows. A real login diagnostic (head 6) also identified
+    // notifyclientinfo. Allow that exact server notification's lexical
+    // dialect without assigning it a typed meaning or treating it as
+    // a correlated clientinfo response. Other unknown names and
+    // bootstrap/error parsing remain strict.
     const bool known_notification=kind!=NotificationKind::Unknown&&kind!=NotificationKind::CommandError&&
         kind!=NotificationKind::InitIvExpand&&kind!=NotificationKind::InitIvExpand2;
-    const auto dialect=known_notification||mode==CommandTextKind::response?
+    const bool observed_client_info=mode==CommandTextKind::named&&first=="notifyclientinfo";
+    const auto dialect=known_notification||observed_client_info||mode==CommandTextKind::response?
         CommandTextDialect::server_empty_fields:CommandTextDialect::strict;
     CommandTextIssue issue{};
     if(!parse_command_text(wire,mode,out,diagnostic?&issue:nullptr,dialect)||out.option_count!=0){

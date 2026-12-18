@@ -1972,6 +1972,23 @@ void modern_transport_handoff()
         "ordinary notifications continue after the oversized catalog");
     expect_command_ack(3);
 
+    // Reproduce the observed lexical failure class using synthetic
+    // fields. No live payload is available. The authenticated notification
+    // must not abort the session or become a tracked response.
+    const std::string_view client_info="notifyclientinfo clid=7 cid=401 client_away_message";
+    const auto info_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{4,0,Type::command,0},Sequence{4,0},
+        {reinterpret_cast<const std::uint8_t*>(client_info.data()),client_info.size()},raw);
+    expect(info_size.has_value(),"client info fixture");
+    reply(std::span{raw}.first(*info_size));
+    expect(driver.receive_one(1,5,raw,scratch)==I::admitted,"client info admitted");
+    const auto info_result=driver.take(1,5,Type::command,assembled,text);
+    expect(info_result.status==SessionGateOutput::application&&info_result.response&&
+        info_result.response->kind==ResponseInput::unrelated&&driver.ready(),
+        "observed client info dialect cannot poison authenticated session or complete request");
+    expect_command_ack(4);
+    std::cout<<"TeaSpeak notifyclientinfo lexical compatibility: local authenticated fixture PASS\n";
+
     bootstrap_ack(1);
     expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
         "no bootstrap fallback after confirmation");

@@ -299,6 +299,24 @@ void notification_classification()
     expect(result.kind==K::unknown_notification&&result.notification==N::Unknown&&
         parsed.name=="notifyfuture","unknown is not response");
     using H=UnknownCommandHead;
+    static_assert(static_cast<unsigned>(H::notify_client_info)==6);
+    // Synthetic fields only; live evidence identified the name and bare
+    // field error, not the actual payload or a typed response schema.
+    std::string observed="notifyclientinfo clid=7 client_away_message client_description=";
+    observed.append(1818-observed.size(),'x');
+    CommandLexicalDiagnostic client_info_diagnostic{};
+    result=classify_incoming_command(observed,parsed,&client_info_diagnostic);
+    expect(result.kind==K::unknown_notification&&result.notification==N::Unknown&&
+        parsed.name=="notifyclientinfo"&&parsed.field_count==3&&
+        parsed.fields[1].key=="client_away_message"&&parsed.fields[1].value.empty()&&
+        client_info_diagnostic.issue==CommandTextIssue::none,
+        "observed TeaSpeak name accepts bare fields without typed routing");
+    expect(classify_incoming_command("notifyclientinfo clid=7 clid",parsed).kind==K::invalid&&
+        classify_incoming_command("notifyclientinfo -uid",parsed).kind==K::invalid&&
+        classify_incoming_command("notifyclientinfo a=bad\\q",parsed).kind==K::invalid&&
+        classify_incoming_command("notifyclientinfox client_away_message",parsed).kind==K::invalid&&
+        classify_incoming_command("error id=0 msg",parsed).kind==K::invalid,
+        "exact lexical exception keeps structural and strict error checks");
     const std::array diagnostic_cases{
         std::pair{std::string_view{"notifyclientlist clid=7 client_away_message"},H::notify_client_list},
         std::pair{std::string_view{"notifychannellist cid=7 channel_topic"},H::notify_channel_list},
@@ -685,7 +703,9 @@ void response_lane()
         !lane.prepare("whoami",{},11,0,100,wire),"exclusive response lane");
     expect(lane.mark_admitted()&&!lane.cancel_unsent(),"admitted cannot cancel");
     expect(lane.receive("clid=42",10).kind==R::body&&
-        lane.receive("notifytextmessage msg=hi",11).kind==R::unrelated,"body and notification");
+        lane.receive("notifytextmessage msg=hi",11).kind==R::unrelated&&
+        lane.receive("notifyclientinfo clid=7 cid=401 client_away_message",11).kind==R::unrelated,
+        "body and notifications; client info cannot become correlated response");
     const auto done=lane.receive("error id=0 msg=ok return_code=1",12);
     expect(done.kind==R::completed&&done.request&&done.request->token==10&&done.body=="clid=42"&&
         done.error&&done.error->ok()&&lane.phase()==P::idle,"correlated body");
