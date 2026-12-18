@@ -273,7 +273,11 @@ int main(int argc,char** argv)
     if(use_trust){
         std::array<char,INET_ADDRSTRLEN> address{};
         if(!inet_ntop(AF_INET,&peer.sin_addr,address.data(),address.size()))return 2;
-        trust.emplace(argv[7],std::string(address.data())+'_'+std::to_string(port_value));
+        std::array<char,INET_ADDRSTRLEN+6> endpoint_name{};
+        const int length=std::snprintf(endpoint_name.data(),endpoint_name.size(),"%s_%u",
+            address.data(),port_value);
+        if(length<=0||static_cast<std::size_t>(length)>=endpoint_name.size())return 2;
+        trust.emplace(argv[7],std::string(endpoint_name.data(),static_cast<std::size_t>(length)));
         if(!trust->ready()){std::fputs("server_trust_store_unavailable\n",stderr);return 2;}
         owner.emplace(identity,response,ServerKeyVerifier{EndpointTrust::accept,&*trust});
     }else{
