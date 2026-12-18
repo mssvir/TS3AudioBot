@@ -19,9 +19,13 @@ struct OwnedConnectionIo {
     bool datagram_sent=false;
 };
 
-// Single-connection owner, not a thread or polling loop. The identity
-// must outlive this object and remain unchanged; the independent pin and
-// clientinit are copied, not borrowed from network input. All operations
+struct ServerKeyVerifier {
+    bool (*accept)(void*,const PublicPoint&) noexcept;
+    void* context;
+};
+
+// Single-connection owner. The identity and optional verifier context
+// outlive the connection. The explicit pin and clientinit are copied. All operations
 // are serialized; one captured transport attempt identifies callbacks
 // even after transition to the internal authenticated session epoch.
 template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
@@ -31,6 +35,9 @@ public:
     explicit OwnedConnection(const Identity& identity,const PublicPoint& pin,
         std::span<char> response_storage,bool keepalive=false) noexcept
         :identity_(identity),pin_(pin),driver_(response_storage,keepalive){}
+    explicit OwnedConnection(const Identity& identity,std::span<char> response_storage,
+        ServerKeyVerifier verifier,bool keepalive=false) noexcept
+        :identity_(identity),verifier_(verifier),driver_(response_storage,keepalive){}
     ~OwnedConnection() noexcept {clear_clientinit();}
     OwnedConnection(const OwnedConnection&)=delete;
     OwnedConnection& operator=(const OwnedConnection&)=delete;
@@ -41,7 +48,7 @@ public:
         ClientHandshakeMode mode,std::uint32_t timestamp,Time now,Time deadline,
         std::string_view clientinit) noexcept
     {
-        if(attempt()||!identity_.ready()||pin_[0]!=4||now<Time{}||deadline<=now||
+        if(attempt()||!identity_.ready()||(!verifier_.accept&&pin_[0]!=4)||now<Time{}||deadline<=now||
             !ticks(now)||!ticks(deadline)||*ticks(deadline)<=*ticks(now)||
             clientinit.empty()||clientinit.size()>clientinit_.size())return std::nullopt;
         ParsedCommandText parsed{};
@@ -119,7 +126,16 @@ public:
         using R=OwnedHandshakeStep;
         if(!id||id!=attempt())return R::stale;
         if(session_epoch_)return R::invalid;
-        const auto result=service_owned_handshake_work(driver_,id,now,identity_,pin_,unix_seconds,
+        auto pin=pin_;
+        if(verifier_.accept&&!stop_token.stop_requested()){
+            const auto plan=driver_.owned_bootstrap_plan(id,now);
+            if(plan&&plan->phase==UdpOwnedPhase::prepare_keys&&
+                (!driver_.offered_public_point(id,pin)||!verifier_.accept(verifier_.context,pin))){
+                (void)stop(id);
+                return R::failed;
+            }
+        }
+        const auto result=service_owned_handshake_work(driver_,id,now,identity_,pin,unix_seconds,
             std::string_view(clientinit_.data(),clientinit_size_),puzzle_budget,stop_token);
         if(result==R::activated){session_epoch_=driver_.epoch();clear_clientinit();}
         else if(result==R::failed)clear_clientinit();
@@ -196,7 +212,8 @@ private:
     void clear_clientinit() noexcept
     {OPENSSL_cleanse(clientinit_.data(),clientinit_.size());clientinit_size_=0;}
     const Identity& identity_;
-    const PublicPoint pin_;
+    const PublicPoint pin_{};
+    const ServerKeyVerifier verifier_{};
     UdpCommandDriver<SendCapacity,AckCapacity> driver_;
     std::array<char,normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> clientinit_{};
     std::size_t clientinit_size_=0;

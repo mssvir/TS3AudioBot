@@ -549,6 +549,23 @@ public:
         const auto deadline=now+std::min(ClientEkExchange::max_duration_ms,*owned_deadline_ms_-now);
         return prepare_modern_from_init(attempt_id,now,deadline,temporary,identity,pinned,fields,unix_seconds);
     }
+    // This point is a candidate from this attempt's retained datagram.
+    // The usual proof, key derivation and encrypted confirmation still apply.
+    [[nodiscard]] bool offered_public_point(std::uint64_t attempt_id,PublicPoint& point) const noexcept
+    {
+        if(!attempt_id||attempt_id!=attempt()||!owned_mode_||!initial_candidate_||!initial_ack_sent_)
+            return false;
+        std::array<std::uint8_t,normal_outgoing_limit> scratch{};
+        const auto raw=std::span{initial_wire_}.first(initial_wire_size_);
+        if(*owned_mode_==ClientHandshakeMode::legacy){
+            LegacyHandshakeFields fields{};
+            return decode_initial_negotiation(raw,scratch,fields)&&
+                Identity::parse_public_der(std::span{fields.omega}.first(fields.omega_size),point);
+        }
+        ModernHandshakeFields fields{};
+        return decode_initial_negotiation(raw,scratch,fields)&&
+            Identity::parse_public_der(std::span{fields.omega}.first(fields.omega_size),point);
+    }
     [[nodiscard]] std::optional<std::uint64_t> activate_prepared(std::uint64_t attempt_id,
         std::uint64_t now,std::uint64_t deadline,std::string_view clientinit) noexcept
     {return activate_pending(attempt_id,owned_pending_,now,deadline,clientinit);}

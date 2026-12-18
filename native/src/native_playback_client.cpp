@@ -1,4 +1,5 @@
 // Licensed under the Open Software License v. 3.0.
+#include "endpoint_trust.h"
 #include "mssv/ts_playback_voice_sink.h"
 #include "mssv/ts_runtime_poll.h"
 #include <arpa/inet.h>
@@ -45,19 +46,6 @@ struct InputLine {
     }
 };
 
-bool decode_pin(std::string_view hex, PublicPoint& pin)
-{
-    if(hex.size()!=pin.size()*2) return false;
-    for(std::size_t i=0;i<pin.size();++i){
-        const auto* begin=hex.data()+i*2;
-        unsigned value=0;
-        const auto parsed=std::from_chars(begin,begin+2,value,16);
-        if(parsed.ec!=std::errc{} || parsed.ptr!=begin+2) return false;
-        pin[i]=static_cast<std::uint8_t>(value);
-    }
-    return pin.front()==4;
-}
-
 bool local_file(const char* path)
 {
     if(path[0]!='/') return false;
@@ -88,7 +76,7 @@ struct PlaybackProbe {
 };
 
 const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPollHandle handle,
-    const char* ffmpeg, const char* input)
+    const char* ffmpeg, const char* input, EndpointTrust* trust)
 {
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
@@ -139,6 +127,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                 case Kind::confirm: {
                     const auto confirmed_at=Clock::now();
                     if(token||!probe.client_id||!set.confirm(handle,item.plan.epoch,confirmed_at)) return "confirm_failed";
+                    if(trust&&!trust->confirm()) return "server_trust_save_failed";
                     const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
                         "-protocol_whitelist","file,pipe","-i",input,"-map","0:a:0","-vn","-ac","2",
                         "-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
@@ -199,14 +188,17 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
 void usage(std::ostream& out)
 {
     out<<"Usage: mssv_native_playback_client <IPv4> <port> <legacy|modern> <absolute-ffmpeg> <absolute-audio-file>\n"
-        <<"Read three LF-terminated lines on private stdin: identity, hex server pin, escaped clientinit.\n";
+        <<"Optional: --trust-dir <absolute-private-directory> to remember the key per IP and port.\n"
+        <<"Read three LF-terminated lines on private stdin: identity, hex server pin, escaped clientinit.\n"
+        <<"With --trust-dir, use - for the pin line. Verify the destination before first use.\n";
 }
 } // namespace
 
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){usage(std::cout);return 0;}
-    if(argc!=6){usage(std::cerr);return 2;}
+    const bool use_trust=argc==8&&std::string_view(argv[6])=="--trust-dir";
+    if(argc!=6&&!use_trust){usage(std::cerr);return 2;}
     sockaddr_in peer{};
     peer.sin_family=AF_INET;
     const std::string_view port=argv[2], profile=argv[3];
@@ -229,7 +221,7 @@ int main(int argc,char** argv)
     IdentityOffsets offsets{};
     PublicPoint pin{};
     if(!encoded||!pin_text||!init||!identity.import_identity_string(*encoded,offsets)||
-        !decode_pin(*pin_text,pin)){std::cerr<<"invalid_private_input\n";return 2;}
+        !(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){std::cerr<<"invalid_private_input\n";return 2;}
     identity_line.clear();
     const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
@@ -237,8 +229,18 @@ int main(int argc,char** argv)
         return 2;
 
     std::array<char,command_text_limit> response{};
-    OwnedConnection<> owner(identity,pin,response);
-    OwnedReconnect<> connection(owner,ReconnectConfig{});
+    std::optional<EndpointTrust> trust;
+    std::optional<OwnedConnection<>> owner;
+    if(use_trust){
+        std::array<char,INET_ADDRSTRLEN> address{};
+        if(!inet_ntop(AF_INET,&peer.sin_addr,address.data(),address.size()))return 2;
+        trust.emplace(argv[7],std::string(address.data())+'_'+std::to_string(port_value));
+        if(!trust->ready()){std::cerr<<"server_trust_store_unavailable\n";return 2;}
+        owner.emplace(identity,response,ServerKeyVerifier{EndpointTrust::accept,&*trust});
+    }else{
+        owner.emplace(identity,pin,response);
+    }
+    OwnedReconnect<> connection(*owner,ReconnectConfig{});
     Queue::PollSet set;
     const auto handle=set.attach(connection);
     const auto now=Clock::now();
@@ -249,10 +251,10 @@ int main(int argc,char** argv)
     init_line.clear();
     if(!started){std::cerr<<"connection_start_failed\n";return 1;}
 
-    const auto error=play(set,connection,*handle,argv[4],argv[5]);
+    const auto error=play(set,connection,*handle,argv[4],argv[5],trust?&*trust:nullptr);
     (void)set.stop(*handle,connection.epoch());
     OPENSSL_cleanse(response.data(),response.size());
-    if(error){std::cerr<<error<<'\n';return 1;}
+    if(error){std::cerr<<(trust&&trust->mismatch()?"server_public_key_changed":error)<<'\n';return 1;}
     std::cout<<"playback_complete\n";
     return 0;
 }

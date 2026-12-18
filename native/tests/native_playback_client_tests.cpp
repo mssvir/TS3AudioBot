@@ -9,6 +9,8 @@
 #include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <opus.h>
@@ -236,9 +238,38 @@ void verify_key_observation(const char* observer,bool modern)
     expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"observer fixture cleanup");
 }
 
-void verify_playback(const char* client_exe,const char* ffmpeg,bool sustained)
+using PlaybackProcess=std::unique_ptr<mssv_process_session,decltype(&mssv_session_destroy)>;
+constexpr std::string_view clientinit="clientinit client_nickname=loopback";
+
+PlaybackProcess launch_playback(const char* client_exe,const char* ffmpeg,LoopbackPeer& peer,
+    const TrackFile& track,const Identity& identity,const PublicPoint& pin,const char* trust_dir)
 {
-    LoopbackPeer peer;
+    peer.client={};
+    const auto port=std::to_string(ntohs(peer.local.sin_port));
+    const char* args[]={"127.0.0.1",port.c_str(),"legacy",ffmpeg,track.name,"--trust-dir",trust_dir};
+    mssv_process_session* raw=nullptr;
+    expect(mssv_session_open(client_exe,args,trust_dir?std::size(args):std::size(args)-2,
+        &raw,nullptr,nullptr)==MSSV_SESSION_STARTED,
+        "spawn native client executable");
+    PlaybackProcess process(raw,mssv_session_destroy);
+    const Fd input{mssv_session_take_stdin(raw)};
+    expect(input.value>=0,"take native client stdin");
+    std::array<char,152> secret{};
+    const auto size=identity.combined_base64(secret);
+    expect(size.has_value(),"encode synthetic client identity");
+    std::string config(secret.data(),*size);
+    config+='\n';
+    config+=trust_dir?"-":hex_point(pin);
+    config+='\n';
+    config+=clientinit;
+    config+='\n';
+    write_all(input.value,config.data(),config.size());
+    return process;
+}
+
+void verify_playback(const char* client_exe,const char* ffmpeg,LoopbackPeer& peer,bool sustained,
+    const char* trust_dir=nullptr,std::uint8_t server_scalar=2)
+{
     TrackFile track;
     const auto audio_packets=sustained?sustained_packets:short_packets;
     make_track(track,audio_packets);
@@ -247,32 +278,13 @@ void verify_playback(const char* client_exe,const char* ffmpeg,bool sustained)
     std::array<std::uint8_t,32> scalar{};
     scalar.back()=1;
     expect(identity.import_scalar(scalar)&&identity.public_point(client_point),"synthetic client identity");
-    scalar.back()=2;
+    scalar.back()=server_scalar;
     expect(server.import_scalar(scalar)&&server.public_point(pin),"synthetic server pin");
 
-    const auto port=std::to_string(ntohs(peer.local.sin_port));
-    const char* args[]={"127.0.0.1",port.c_str(),"legacy",ffmpeg,track.name};
-    mssv_process_session* raw=nullptr;
-    expect(mssv_session_open(client_exe,args,std::size(args),&raw,nullptr,nullptr)==MSSV_SESSION_STARTED,
-        "spawn native client executable");
-    const std::unique_ptr<mssv_process_session,decltype(&mssv_session_destroy)> process(raw,mssv_session_destroy);
+    const auto process=launch_playback(client_exe,ffmpeg,peer,track,identity,pin,trust_dir);
+    auto* raw=process.get();
     const Fd output{mssv_session_take_stdout(raw)};
     expect(output.value>=0,"take native client stdout");
-    const std::string_view clientinit="clientinit client_nickname=loopback";
-    {
-        const Fd input{mssv_session_take_stdin(raw)};
-        expect(input.value>=0,"take native client stdin");
-        std::array<char,152> secret{};
-        const auto size=identity.combined_base64(secret);
-        expect(size.has_value(),"encode synthetic client identity");
-        std::string config(secret.data(),*size);
-        config+='\n';
-        config+=hex_point(pin);
-        config+='\n';
-        config+=clientinit;
-        config+='\n';
-        write_all(input.value,config.data(),config.size());
-    }
 
     CryptoMaterial material;
     peer.negotiate(server,client_point,material);
@@ -359,12 +371,72 @@ void verify_playback(const char* client_exe,const char* ffmpeg,bool sustained)
         "session_confirmed\nplayback_complete\n","native client reports natural playback completion");
     expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"native client fixture cleanup");
 }
+
+void verify_endpoint_trust(const char* client_exe,const char* ffmpeg)
+{
+    struct Directory {
+        char path[40]="/tmp/mssv-native-trust-XXXXXX";
+        bool created=false;
+        ~Directory(){std::error_code error;if(created)std::filesystem::remove_all(path,error);}
+    } trust;
+    trust.created=mkdtemp(trust.path)!=nullptr;
+    expect(trust.created,"private endpoint trust directory");
+    LoopbackPeer first,second,unconfirmed;
+    const auto key_path=[&](const LoopbackPeer& peer){
+        return std::filesystem::path(trust.path)/
+            ("127.0.0.1_"+std::to_string(ntohs(peer.local.sin_port))+".pin");
+    };
+    const auto read_key=[&](const LoopbackPeer& peer){
+        std::ifstream file(key_path(peer));
+        std::string key;
+        expect(static_cast<bool>(std::getline(file,key)),"read confirmed endpoint key");
+        return key;
+    };
+    verify_playback(client_exe,ffmpeg,first,false,trust.path,2);
+    verify_playback(client_exe,ffmpeg,second,false,trust.path,3);
+    const auto first_key=read_key(first);
+
+    Identity identity,replacement;
+    PublicPoint replacement_point{};
+    std::array<std::uint8_t,32> scalar{};
+    scalar.back()=1;
+    expect(identity.import_scalar(scalar),"synthetic client identity");
+    scalar.back()=3;
+    expect(replacement.import_scalar(scalar)&&replacement.public_point(replacement_point),"replacement server key");
+    expect(first_key!=hex_point(replacement_point)&&read_key(second)==hex_point(replacement_point),
+        "different endpoints retain different keys");
+    verify_playback(client_exe,ffmpeg,first,false,trust.path,2);
+
+    TrackFile track;
+    make_track(track,short_packets);
+    {
+        const auto process=launch_playback(client_exe,ffmpeg,unconfirmed,track,identity,replacement_point,trust.path);
+        (void)unconfirmed.offer_key(replacement);
+        expect(mssv_session_stop(process.get(),100,1000)==0,"stop unconfirmed client");
+        expect(!std::filesystem::exists(key_path(unconfirmed)),"an unconfirmed key is never persisted");
+    }
+    const auto process=launch_playback(client_exe,ffmpeg,first,track,identity,replacement_point,trust.path);
+    (void)first.offer_key(replacement);
+    const auto ack=open_bootstrap_packet(Direction::client_to_server,first.receive(),first.scratch);
+    expect(ack&&ack->header.type==Type::ack,"changed key attempt reaches negotiation");
+    const auto deadline=std::chrono::steady_clock::now()+2s;
+    int status=0;
+    while((status=mssv_session_poll_exit(process.get()))==0&&std::chrono::steady_clock::now()<deadline)
+        std::this_thread::sleep_for(10ms);
+    int kind=0,code=0;
+    expect(status==1&&mssv_session_exit_result(process.get(),&kind,&code)==1&&
+        kind==MSSV_SESSION_EXIT_CODE&&code==1,"changed key terminates the client");
+    pollfd socket{first.fd.value,POLLIN,0};
+    expect(poll(&socket,1,0)==0,"changed key never receives clientinit");
+    expect(read_key(first)==first_key,"changed key cannot overwrite the stored key");
+}
 } // namespace
 
 int main(int argc,char** argv)
 {
     const bool sustained=argc==4&&std::string_view(argv[3])=="--sustain";
-    if((argc!=3&&!sustained)||std::signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
+    const bool trust=argc==4&&std::string_view(argv[3])=="--endpoint-trust";
+    if((argc!=3&&!sustained&&!trust)||std::signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
     try {
         if(argc==3&&std::string_view(argv[2])=="--observe-key"){
             verify_key_observation(argv[1],false);
@@ -372,7 +444,13 @@ int main(int argc,char** argv)
             std::cout<<"local observer: legacy and modern public point captured without session activation\n";
             return 0;
         }
-        verify_playback(argv[1],argv[2],sustained);
+        if(trust){
+            verify_endpoint_trust(argv[1],argv[2]);
+            std::cout<<"endpoint trust: independent keys, confirmed persistence and mismatched-key rejection\n";
+            return 0;
+        }
+        LoopbackPeer peer;
+        verify_playback(argv[1],argv[2],peer,sustained);
         std::cout<<"native executable: confirmed UDP session, "
             <<(sustained?"1600 stereo Opus packets over 32 seconds with authenticated probes":"20 stereo Opus packets")
             <<", non-silent audio, clean exit\n";
