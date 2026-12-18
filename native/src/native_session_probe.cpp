@@ -102,7 +102,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     if(channel_pending&&wire.substr(0,wire.find(' '))=="notifyclientinfo"){
                         ++clientinfo_notifications;
                         // No raw notification values or identifiers leave the probe.
-                        std::printf("probe_clientinfo_shape=%u\\n",
+                        std::printf("probe_clientinfo_shape=%u\n",
                             inspect_clientinfo_notification_shape(wire,client_id,
                                 expected_channel,{self_uid.data(),self_uid.size()}));
                     }
