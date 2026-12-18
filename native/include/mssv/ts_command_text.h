@@ -166,6 +166,7 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
 // The owner chooses named (command/notification) or response (key=value)
 // using its protocol phase and routing table. Never guess from a bare token.
 enum class CommandTextKind { named, response };
+enum class CommandTextDialect { strict, server_empty_fields };
 enum class CommandTextIssue : std::uint8_t {
     none,invalid_input,invalid_name,row_count,field_count,row_field_count,
     invalid_option,bare_field,invalid_key,invalid_value,duplicate_field,empty_row,incoming_option
@@ -263,13 +264,15 @@ inline bool escaped_value(std::string_view value) noexcept
 // use unescape_command_value for individual values. Preserve row/field
 // order and explicit empties; no implicit first-row field propagation.
 // Spaces around rows are accepted; empty rows, duplicate keys within a
-// row and malformed escapes are rejected. TeaSpeak can omit the equals sign
-// for empty fields in initserver; other commands still require an equals sign.
+// row and malformed escapes are rejected. With the server dialect, a
+// bare token with a valid key is an empty field. Initserver uses this
+// grammar even in the typed confirmation parser.
 // Named options are accepted only at the end of the last row, not in responses.
 // A name-only command or empty response has zero rows. On failure out is
 // cleared; the original input must remain alive and unchanged on success.
 [[nodiscard]] inline bool parse_command_text(std::string_view text,
-    CommandTextKind kind,ParsedCommandText& out,CommandTextIssue* issue=nullptr) noexcept
+    CommandTextKind kind,ParsedCommandText& out,CommandTextIssue* issue=nullptr,
+    CommandTextDialect dialect=CommandTextDialect::strict) noexcept
 {
     out={};
     if(issue)*issue=CommandTextIssue::none;
@@ -290,6 +293,7 @@ inline bool escaped_value(std::string_view value) noexcept
     }
     const bool initserver=kind==CommandTextKind::named&&parsed.name=="initserver";
     const auto row_limit=initserver?initserver_field_limit:command_field_limit;
+    const bool bare_fields=initserver||dialect==CommandTextDialect::server_empty_fields;
     while(!text.empty()){
         if(parsed.row_count==parsed.rows.size())return reject(CommandTextIssue::row_count);
         const auto pipe=text.find('|');
@@ -317,7 +321,7 @@ inline bool escaped_value(std::string_view value) noexcept
             if(parsed.field_count==parsed.fields.size())return reject(CommandTextIssue::field_count);
             if(parsed.field_count-first==row_limit)return reject(CommandTextIssue::row_field_count);
             const auto equal=token.find('=');
-            if(equal==std::string_view::npos&&!initserver)return reject(CommandTextIssue::bare_field);
+            if(equal==std::string_view::npos&&!bare_fields)return reject(CommandTextIssue::bare_field);
             const auto key=token.substr(0,equal);
             const auto value=equal==std::string_view::npos?std::string_view{}:token.substr(equal+1);
             // The managed ClientInfo response has this exact mixed-case

@@ -281,6 +281,16 @@ void notification_classification()
     expect(result.kind==K::notification&&result.notification==N::InitIvExpand2,"handshake type");
     result=classify_incoming_command("error id=0 msg=ok return_code=7",parsed);
     expect(result.kind==K::command_error&&result.notification==N::CommandError,"error routing class");
+    result=classify_incoming_command("channellist cid=1 channel_topic|cid=2 channel_topic",parsed);
+    expect(result.kind==K::notification&&result.notification==N::ChannelList&&
+        parsed.row_count==2&&parsed.fields[1].key=="channel_topic"&&parsed.fields[1].value.empty(),
+        "TeaSpeak channel list accepts empty field tokens");
+    result=classify_incoming_command("cid=401 client_away_message",parsed);
+    expect(result.kind==K::response&&parsed.field_count==2&&parsed.fields[1].value.empty(),
+        "TeaSpeak response accepts an empty optional field");
+    expect(classify_incoming_command("notifyfuture field",parsed).kind==K::invalid&&
+        classify_incoming_command("channellist cid=1 cid",parsed).kind==K::invalid,
+        "empty-field mode preserves command names and duplicate checks");
     result=classify_incoming_command("clid=1|clid=2",parsed);
     expect(result.kind==K::response&&parsed.row_count==2&&parsed.name.empty(),"response without spaces");
     result=classify_incoming_command(" ",parsed);

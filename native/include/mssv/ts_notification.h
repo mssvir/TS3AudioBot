@@ -198,14 +198,19 @@ struct CommandLexicalDiagnostic {
     const auto first=wire.substr(0,wire.find_first_of(" |"));
     const auto mode=wire.empty()||first.find('=')!=std::string_view::npos?
         CommandTextKind::response:CommandTextKind::named;
+    const auto kind=mode==CommandTextKind::named?notification_kind(first):NotificationKind::Unknown;
+    // TeaSpeak encodes empty values without '=' in server notifications
+    // and response rows. Keep unknown commands and bootstrap/error parsing strict.
+    const bool known_notification=kind!=NotificationKind::Unknown&&kind!=NotificationKind::CommandError&&
+        kind!=NotificationKind::InitIvExpand&&kind!=NotificationKind::InitIvExpand2;
+    const auto dialect=known_notification||mode==CommandTextKind::response?
+        CommandTextDialect::server_empty_fields:CommandTextDialect::strict;
     CommandTextIssue issue{};
-    if(!parse_command_text(wire,mode,out,diagnostic?&issue:nullptr)||out.option_count!=0){
-        if(diagnostic)*diagnostic={issue==CommandTextIssue::none?CommandTextIssue::incoming_option:issue,
-            mode==CommandTextKind::named?notification_kind(first):NotificationKind::Unknown,wire.size()};
+    if(!parse_command_text(wire,mode,out,diagnostic?&issue:nullptr,dialect)||out.option_count!=0){
+        if(diagnostic)*diagnostic={issue==CommandTextIssue::none?CommandTextIssue::incoming_option:issue,kind,wire.size()};
         out={};return {};
     }
     if(mode==CommandTextKind::response)return {IncomingCommandKind::response,NotificationKind::Unknown};
-    const auto kind=notification_kind(out.name);
     if(kind==NotificationKind::CommandError)return {IncomingCommandKind::command_error,kind};
     if(kind==NotificationKind::Unknown)return {IncomingCommandKind::unknown_notification,kind};
     return {IncomingCommandKind::notification,kind};

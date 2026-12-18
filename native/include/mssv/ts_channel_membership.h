@@ -18,7 +18,8 @@ namespace mssv::ts {
         response.request->token!=token||!response.error||!response.error->ok())
         return false;
     ParsedCommandText parsed{};
-    if(!parse_command_text(response.body,CommandTextKind::response,parsed)||
+    if(!parse_command_text(response.body,CommandTextKind::response,parsed,nullptr,
+        CommandTextDialect::server_empty_fields)||
         parsed.row_count!=1||parsed.option_count)return false;
     std::uint64_t channel=0;
     bool uid_matches=false;
