@@ -3,6 +3,9 @@
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_voice_sink.h"
 #include "mssv/ts_runtime_poll.h"
+#ifdef MSSV_TEST_OWNED_FFMPEG
+#include <opus.h>
+#endif
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -483,7 +486,7 @@ void owned_connection_lifecycle()
     expect(owner.service_work(2,start+1s,0,3,cancellation.get_token())==H::failed&&
         owner.attempt()==0,"cancel current owner attempt");
 }
-void owned_connection_confirmation()
+void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
 {
     using namespace std::chrono_literals;
     using H=OwnedHandshakeStep;using I=UdpCommandInput;
@@ -810,16 +813,105 @@ void owned_connection_confirmation()
     expect(audio_reactor.run_ready(audio_now+20'000'000)&&
         audio_reactor.outcome(*audio_token)->state==AudioReactor::State::completed&&
         audio_reactor.detach(*audio_token),"playback completes and detaches");
+#ifdef MSSV_TEST_OWNED_FFMPEG
+    if(ffmpeg){
+        // Acknowledge the original reliable clientinit before advancing
+        // real media time, so retransmissions cannot masquerade as audio.
+        const auto clientinit_ack=encode_ack(1);
+        const auto ack_size=seal_encrypted_packet(material,Direction::server_to_client,
+            Header{0,0,Type::ack,0},Sequence{0,0},clientinit_ack,wire);
+        expect(ack_size.has_value(),"media clientinit ACK fixture");
+        send_peer(std::span{wire}.first(*ack_size));
+        expect(owner.service_io(1,start+3s,true,false,raw,scratch).input==I::admitted,
+            "media clientinit ACK admitted");
+        mssv::NativePlaybackSession media(2,64000);
+        const char* args[]={"-hide_banner","-nostdin","-loglevel","error",
+            "-filter_threads","1","-threads","1","-f","lavfi","-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.4",
+            "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+        expect(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==
+            MSSV_SESSION_STARTED,"owned real FFmpeg starts");
+        using MediaReactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,1>;
+        MediaReactor media_reactor;
+        RuntimePoll<Queue,MediaReactor> runtime;
+        const auto token=media_reactor.attach(media,audio_sink);
+        expect(token.has_value(),"owned real media attached");
+        int error=OPUS_OK;
+        std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)> decoder(
+            opus_decoder_create(48000,2,&error),opus_decoder_destroy);
+        expect(decoder&&error==OPUS_OK,"independent Opus decoder");
+        std::array<opus_int16,1920> decoded{};
+        std::size_t packets=0;
+        bool audible=false,complete=false;
+        const auto wall_start=InitState::Clock::now();
+        const auto wall_end=wall_start+10s;
+        const auto refresh_time=[&](){
+            sample.steady=start+3s+(InitState::Clock::now()-wall_start);
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                sample.steady.time_since_epoch()).count());
+        };
+        while(InitState::Clock::now()<wall_end){
+            const auto before=refresh_time();
+            const auto round=runtime.run_once(queue,media_reactor,before,25,3,raw,scratch);
+            expect(!round.error&&round.count==1&&!round.completed.count&&
+                !round.polled.control_events,"owned media shared wait");
+            const auto& dispatch=round.dispatched[0].connection;
+            expect(dispatch.kind==ConnectionDispatchKind::idle||
+                (dispatch.kind==ConnectionDispatchKind::io&&dispatch.io&&
+                 (dispatch.io->step==H::progress||dispatch.io->step==H::waiting)),
+                "owned media connection progress");
+            bool delivered=false;
+            for(;;){
+                const auto bytes=recv(peer.fd,raw.data(),raw.size(),MSG_DONTWAIT);
+                if(bytes<0){
+                    if(errno==EINTR)continue;
+                    expect(errno==EAGAIN||errno==EWOULDBLOCK,"owned peer nonblocking receive");
+                    break;
+                }
+                expect(bytes>0&&packets<20,"owned media exact bounded packet count");
+                const auto packet=open_plain_packet(material,Direction::client_to_server,
+                    std::span{raw}.first(static_cast<std::size_t>(bytes)));
+                expect(packet&&packet->header.type==Type::voice&&packet->header.client_id==7&&
+                    packet->header.packet_id==packets+1&&packet->payload.size()>3&&
+                    read_be16(packet->payload.data())==packets+1&&packet->payload[2]==5,
+                    "owned real Opus wire sequence and codec");
+                const auto audio_bytes=packet->payload.subspan(3);
+                expect(opus_decode(decoder.get(),audio_bytes.data(),
+                    static_cast<opus_int32>(audio_bytes.size()),decoded.data(),960,0)==960,
+                    "owned wire decodes to 20 ms stereo");
+                audible=audible||std::any_of(decoded.begin(),decoded.end(),
+                    [](opus_int16 value){return value>100||value< -100;});
+                ++packets;delivered=true;
+            }
+            if(delivered&&media_reactor.interest(*token)->state==MediaReactor::State::blocked)
+                expect(media_reactor.notify_writable(*token,-1),"owned media resumes after UDP progress");
+            expect(media_reactor.run_ready(refresh_time()),"owned real media dispatch");
+            const auto result=media_reactor.outcome(*token);
+            expect(result&&result->state!=MediaReactor::State::failed,"owned real media healthy");
+            if(result->state==MediaReactor::State::completed&&packets==20){
+                expect(result->player_step.discarded_tail==0&&
+                    result->player_step.exit_kind==MSSV_SESSION_EXIT_CODE&&
+                    result->player_step.exit_value==0,"owned media natural EOF");
+                complete=true;break;
+            }
+        }
+        expect(complete&&audible&&packets==20,"owned real FFmpeg to UDP complete and audible");
+        expect(media_reactor.detach(*token)&&media.stop(100,1000)==0&&
+            mssv_session_active_count()==0,"owned real media cleanup");
+        std::cout<<"owned FFmpeg to confirmed UDP: 20 stereo Opus packets decoded\\n";
+    }
+#endif
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
-    const auto request=poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer);
+    const auto request=poll_set.request(*handle,1,1,sample.steady,"whoami",{},42,5000,command_buffer);
     expect(request.status==TrackedSendStatus::staged&&request.request,
         "owner stages tracked request");
     expect(!poll_set.stop(*handle,2)&&poll_set.stop(*handle,1)&&!owner.ready()&&owner.attempt()==0,
         "owner closes confirmed session");
     const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
     const std::string_view replacement="clientinit client_nickname=bot";
-    expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)&&
+    const auto replacement_time=sample.steady+1s;
+    expect(!owner.start(endpoint,len,ClientHandshakeMode::legacy,2,replacement_time,replacement_time+10s,replacement)&&
         owner.attempt()==0,"owner refuses replacement while old request needs recovery");
     expect(!poll_set.recover(*handle,2),"stale recovery cannot drain old request");
     const auto abandoned=poll_set.recover(*handle,1);
@@ -827,9 +919,9 @@ void owned_connection_confirmation()
         !poll_set.recover(*handle,1)&&poll_set.detach(*handle)&&
         !poll_set.stop(*handle,1),"owner returns abandoned request exactly once");
     expect(audio_sink.send(audio)==AudioSink::Result::failed,"detached connection rejects old playback binding");
-    expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,start+4s,start+14s,replacement)==2,
+    expect(owner.start(endpoint,len,ClientHandshakeMode::legacy,2,replacement_time,replacement_time+10s,replacement)==2,
         "owner replacement starts after recovery without consuming an attempt on rejection");
-    expect(owner.service_io(1,start+4s,true,true,raw,scratch).step==H::stale&&
+    expect(owner.service_io(1,replacement_time,true,true,raw,scratch).step==H::stale&&
         !owner.stop(1)&&owner.stop(2),"owner stale callbacks cannot affect recovered replacement");
 }
 void owned_reconnect_lifecycle()
@@ -1355,5 +1447,5 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(){try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation();owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(int argc,char** argv){if(argc>2)return 2;try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
