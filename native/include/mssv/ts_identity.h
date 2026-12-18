@@ -34,6 +34,8 @@ public:
     void reset() noexcept;
     [[nodiscard]] bool ready() const noexcept { return key_ != nullptr; }
     [[nodiscard]] bool generate() noexcept;
+    // Generate a fresh identity at the managed client's default security level (8).
+    [[nodiscard]] bool generate_with_default_security(IdentityOffsets& offsets) noexcept;
     // Unsigned fixed-width big-endian scalar. Caller owns and wipes input.
     [[nodiscard]] bool import_scalar(std::span<const std::uint8_t,32> scalar) noexcept;
     // Strict DER for the TSLib private-only or libtomcrypt combined format.

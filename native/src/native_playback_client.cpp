@@ -223,7 +223,9 @@ void usage(std::FILE* out)
         "No voice or decoder start before a correlated self-channel/UID snapshot in this mode.\n"
         "Alternatively --build-clientinit requires an explicit pin and seven more private stdin lines:\n"
         "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
-        "Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n",out);
+        "Use an official identity with its valid offset, a coherent signed version tuple, and empty lines for absent passwords.\n"
+        "Replace --build-clientinit with --generate-identity followed by --verify-channel-id <approved numeric ID>\n"
+        "to create a fresh identity in memory and omit the first stdin line.\n",out);
 }
 } // namespace
 
@@ -231,10 +233,14 @@ int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){usage(stdout);return 0;}
     const bool use_trust=argc==8&&std::string_view(argv[6])=="--trust-dir";
-    const bool build_init=argc>=7&&std::string_view(argv[6])=="--build-clientinit";
+    const bool generate_identity=argc>=7&&std::string_view(argv[6])=="--generate-identity";
+    const bool build_init=generate_identity||(argc>=7&&std::string_view(argv[6])=="--build-clientinit");
     const int guard_arg=build_init?7:6;
     const bool verify_channel=argc==guard_arg+2&&std::string_view(argv[guard_arg])=="--verify-channel-id";
-    if(argc!=6&&!use_trust&&!(build_init&&argc==7)&&!verify_channel){usage(stderr);return 2;}
+    if((generate_identity&&!verify_channel)||
+        (argc!=6&&!use_trust&&!(build_init&&argc==7)&&!verify_channel)){
+        usage(stderr);return 2;
+    }
     std::uint64_t expected_channel=0;
     if(verify_channel){
         const std::string_view value=argv[guard_arg+1];
@@ -256,13 +262,22 @@ int main(int argc,char** argv)
     InputLine<512> identity_line;
     InputLine<130> pin_line;
     InputLine<normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> init_line;
-    const auto encoded=identity_line.read();
+    const auto encoded=generate_identity?std::nullopt:identity_line.read();
     const auto pin_text=pin_line.read();
     Identity identity;
     IdentityOffsets offsets{};
     PublicPoint pin{};
-    if(!encoded||!pin_text||(build_init&&encoded->find('V')==std::string_view::npos)||!identity.import_identity_string(*encoded,offsets)||
-        !(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){std::fputs("invalid_private_input\n",stderr);return 2;}
+    if(!pin_text||!(use_trust?*pin_text=="-":decode_server_pin(*pin_text,pin))){
+        std::fputs("invalid_private_input\n",stderr);return 2;
+    }
+    if(generate_identity){
+        if(!identity.generate_with_default_security(offsets)){
+            std::fputs("identity_generation_failed\n",stderr);return 2;
+        }
+    }else if(!encoded||(build_init&&encoded->find('V')==std::string_view::npos)||
+        !identity.import_identity_string(*encoded,offsets)){
+        std::fputs("invalid_private_input\n",stderr);return 2;
+    }
     identity_line.clear();
     std::optional<std::string_view> init;
     if(build_init){

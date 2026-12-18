@@ -16,6 +16,15 @@ The owned handshake accepts bounded, potentially fragmented bootstrap negotiatio
 
 The login-only `mssv_native_session_probe` target uses the same owned Native connection, requires an explicit server pin and private identity/version/channel inputs, and does not send audio or use FFmpeg. Its authenticated initserver receipt is not evidence of channel membership or playback. An explicit `--guest-login-only` mode uses a new in-memory identity and the published managed Linux 3.5.3 version tuple with no password or channel selection; the server may reject it. It makes one login-only attempt, never sends voice, and never retries or attempts to bypass access policy.
 
+For a one-shot test, add `--generate-identity --verify-channel-id <approved numeric ID>` to either executable. Both read eight LF-terminated lines on private standard input in this order.
+
+1. The independently obtained server P-256 pin.
+2. The nickname, version, platform, and matching version signature, one field per line.
+3. The authorized default channel path.
+4. The channel password hash and server password hash, one field per line. Use an empty line for each password that is absent.
+
+Each process generates a fresh P-256 identity in memory with the same default security level (8) as the managed client. The private key is released on exit. The probe checks its channel and identity using an authenticated self-client snapshot. The playback client requires the same check before starting its decoder or sending voice.
+
 The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
 
 During playback the client periodically queries its own client record over the authenticated command lane. An authenticated reply or matched acknowledgement refreshes session liveness. The existing transport idle timeout still applies if the peer stops responding.

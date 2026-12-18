@@ -216,6 +216,17 @@ bool Identity::generate() noexcept
     key_=EVP_PKEY_Q_keygen(nullptr,nullptr,"EC","prime256v1");
     return key_!=nullptr;
 }
+bool Identity::generate_with_default_security(IdentityOffsets& offsets) noexcept
+{
+    constexpr unsigned default_security_level=8;
+    offsets={};
+    if(generate()&&improve_security(offsets,default_security_level,max_security_attempts).status==
+        SecuritySearchStatus::reached)
+        return true;
+    reset();
+    offsets={};
+    return false;
+}
 bool Identity::import_scalar(std::span<const std::uint8_t,32> scalar) noexcept
 {
     reset();

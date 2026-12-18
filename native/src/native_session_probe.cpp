@@ -168,16 +168,19 @@ int main(int argc,char** argv)
             "Private stdin, nine LF-terminated lines: official identity, pinned hex point, "
             "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
             "Login only; never sends voice.\n"
-            "Optional --verify-channel-id <approved numeric ID>: dedicated identity only; verify a read-only self channel snapshot.\n"
+            "Optional --verify-channel-id <approved numeric ID>: verify a read-only self channel snapshot.\n"
+            "Precede it with --generate-identity to create a fresh identity in memory and omit the first stdin line.\n"
             "Optional --guest-login-only: read only the hex pin on stdin; generate an ephemeral identity; "
             "request the server-selected default channel without passwords. No retries.");return 0;
     }
     const bool guest=argc==4&&std::string_view(argv[3])=="--guest-login-only";
-    const bool verify_channel=argc==5&&std::string_view(argv[3])=="--verify-channel-id";
+    const bool generate_identity=argc==6&&std::string_view(argv[3])=="--generate-identity";
+    const int guard_arg=generate_identity?4:3;
+    const bool verify_channel=argc==guard_arg+2&&std::string_view(argv[guard_arg])=="--verify-channel-id";
     if(argc!=3&&!guest&&!verify_channel)return 2;
     std::uint64_t expected_channel=0;
     if(verify_channel){
-        const std::string_view value=argv[4];
+        const std::string_view value=argv[guard_arg+1];
         const auto number=std::from_chars(value.data(),value.data()+value.size(),expected_channel);
         if(number.ec!=std::errc{}||number.ptr!=value.data()+value.size()||!expected_channel)return 2;
     }
@@ -195,8 +198,7 @@ int main(int argc,char** argv)
         PrivateLine<130> pin_line;
         const auto pin_text=pin_line.read();
         Identity identity;IdentityOffsets offsets{};PublicPoint pin{};ClientUid uid{};
-        if(!pin_text||!decode_pin(*pin_text,pin)||!identity.generate()||
-            identity.improve_security(offsets,8,Identity::max_security_attempts).status!=SecuritySearchStatus::reached||
+        if(!pin_text||!decode_pin(*pin_text,pin)||!identity.generate_with_default_security(offsets)||
             !identity.uid(uid)){
             std::puts("probe_guest_identity_failed");return 2;
         }
@@ -220,13 +222,23 @@ int main(int argc,char** argv)
     PrivateLine<128> nickname,version,platform;
     PrivateLine<256> sign,channel;
     PrivateLine<64> channel_hash,server_hash;
-    const auto ident=identity_line.read(),pin_text=pin_line.read(),n=nickname.read(),v=version.read(),
+    const auto ident=generate_identity?std::nullopt:identity_line.read();
+    const auto pin_text=pin_line.read(),n=nickname.read(),v=version.read(),
         p=platform.read(),s=sign.read(),c=channel.read(),ch=channel_hash.read(true),sh=server_hash.read(true);
     Identity identity;IdentityOffsets offsets{};PublicPoint pin{};ClientUid uid{};
-    if(!ident||!pin_text||!n||!v||!p||!s||!c||!ch||!sh||ident->find('V')==std::string_view::npos||
-        !identity.import_identity_string(*ident,offsets)||!decode_pin(*pin_text,pin)||
-        !hash_shape(*ch)||!hash_shape(*sh)||!identity.uid(uid)){
+    if(!pin_text||!n||!v||!p||!s||!c||!ch||!sh||!decode_pin(*pin_text,pin)||
+        !hash_shape(*ch)||!hash_shape(*sh)){
         std::puts("probe_invalid_private_input");return 2;
+    }
+    if(generate_identity){
+        if(!identity.generate_with_default_security(offsets)){
+            std::puts("probe_identity_generation_failed");return 2;
+        }
+    }else if(!ident||ident->find('V')==std::string_view::npos||!identity.import_identity_string(*ident,offsets)){
+        std::puts("probe_invalid_private_input");return 2;
+    }
+    if(!identity.uid(uid)){
+        std::puts("probe_identity_uid_failed");return 2;
     }
     ClientInitFields fields{};
     fields.nickname=*n;fields.version=*v;fields.platform=*p;fields.version_sign=*s;
