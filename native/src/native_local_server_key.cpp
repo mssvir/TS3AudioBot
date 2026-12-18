@@ -4,7 +4,7 @@
 #include <cerrno>
 #include <charconv>
 #include <chrono>
-#include <iostream>
+#include <cstdio>
 #include <limits>
 #include <poll.h>
 #include <string_view>
@@ -96,7 +96,7 @@ std::optional<ObservedKey> local_key(std::uint16_t port,std::uint32_t seconds)
 
 int main(int argc,char** argv)
 {
-    if(argc!=2){std::cerr<<"Usage: mssv_native_local_server_key <local-UDP-port>\n";return 2;}
+    if(argc!=2){std::fputs("Usage: mssv_native_local_server_key <local-UDP-port>\n",stderr);return 2;}
     const std::string_view port=argv[1];
     unsigned value=0;
     const auto parsed=std::from_chars(port.data(),port.data()+port.size(),value);
@@ -105,10 +105,15 @@ int main(int argc,char** argv)
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max()) return 2;
     const auto key=local_key(static_cast<std::uint16_t>(value),static_cast<std::uint32_t>(seconds));
-    if(!key){std::cerr<<"local_protocol_key_unavailable\n";return 1;}
-    std::cerr<<"observed_local_protocol="<<(key->mode==ClientHandshakeMode::modern?"modern":"legacy")<<'\n';
+    if(!key){std::fputs("local_protocol_key_unavailable\n",stderr);return 1;}
+    std::fprintf(stderr,"observed_local_protocol=%s\n",key->mode==ClientHandshakeMode::modern?"modern":"legacy");
     constexpr std::string_view hex="0123456789abcdef";
-    for(const auto byte:key->point) std::cout<<hex[byte>>4]<<hex[byte&15];
-    std::cout<<'\n';
-    return 0;
+    std::array<char,PublicPoint{}.size()*2+1> output{};
+    for(std::size_t i=0;i<key->point.size();++i){
+        const auto byte=key->point[i];
+        output[i*2]=hex[byte>>4];
+        output[i*2+1]=hex[byte&15];
+    }
+    output.back()='\n';
+    return std::fwrite(output.data(),1,output.size(),stdout)==output.size()&&std::fflush(stdout)==0?0:1;
 }
