@@ -107,6 +107,9 @@ public:
     {auto* bot=available(h);return bot&&bot->retry(epoch,now,launch);}
     [[nodiscard]] bool stop(ConnectionPollHandle h,std::uint64_t epoch) noexcept
     {auto* bot=available(h);return bot&&bot->stop(epoch);}
+    // Inspect only an unleased, still registered connection.
+    [[nodiscard]] std::optional<OwnedReconnectPlan> snapshot(ConnectionPollHandle h,Time now) const noexcept
+    {const auto* bot=available(h);return bot?std::optional<OwnedReconnectPlan>{bot->plan(now)}:std::nullopt;}
     // Never dispatch an event solely by fd: the kernel can reuse it.
     [[nodiscard]] bool current(const ConnectionPollItem& item,Time now) const noexcept
     {

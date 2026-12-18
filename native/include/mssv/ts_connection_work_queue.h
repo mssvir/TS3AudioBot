@@ -152,6 +152,59 @@ public:
         }
         return out;
     }
+    // Consume ordered messages synchronously on the owner thread. Views
+    // borrow caller/connection storage until the callback returns. The
+    // sink MUST NOT retain views, reenter the owner, or mutate the bot.
+    // False means stop after the delivered message, never replay it.
+    using CommandSink=bool(*)(void*,Type,const CommandSessionMessage&,std::string_view) noexcept;
+    enum class DrainStatus { idle,budget_exhausted,confirmed,stopped,stale,invalid,failed,deferred };
+    struct CommandDrain {
+        DrainStatus status=DrainStatus::idle;
+        std::size_t count=0;
+    };
+    [[nodiscard]] CommandDrain drain_commands(const ConnectionPollItem& item,std::size_t budget,
+        std::span<std::uint8_t> assembled,std::span<std::uint8_t> text,
+        CommandSink sink,void* context=nullptr)
+    {
+        using R=DrainStatus;
+        using M=SessionGateOutput;
+        if(!sink||!budget||budget>CommandAssembly::window_size||
+            assembled.size()<CommandAssembly::message_capacity||text.size()<command_text_limit||
+            byte_spans_overlap(assembled.first(CommandAssembly::message_capacity),text.first(command_text_limit)))
+            return {R::invalid,0};
+        if(!item.plan.transport)return {R::stale,0};
+        CommandDrain out{};
+        bool prefer_low=false;
+        while(out.count<budget){
+            const auto now=clock_(clock_context_).steady;
+            if(now<Time{})return {R::invalid,out.count};
+            const auto p=set_.snapshot(item.handle,now);
+            if(!p||p->epoch!=item.plan.epoch||p->phase!=item.plan.phase||!p->transport||
+                p->transport->attempt!=item.plan.transport->attempt||
+                p->transport->fd!=item.plan.transport->fd||
+                p->transport->phase!=item.plan.transport->phase)return {R::stale,out.count};
+            const auto& tr=*p->transport;
+            if(p->recover||p->report_failure||p->confirm||tr.needs_work||
+                (tr.deadline&&now>=*tr.deadline))return {R::deferred,out.count};
+            if(!tr.normal_command&&!tr.low_command)return {R::idle,out.count};
+            // Favor the normal lane during handshake confirmation; after
+            // confirmation alternate lanes when both are ready.
+            const auto lane=tr.low_command&&(!tr.normal_command||
+                (prefer_low&&tr.phase==OwnedConnectionPhase::connected))?Type::command_low:Type::command;
+            const auto message=set_.take(item.handle,p->epoch,tr.attempt,now,lane,assembled,text);
+            if(message.status==M::failed)return {R::failed,out.count};
+            if(message.status==M::invalid||message.status==M::wait)return {R::invalid,out.count};
+            ++out.count;
+            const bool more=sink(context,lane,message,
+                std::string_view(reinterpret_cast<const char*>(text.data()),message.size));
+            // Do not deliver post-confirmation records before the owner
+            // has observed and committed the lifecycle transition.
+            if(message.status==M::confirmed)return {R::confirmed,out.count};
+            if(!more)return {R::stopped,out.count};
+            prefer_low=lane==Type::command;
+        }
+        return {R::budget_exhausted,out.count};
+    }
     // Owner joins before returning ownership. Queued jobs may be
     // cancelled without touching the bot; caller consumes completions
     // and decides whether to close or resume each returned connection.

@@ -675,7 +675,28 @@ void owned_connection_confirmation()
     expect(poll_set.take(*handle,2,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
         poll_set.take(*handle,1,2,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
         !owner.ready(),"stale application identities cannot consume confirmation");
-    expect(poll_set.take(*handle,1,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
+    struct SeenCommands {std::size_t confirmed=0,normal=0,low=0;bool valid=true;};
+    SeenCommands seen{};
+    const auto sink=[](void* context,Type lane,const CommandSessionMessage& m,std::string_view wire) noexcept {
+        auto& seen=*static_cast<SeenCommands*>(context);
+        if(m.status==SessionGateOutput::confirmed){
+            ++seen.confirmed;seen.valid=seen.valid&&lane==Type::command&&wire=="initserver aclid=7";
+        }else if(m.status==SessionGateOutput::application){
+            if(lane==Type::command){++seen.normal;seen.valid=seen.valid&&wire=="notifycliententerview clid=8";}
+            else{++seen.low;seen.valid=seen.valid&&wire=="notifyclientleftview clid=8";}
+        }else seen.valid=false;
+        return true;
+    };
+    using D=Queue::DrainStatus;
+    // The earlier stale identity calls did not advance either clock.
+    expect(queue.drain_commands(command_round.items[0],0,assembled,text,sink,&seen).status==D::invalid&&
+        queue.drain_commands(command_round.items[0],1,assembled,assembled,sink,&seen).status==D::invalid&&
+        !owner.ready()&&seen.confirmed==0,"invalid command drain leaves confirmation queued");
+    auto stale_item=command_round.items[0];++stale_item.plan.epoch;
+    expect(queue.drain_commands(stale_item,1,assembled,text,sink,&seen).status==D::stale&&
+        !owner.ready(),"stale drain leaves confirmation queued");
+    const auto drained=queue.drain_commands(command_round.items[0],2,assembled,text,sink,&seen);
+    expect(drained.status==D::confirmed&&drained.count==1&&seen.confirmed==1&&seen.valid&&
         owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected&&
         !owner.plan(1,start+3s)->normal_command,
         "owner confirms only after authenticated ordered initserver");
@@ -690,14 +711,35 @@ void owned_connection_confirmation()
     const auto encrypted_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
     expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
         read_be16(scratch.data())==1,"owner ACK counter handoff");
-    queue.shutdown();
-    expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     std::array<char,normal_outgoing_limit> command_buffer{};
     expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
         TrackedSendStatus::not_ready&&!poll_set.confirm(*handle,2,start+3s)&&
         poll_set.confirm(*handle,1,start+3s),"confirmation lifecycle gates application requests");
     expect(poll_set.request(*handle,1,2,start+3s,"whoami",{},42,5000,command_buffer).status==
         TrackedSendStatus::not_ready,"stale application request refused");
+    // Authenticated normal and low lanes can both contain queued records.
+    const auto notification=[&](Type lane,std::uint16_t id,std::string_view value){
+        const auto size=seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,lane,0},Sequence{id,0},
+            {reinterpret_cast<const std::uint8_t*>(value.data()),value.size()},wire);
+        expect(size.has_value(),"notification wire");send_peer(std::span{wire}.first(*size));
+        expect(owner.service_io(1,start+3s,true,false,raw,scratch).input==I::admitted,"notification admitted");
+    };
+    notification(Type::command,2,"notifycliententerview clid=8");
+    notification(Type::command_low,0,"notifyclientleftview clid=8");
+    sample.steady=start+3s;
+    const auto ready_round=queue.run_once(0,3,raw,scratch);
+    expect(!ready_round.error&&ready_round.count==1&&
+        ready_round.dispatched[0].connection.kind==ConnectionDispatchKind::command&&
+        ready_round.dispatched[0].connection.normal_command&&ready_round.dispatched[0].connection.low_command,
+        "both authenticated lanes are ready");
+    const auto first_drain=queue.drain_commands(ready_round.polled.items[0],1,assembled,text,sink,&seen);
+    expect(first_drain.status==D::budget_exhausted&&first_drain.count==1&&
+        seen.normal==1&&seen.low==0&&seen.valid,"bounded normal drain");
+    const auto second_drain=queue.drain_commands(ready_round.polled.items[0],2,assembled,text,sink,&seen);
+    expect(second_drain.status==D::idle&&second_drain.count==1&&
+        seen.normal==1&&seen.low==1&&seen.valid,"low drain and no duplicate delivery");
+    queue.shutdown();
+    expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     const auto request=poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer);
     expect(request.status==TrackedSendStatus::staged&&request.request,
         "owner stages tracked request");
