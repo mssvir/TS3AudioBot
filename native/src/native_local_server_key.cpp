@@ -26,6 +26,10 @@ struct Observation {
     std::size_t accepted=0,assembled=0;
     std::optional<std::uint32_t> init_error;
     const char* stage="before_init";
+    const char* decode_stage="none";
+    std::size_t command_size=0,omega_size=0,der_size=0;
+    bool compressed=false,terminal_null=false;
+    int quicklz_status=-1,der_unused_bits=-1;
     int last_type=-1,last_flags=-1;
 
     void report() const noexcept
@@ -33,25 +37,46 @@ struct Observation {
         std::fprintf(stderr,"observer_stage=%s init_sent=%zu init_received=%zu negotiation_received=%zu last_size=%zu last_type=%d last_flags=%d accepted=%zu assembled=%zu\n",
             stage,init_sent,init_received,negotiation_received,last_size,last_type,last_flags,accepted,assembled);
         if(init_error)std::fprintf(stderr,"observer_init_error=%u\n",*init_error);
+        if(assembled)std::fprintf(stderr,
+            "observer_decode=%s command_bytes=%zu compressed=%d terminal_null=%d quicklz_status=%d omega_bytes=%zu der_bytes=%zu der_unused_bits=%d\n",
+            decode_stage,command_size,compressed,terminal_null,quicklz_status,omega_size,der_size,der_unused_bits);
     }
 };
 
-std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool compressed) noexcept
+std::optional<ObservedKey> decode_key(std::span<const std::uint8_t> command,bool compressed,
+    Observation& observation) noexcept
 {
+    observation.compressed=compressed;
+    observation.command_size=command.size();
     std::array<std::uint8_t,handshake_detail::initial_text_limit> expanded{};
     if(compressed){
+        observation.decode_stage="quicklz";
         const auto decoded=QuickLzDecoder::decode(command,expanded);
+        observation.quicklz_status=static_cast<int>(decoded.status);
         if(decoded.status!=QuickLzDecoder::Status::ok||!decoded.size)return std::nullopt;
         command=std::span{expanded}.first(decoded.size);
     }
+    if(command.empty())return std::nullopt;
+    observation.terminal_null=command.back()==0;
+    if(observation.terminal_null)command=command.first(command.size()-1);
     const std::string_view text(reinterpret_cast<const char*>(command.data()),command.size());
     ParsedCommandText parsed{};
-    if(!parse_command_text(text,CommandTextKind::named,parsed)||parsed.row_count!=1||parsed.option_count||
-        (parsed.name!="initivexpand"&&parsed.name!="initivexpand2"))return std::nullopt;
+    observation.decode_stage="command_text";
+    if(!parse_command_text(text,CommandTextKind::named,parsed))return std::nullopt;
+    observation.decode_stage=parsed.name=="error"?"server_error":"command_shape";
+    if(parsed.row_count!=1||parsed.option_count||(parsed.name!="initivexpand"&&parsed.name!="initivexpand2"))
+        return std::nullopt;
     PublicKeyDer der{};
-    const auto size=handshake_detail::decode(handshake_detail::field(parsed,"omega"),der);
+    const auto omega=handshake_detail::field(parsed,"omega");
+    observation.omega_size=omega.size();
+    observation.decode_stage="omega_base64";
+    const auto size=handshake_detail::decode(omega,der);
+    if(!size||!*size)return std::nullopt;
+    observation.decode_stage="public_der";
+    observation.der_size=*size;
+    if(*size>=6&&der[0]==0x30&&der[2]==3&&der[3]==2)observation.der_unused_bits=der[4];
     ObservedKey key{{},parsed.name=="initivexpand"?ClientHandshakeMode::legacy:ClientHandshakeMode::modern};
-    if(!size||!Identity::parse_public_der(std::span{der}.first(*size),key.point))return std::nullopt;
+    if(!Identity::parse_public_der(std::span{der}.first(*size),key.point))return std::nullopt;
     return key;
 }
 
@@ -133,7 +158,7 @@ std::optional<ObservedKey> observe_key(const sockaddr_in& endpoint,std::uint32_t
                 if(message.state==CommandAssembly::Output::wait)continue;
                 if(message.state!=CommandAssembly::Output::ready)return std::nullopt;
                 ++observation.assembled;
-                return decode_key(std::span{command}.first(message.size),message.compressed);
+                return decode_key(std::span{command}.first(message.size),message.compressed,observation);
             }
             continue;
         }
