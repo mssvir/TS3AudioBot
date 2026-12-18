@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -165,6 +166,10 @@ inline std::size_t write_escaped(std::string_view text,std::span<char> out) noex
 // The owner chooses named (command/notification) or response (key=value)
 // using its protocol phase and routing table. Never guess from a bare token.
 enum class CommandTextKind { named, response };
+enum class CommandTextIssue : std::uint8_t {
+    none,invalid_input,invalid_name,row_count,field_count,row_field_count,
+    invalid_option,bare_field,invalid_key,invalid_value,duplicate_field,empty_row,incoming_option
+};
 inline constexpr std::size_t command_row_limit=64;
 inline constexpr std::size_t command_total_field_limit=256;
 // Column-oriented multi-parameters match managed TsCommand.BuildToString:
@@ -263,24 +268,29 @@ inline bool escaped_value(std::string_view value) noexcept
 // A name-only command or empty response has zero rows. On failure out is
 // cleared; the original input must remain alive and unchanged on success.
 [[nodiscard]] inline bool parse_command_text(std::string_view text,
-    CommandTextKind kind,ParsedCommandText& out) noexcept
+    CommandTextKind kind,ParsedCommandText& out,CommandTextIssue* issue=nullptr) noexcept
 {
     out={};
+    if(issue)*issue=CommandTextIssue::none;
+    const auto reject=[issue](CommandTextIssue reason){
+        if(issue)*issue=reason;
+        return false;
+    };
     if((kind!=CommandTextKind::named&&kind!=CommandTextKind::response)||
-        !valid_command_utf8(text))return false;
+        !valid_command_utf8(text))return reject(CommandTextIssue::invalid_input);
     ParsedCommandText parsed{};
     command_detail::skip_spaces(text);
     if(kind==CommandTextKind::named){
         const auto end=text.find(' ');
         parsed.name=text.substr(0,end);
-        if(!command_detail::name(parsed.name))return false;
+        if(!command_detail::name(parsed.name))return reject(CommandTextIssue::invalid_name);
         text=end==std::string_view::npos?std::string_view{}:text.substr(end+1);
         command_detail::skip_spaces(text);
     }
     const auto row_limit=kind==CommandTextKind::named&&parsed.name=="initserver"?
         initserver_field_limit:command_field_limit;
     while(!text.empty()){
-        if(parsed.row_count==parsed.rows.size())return false;
+        if(parsed.row_count==parsed.rows.size())return reject(CommandTextIssue::row_count);
         const auto pipe=text.find('|');
         auto row=text.substr(0,pipe);
         command_detail::skip_spaces(row);
@@ -293,40 +303,41 @@ inline bool escaped_value(std::string_view value) noexcept
             command_detail::skip_spaces(row);
             if(token.front()=='-'){
                 if(kind!=CommandTextKind::named||pipe!=std::string_view::npos||
-                    parsed.option_count==parsed.options.size())return false;
+                    parsed.option_count==parsed.options.size())return reject(CommandTextIssue::invalid_option);
                 const auto option=token.substr(1);
-                if(!command_detail::name(option))return false;
+                if(!command_detail::name(option))return reject(CommandTextIssue::invalid_option);
                 for(std::size_t i=0;i<parsed.option_count;++i)
-                    if(parsed.options[i]==option)return false;
+                    if(parsed.options[i]==option)return reject(CommandTextIssue::invalid_option);
                 parsed.options[parsed.option_count++]=option;
                 has_option=true;
                 continue;
             }
-            if(has_option||parsed.field_count==parsed.fields.size()||
-                parsed.field_count-first==row_limit)return false;
+            if(has_option)return reject(CommandTextIssue::invalid_option);
+            if(parsed.field_count==parsed.fields.size())return reject(CommandTextIssue::field_count);
+            if(parsed.field_count-first==row_limit)return reject(CommandTextIssue::row_field_count);
             const auto equal=token.find('=');
-            if(equal==std::string_view::npos)return false;
+            if(equal==std::string_view::npos)return reject(CommandTextIssue::bare_field);
             const auto key=token.substr(0,equal);
             const auto value=token.substr(equal+1);
             // The managed ClientInfo response has this exact mixed-case
             // key. Do not relax outgoing names or arbitrary incoming keys.
             const bool known_response_key=kind==CommandTextKind::response&&
                 key=="client_base64HashClientUID";
-            if((!command_detail::name(key)&&!known_response_key)||
-                !command_detail::escaped_value(value))return false;
+            if(!command_detail::name(key)&&!known_response_key)return reject(CommandTextIssue::invalid_key);
+            if(!command_detail::escaped_value(value))return reject(CommandTextIssue::invalid_value);
             for(std::size_t i=first;i<parsed.field_count;++i)
-                if(parsed.fields[i].key==key)return false;
+                if(parsed.fields[i].key==key)return reject(CommandTextIssue::duplicate_field);
             parsed.fields[parsed.field_count++]={key,value};
         }
         const auto count=parsed.field_count-first;
         if(count==0){
             // An option-only command is legal; an empty data row is not.
-            if(!has_option||parsed.row_count!=0||pipe!=std::string_view::npos)return false;
+            if(!has_option||parsed.row_count!=0||pipe!=std::string_view::npos)return reject(CommandTextIssue::empty_row);
         }else parsed.rows[parsed.row_count++]={first,count};
         if(pipe==std::string_view::npos)break;
         text.remove_prefix(pipe+1);
         command_detail::skip_spaces(text);
-        if(text.empty())return false;
+        if(text.empty())return reject(CommandTextIssue::empty_row);
     }
     out=parsed;
     return true;

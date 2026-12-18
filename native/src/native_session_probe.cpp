@@ -86,7 +86,12 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                 const auto msg=owner.take(*id,now,plan->normal_command?Type::command:Type::command_low,assembled,text);
                 if(msg.status==O::invalid||msg.status==O::failed){
                     std::puts("probe_command_failed");
-                    std::printf("probe_session_command_issue=%u\n",static_cast<unsigned>(msg.issue));return 1;
+                    std::printf("probe_session_command_issue=%u\n",static_cast<unsigned>(msg.issue));
+                    if(msg.issue==SessionCommandIssue::lexical)
+                        std::printf("probe_lexical_issue=%u notification=%u size=%zu\n",
+                            static_cast<unsigned>(msg.lexical.issue),
+                            static_cast<unsigned>(msg.lexical.notification),msg.lexical.size);
+                    return 1;
                 }
                 if(msg.size){
                     const auto error=parse_command_error({reinterpret_cast<const char*>(text.data()),msg.size});

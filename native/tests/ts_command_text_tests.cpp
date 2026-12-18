@@ -291,10 +291,18 @@ void notification_classification()
     const std::array<std::string_view,7> bad{
         "Notifytextmessage msg=hi","notifytextmessage -uid","error id=0 msg=bad\\q",
         "clid=1||clid=2","|a=b","notifyclientmoved clid=1 clid=2","a=\xed\xa0\x80"};
-    for(const auto wire:bad){
-        const auto invalid=classify_incoming_command(wire,parsed);
+    using I=CommandTextIssue;
+    constexpr std::array reasons{I::invalid_name,I::incoming_option,I::invalid_value,
+        I::empty_row,I::invalid_name,I::duplicate_field,I::invalid_input};
+    constexpr std::array names{N::Unknown,N::TextMessage,N::CommandError,
+        N::Unknown,N::Unknown,N::ClientMoved,N::Unknown};
+    for(std::size_t i=0;i<bad.size();++i){
+        CommandLexicalDiagnostic diagnostic{};
+        const auto invalid=classify_incoming_command(bad[i],parsed,&diagnostic);
         expect(invalid.kind==K::invalid&&parsed.name.empty()&&parsed.row_count==0&&
             parsed.field_count==0&&parsed.option_count==0,"invalid incoming clears output");
+        expect(diagnostic.issue==reasons[i]&&diagnostic.notification==names[i]&&
+            diagnostic.size==bad[i].size(),"invalid incoming returns only typed diagnostics");
     }
 }
 void request_tracking()

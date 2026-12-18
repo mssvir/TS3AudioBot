@@ -175,6 +175,12 @@ struct IncomingCommandClass {
     IncomingCommandKind kind=IncomingCommandKind::invalid;
     NotificationKind notification=NotificationKind::Unknown;
 };
+// Only enum values and a bounded byte count can escape a failed parse.
+struct CommandLexicalDiagnostic {
+    CommandTextIssue issue=CommandTextIssue::none;
+    NotificationKind notification=NotificationKind::Unknown;
+    std::size_t size=0;
+};
 // Classify server-to-client command text, not a datagram. Validate
 // lexical structure with existing limits; reject options in incoming
 // messages. Empty text is a zero-row response. Unknown named messages
@@ -183,15 +189,19 @@ struct IncomingCommandClass {
 // the owner must perform those before applying any state changes.
 // Output borrows wire; cleared on invalid input.
 [[nodiscard]] inline IncomingCommandClass classify_incoming_command(
-    std::string_view wire,ParsedCommandText& out) noexcept
+    std::string_view wire,ParsedCommandText& out,CommandLexicalDiagnostic* diagnostic=nullptr) noexcept
 {
     out={};
+    if(diagnostic)*diagnostic={};
     if(wire.size()>command_text_limit)return {};
     command_detail::skip_spaces(wire);
     const auto first=wire.substr(0,wire.find_first_of(" |"));
     const auto mode=wire.empty()||first.find('=')!=std::string_view::npos?
         CommandTextKind::response:CommandTextKind::named;
-    if(!parse_command_text(wire,mode,out)||out.option_count!=0){
+    CommandTextIssue issue{};
+    if(!parse_command_text(wire,mode,out,diagnostic?&issue:nullptr)||out.option_count!=0){
+        if(diagnostic)*diagnostic={issue==CommandTextIssue::none?CommandTextIssue::incoming_option:issue,
+            mode==CommandTextKind::named?notification_kind(first):NotificationKind::Unknown,wire.size()};
         out={};return {};
     }
     if(mode==CommandTextKind::response)return {IncomingCommandKind::response,NotificationKind::Unknown};

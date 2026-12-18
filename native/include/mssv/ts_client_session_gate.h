@@ -8,7 +8,12 @@
 namespace mssv::ts {
 enum class SessionGateOutput { wait,pre_confirmation,confirmed,application,invalid,failed };
 enum class SessionCommandIssue : std::uint8_t {none,receive_decode,lexical,initserver_fields,initserver_lane,initserver_state,response};
-struct SessionGateMessage {SessionGateOutput status;std::size_t size=0;SessionCommandIssue issue=SessionCommandIssue::none;};
+struct SessionGateMessage {
+    SessionGateOutput status;
+    std::size_t size=0;
+    SessionCommandIssue issue=SessionCommandIssue::none;
+    CommandLexicalDiagnostic lexical{};
+};
 // Client receive-side confirmation gate. The handshake owner must
 // establish independent peer trust, negotiate fresh key material, bind
 // the UDP endpoint and actually send clientek/clientinit before notifying
@@ -81,8 +86,12 @@ public:
         if(result.status!=CommandReceiveOutput::ready)return fail(epoch,SessionCommandIssue::receive_decode);
         const std::string_view wire(reinterpret_cast<const char*>(text.data()),result.size);
         ParsedCommandText parsed{};
-        const auto classified=classify_incoming_command(wire,parsed);
-        if(classified.kind==IncomingCommandKind::invalid)return fail(epoch,SessionCommandIssue::lexical);
+        CommandLexicalDiagnostic lexical{};
+        const auto classified=classify_incoming_command(wire,parsed,&lexical);
+        if(classified.kind==IncomingCommandKind::invalid){
+            (void)close(epoch);
+            return {R::failed,0,SessionCommandIssue::lexical,lexical};
+        }
         if(classified.notification==NotificationKind::InitServer){
             const auto server=parse_initserver(wire);
             if(lane!=Type::command)return fail(epoch,SessionCommandIssue::initserver_lane);
