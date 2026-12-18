@@ -9,34 +9,57 @@ namespace mssv::ts {
 // authorization. The owner must use the authenticated ordered response
 // to its own clientinfo request, with the same epoch and request token.
 // It must separately stop audio on channel changes/disconnects.
-[[nodiscard]] inline bool verify_self_channel_snapshot(
+// Stable diagnostic numbers; never return field contents or identifiers.
+enum class ChannelSnapshotIssue : std::uint8_t {
+    none=0,invalid_expectation=1,not_completed=2,missing_request=3,
+    token_mismatch=4,missing_error=5,server_error=6,empty_body=7,
+    invalid_syntax=8,row_shape=9,invalid_channel=10,missing_channel=11,
+    wrong_channel=12,missing_uid=13,uid_mismatch=14
+};
+[[nodiscard]] inline ChannelSnapshotIssue inspect_self_channel_snapshot(
     const ResponseResult& response,std::uint64_t token,std::uint64_t expected_channel,
     std::string_view expected_uid) noexcept
 {
-    if(!token||!expected_channel||expected_uid.size()!=28||
-        response.kind!=ResponseInput::completed||!response.request||
-        response.request->token!=token||!response.error||!response.error->ok())
-        return false;
+    using I=ChannelSnapshotIssue;
+    if(!token||!expected_channel||expected_uid.size()!=28)return I::invalid_expectation;
+    if(response.kind!=ResponseInput::completed)return I::not_completed;
+    if(!response.request)return I::missing_request;
+    if(response.request->token!=token)return I::token_mismatch;
+    if(!response.error)return I::missing_error;
+    if(!response.error->ok())return I::server_error;
+    if(response.body.empty())return I::empty_body;
     ParsedCommandText parsed{};
     if(!parse_command_text(response.body,CommandTextKind::response,parsed,nullptr,
-        CommandTextDialect::server_empty_fields)||
-        parsed.row_count!=1||parsed.option_count)return false;
+        CommandTextDialect::server_empty_fields))return I::invalid_syntax;
+    if(parsed.row_count!=1||parsed.option_count)return I::row_shape;
     std::uint64_t channel=0;
-    bool uid_matches=false;
+    bool uid_present=false,uid_matches=false;
     for(std::size_t i=0;i<parsed.field_count;++i){
         const auto& field=parsed.fields[i];
         if(field.key=="cid"){
             const auto v=std::from_chars(field.value.data(),
                 field.value.data()+field.value.size(),channel);
             if(v.ec!=std::errc{}||v.ptr!=field.value.data()+field.value.size()||!channel)
-                return false;
+                return I::invalid_channel;
         }else if(field.key=="client_unique_identifier"){
+            uid_present=true;
             std::array<char,28> uid{};
             const auto n=unescape_command_value(field.value,uid);
             uid_matches=n&&*n==uid.size()&&std::string_view(uid.data(),uid.size())==expected_uid;
         }
     }
-    return channel==expected_channel&&uid_matches;
+    if(!channel)return I::missing_channel;
+    if(channel!=expected_channel)return I::wrong_channel;
+    if(!uid_present)return I::missing_uid;
+    if(!uid_matches)return I::uid_mismatch;
+    return I::none;
+}
+[[nodiscard]] inline bool verify_self_channel_snapshot(
+    const ResponseResult& response,std::uint64_t token,std::uint64_t expected_channel,
+    std::string_view expected_uid) noexcept
+{
+    return inspect_self_channel_snapshot(response,token,expected_channel,expected_uid)==
+        ChannelSnapshotIssue::none;
 }
 // A fail-closed, serialized policy for a future explicitly authorized
 // channel-audio owner. A successful self snapshot is necessary but not a

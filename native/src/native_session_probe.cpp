@@ -113,8 +113,10 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     confirmed=true;std::puts("probe_initserver_authenticated");
                 }
                 if(channel_pending&&msg.response&&msg.response->kind==ResponseInput::completed){
-                    if(!verify_self_channel_snapshot(*msg.response,membership_token,expected_channel,
-                        {self_uid.data(),self_uid.size()})){
+                    const auto snapshot_issue=inspect_self_channel_snapshot(*msg.response,membership_token,
+                        expected_channel,{self_uid.data(),self_uid.size()});
+                    if(snapshot_issue!=ChannelSnapshotIssue::none){
+                        std::printf("probe_snapshot_issue=%u\n",static_cast<unsigned>(snapshot_issue));
                         // Redacted diagnostics only: never print the response, UID or channel fields.
                         const auto& snapshot=*msg.response;
                         ParsedCommandText parsed{};

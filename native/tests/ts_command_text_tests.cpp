@@ -771,20 +771,38 @@ void channel_snapshot()
     const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     ResponseResult result{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
     result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_base64HashClientUID=opaque";
-    expect(verify_self_channel_snapshot(result,7,42,uid),"correlated self channel snapshot");
+    using I=ChannelSnapshotIssue;
+    static_assert(static_cast<unsigned>(I::empty_body)==7&&static_cast<unsigned>(I::uid_mismatch)==14);
+    expect(verify_self_channel_snapshot(result,7,42,uid)&&
+        inspect_self_channel_snapshot(result,7,42,uid)==I::none,"correlated self channel snapshot");
+    expect(inspect_self_channel_snapshot(result,8,42,uid)==I::token_mismatch&&
+        inspect_self_channel_snapshot(result,7,43,uid)==I::wrong_channel&&
+        inspect_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=")==I::uid_mismatch,
+        "distinct redacted mismatch reasons");
     expect(!verify_self_channel_snapshot(result,8,42,uid)&&
         !verify_self_channel_snapshot(result,7,43,uid)&&
         !verify_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB="),
         "wrong token, channel or identity cannot verify");
+    result.body={};
+    expect(inspect_self_channel_snapshot(result,7,42,uid)==I::empty_body&&
+        !verify_self_channel_snapshot(result,7,42,uid),"empty response cannot verify");
+    result.body="client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid)==I::missing_channel,"missing channel reason");
+    result.body="cid=0 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid)==I::invalid_channel,"invalid channel reason");
     result.body="cid=42";
-    expect(!verify_self_channel_snapshot(result,7,42,uid),"missing UID rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
+        inspect_self_channel_snapshot(result,7,42,uid)==I::missing_uid,"missing UID rejected");
     result.body="cid=42 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    expect(!verify_self_channel_snapshot(result,7,42,uid),"duplicate channel rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
+        inspect_self_channel_snapshot(result,7,42,uid)==I::invalid_syntax,"duplicate channel rejected");
     result.body="cid=42|client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    expect(!verify_self_channel_snapshot(result,7,42,uid),"multirow response rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
+        inspect_self_channel_snapshot(result,7,42,uid)==I::row_shape,"multirow response rejected");
     result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     result.error->id=1;
-    expect(!verify_self_channel_snapshot(result,7,42,uid),"error response rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
+        inspect_self_channel_snapshot(result,7,42,uid)==I::server_error,"error response rejected");
     ParsedCommandText parsed{};
     expect(!parse_command_text("cid=42 UnknownKey=x",CommandTextKind::response,parsed)&&
         !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
