@@ -5,6 +5,7 @@
 #include "mssv/ts_playback_probe.h"
 #include "mssv/ts_guarded_playback_owner.h"
 #include "mssv/ts_runtime_poll.h"
+#include "mssv/ts_voice_delivery_window.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
 #endif
@@ -207,10 +208,12 @@ struct SharedMediaPeer {
     std::uint16_t client_id;
     std::uint64_t channel;
     unsigned attempt=1,phase=0,packets=0;
+    VoiceDeliveryWindow<128> delivery;
+    const std::size_t expected_packets;
     bool audible=false,body_acked=false,proof_sent=false;
 
     SharedMediaPeer(Identity& client,std::uint8_t key,std::uint16_t id,std::uint64_t cid)
-        :client_id(id),channel(cid)
+        :client_id(id),channel(cid),expected_packets(id==7?20:100)
     {
         expect(fd.fd>=0,"shared peer socket");
         local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
@@ -223,6 +226,7 @@ struct SharedMediaPeer {
         scalar.back()=static_cast<std::uint8_t>(key+2);
         expect(server.import_scalar(scalar)&&server.public_point(pin),"shared peer independent server key");
         reset_decoder();
+        expect(delivery.begin(0,expected_packets),"shared receiver delivery window");
     }
     void reset_decoder(){
         int error=OPUS_OK;decoder.reset(opus_decoder_create(48000,2,&error));
@@ -231,6 +235,8 @@ struct SharedMediaPeer {
     void reset_attempt(){
         ++attempt;phase=0;packets=0;audible=false;body_acked=false;proof_sent=false;remote={};
         material.reset();reset_decoder();
+        delivery.reset();
+        expect(delivery.begin(0,expected_packets),"shared receiver fresh epoch window");
     }
     void send(std::optional<std::size_t> size){
         expect(size&&sendto(fd.fd,wire.data(),*size,0,reinterpret_cast<const sockaddr*>(&remote),
@@ -311,6 +317,8 @@ struct SharedMediaPeer {
                 expect(opus_decode(decoder.get(),audio.data(),static_cast<opus_int32>(audio.size()),pcm.data(),960,0)==960,
                     "shared peer independent Opus decode");
                 audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto value){return value>100||value< -100;});
+                expect(delivery.observe(v->header.packet_id)==VoiceDeliveryWindow<128>::Input::unique,
+                    "shared receiver unique voice packet");
                 ++packets;continue;
             }
             const auto opened=open_encrypted_packet(material,Direction::client_to_server,0,bytes,scratch);
@@ -501,6 +509,14 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     expect(done&&injected&&retried&&first_packets>=3&&first_packets<20&&
         pa.attempt==2&&pa.packets==20&&pa.audible&&pb.attempt==1&&pb.packets==100&&pb.audible&&
         pb.packets>other_at_failure,"shared real UDP reconnect and continuous unaffected playback");
+    // Only completed streams have a known full expected count. The first
+    // interrupted epoch is deliberately excluded from loss measurement.
+    const auto da=pa.delivery.receipt(),db=pb.delivery.receipt();
+    expect(da.expected==20&&da.unique==20&&da.missing==0&&da.duplicates==0&&
+        da.reordered==0&&da.outside==0&&db.expected==100&&db.unique==100&&
+        db.missing==0&&db.duplicates==0&&db.reordered==0&&db.outside==0,
+        "shared independent receiver delivery receipts");
+    std::cout<<"shared local voice delivery: restarted=20/20 uninterrupted=100/100 missing=0 duplicates=0 reordered=0\n";
     queue.shutdown();
     expect(queue.outstanding()==0,"shared workers drained");
     for(std::size_t i=0;i<2;++i){
