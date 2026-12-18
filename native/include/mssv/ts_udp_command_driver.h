@@ -925,7 +925,7 @@ private:
     {
         if(owned_mode_&&(!initial_candidate_||!initial_ack_sent_)){abort_init();return std::nullopt;}
         const auto result=session_.begin_trusted(mode,now,deadline,alpha,beta,shared,clientinit,initial_acked_,
-            mode==ClientHandshakeMode::modern&&clientek_accepted_);
+            mode==ClientHandshakeMode::modern&&clientek_accepted_&&!clientek_verified_);
         if(!result)abort_init();else clear_identity_reply();
         return result;
     }

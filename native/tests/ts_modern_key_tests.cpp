@@ -47,7 +47,7 @@ void serialization()
     ek.proof_size=ek.proof.size();ek.proof.fill(0xff);
     expect(build_clientek_command(ek,out).has_value(),"maximum escaped proof");
 }
-void exercise()
+void exercise([[maybe_unused]] bool offline)
 {
     const auto scalar=hex<32>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e5f");
     const auto point=hex<32>("1ac105ea144728da5ebea01e5ee75d70584f1f3cd448b1ec7c2bddda3fbd1f0e");
@@ -161,6 +161,7 @@ void exercise()
         handed.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
         actual.key==wanted.key&&actual.nonce==wanted.nonce,"handoff material matches reference");
 #ifdef __linux__
+    if(!offline){
     // Exercise the same signed fixture through an actual connected UDP
     // transport. The proof and key material cannot be staged separately.
     struct Fd {int fd;~Fd(){if(fd>=0)(void)::close(fd);}};
@@ -220,6 +221,7 @@ void exercise()
     proof[0]^=1;
     expect(!stage(2,0,100)&&!client.ready()&&driver.fd()<0,"bad proof closes attempt without downgrade");
     proof[0]^=1;
+    }
 #endif
     expect(client.import_clamped(scalar),"new expired attempt");
     pending.reset();
@@ -234,5 +236,5 @@ void exercise()
     expect(!prepare(license_epoch+1,beta)&&!pending.ready(),"consumed key cannot retry");
 }
 }
-int main(){try{serialization();exercise();std::cout<<"mssv modern key tests: ok\n";return 0;}
+int main(int argc,char** argv){const bool offline=argc==2&&std::string_view(argv[1])=="--offline";if(argc!=1&&!offline)return 2;try{serialization();exercise(offline);std::cout<<"mssv modern key tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

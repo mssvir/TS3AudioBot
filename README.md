@@ -14,6 +14,8 @@ Run the executable with a numeric IPv4 endpoint, UDP port, explicit handshake pr
 
 The owned handshake accepts bounded, potentially fragmented bootstrap negotiation (up to 32 packets and 12 KiB command text), preserves the consumed command and ACK counts, and requires a negotiated-key ACK of clientek before modern session activation. These changes are experimental and require exact-source runner validation. Public bootstrap ACKs are not authentication.
 
+The login-only `mssv_native_session_probe` target uses the same owned Native connection, requires an explicit server pin and private identity/version/channel inputs, and does not send audio or use FFmpeg. Its authenticated initserver receipt is not evidence of channel membership or playback.
+
 The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
 
 During playback the client periodically queries its own client record over the authenticated command lane. An authenticated reply or matched acknowledgement refreshes session liveness. The existing transport idle timeout still applies if the peer stops responding.

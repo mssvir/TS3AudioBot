@@ -409,6 +409,48 @@ void command_session_owner()
     expect(session.receive(1,17,wire,scratch)==I::stale&&session.active()&&
         session.close(2)&&!session.active(),"stale epoch isolated");
 }
+
+void fragmented_bootstrap_handoff()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    std::array<char,64> body{};
+    ClientCommandSession<2,2> session(body);
+    CryptoMaterial server;
+    constexpr std::uint16_t count=3;
+    expect(server.initialize(alpha,beta,shared)&&
+        session.begin_trusted(ClientHandshakeMode::modern,0,100,alpha,beta,shared,
+            "clientinit client_nickname=bot",count)==1,"fragment-count handoff");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    MockWire transport;
+    expect(session.poll(1,1,MockWire::send,&transport)==P::sent,"modern clientinit committed");
+    const auto init=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{transport.last}.first(transport.length),scratch);
+    expect(init&&init->header.type==Type::command&&init->header.packet_id==2,
+        "clientinit command lane independent of initial ACK count");
+    const auto incoming=[&](std::uint16_t id){
+        const std::string_view value="initserver aclid=7";
+        const auto n=seal_encrypted_packet(server,Direction::server_to_client,
+            Header{id,0,Type::command,0},Sequence{id,0},
+            {reinterpret_cast<const std::uint8_t*>(value.data()),value.size()},raw);
+        expect(n.has_value(),"fixture initserver");
+        return session.receive(1,2,std::span{raw}.first(*n),scratch);
+    };
+    expect(incoming(count-1)==I::ignored&&!session.ready(),"consumed fragment cannot confirm");
+    expect(incoming(count)==I::admitted&&
+        session.take(1,2,Type::command,assembled,text).status==O::confirmed&&session.ready(),
+        "encrypted initserver starts after final fragment");
+    expect(session.poll(1,2,MockWire::send,&transport)==P::sent,"confirmation ACK committed");
+    const auto ack=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{transport.last}.first(transport.length),scratch);
+    expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==count&&
+        ack->header.client_id==7&&read_be16(scratch.data())==count,"ACK count continued");
+    expect(session.close(1),"session closed");
 }
-int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{fragmented_bootstrap_handoff();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

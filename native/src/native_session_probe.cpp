@@ -1,0 +1,160 @@
+// Licensed under the Open Software License v. 3.0.
+// Bounded login-only diagnostic through the production Native transport.
+#include "mssv/ts_owned_connection.h"
+#include "mssv/ts_client_commands.h"
+#include <arpa/inet.h>
+#include <poll.h>
+#include <cerrno>
+#include <cstdio>
+#include <limits>
+
+namespace {
+using namespace mssv::ts;
+using namespace std::chrono_literals;
+using Clock=InitState::Clock;
+
+template<std::size_t N> struct PrivateLine {
+    std::array<char,N> bytes{};
+    ~PrivateLine(){OPENSSL_cleanse(bytes.data(),bytes.size());}
+    std::optional<std::string_view> read(bool empty=false) noexcept
+    {
+        std::size_t n=0;
+        for(;;){
+            const int c=std::getchar();
+            if(c=='\n')return n||empty?std::optional<std::string_view>{{bytes.data(),n}}:std::nullopt;
+            if(c==EOF||c==0||c=='\r'||n==N)return std::nullopt;
+            bytes[n++]=static_cast<char>(c);
+        }
+    }
+};
+bool decode_pin(std::string_view input,PublicPoint& pin) noexcept
+{
+    if(input.size()!=pin.size()*2)return false;
+    const auto nibble=[](char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:
+        c>='A'&&c<='F'?c-'A'+10:-1;};
+    for(std::size_t i=0;i<pin.size();++i){
+        const int hi=nibble(input[2*i]),lo=nibble(input[2*i+1]);
+        if(hi<0||lo<0)return false;
+        pin[i]=static_cast<std::uint8_t>(hi*16+lo);
+    }
+    return pin[0]==4;
+}
+bool hash_shape(std::string_view h) noexcept
+{
+    if(h.empty())return true;
+    std::array<std::uint8_t,20> decoded{};
+    return h.size()==28&&handshake_detail::decode(h,decoded)==decoded.size();
+}
+int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& pin,
+        std::string_view clientinit,std::uint32_t seconds)
+{
+    std::array<char,command_text_limit> response{};
+    OwnedConnection<> owner(identity,pin,response);
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    const auto start=Clock::now(),deadline=start+30s;
+    const auto id=owner.start(reinterpret_cast<const sockaddr*>(&endpoint),sizeof(endpoint),
+        ClientHandshakeMode::modern,seconds,start,deadline,clientinit);
+    if(!id){std::puts("probe_start_failed");return 1;}
+    bool activated=false,init_sent=false,confirmed=false;
+    const auto result=[&](){
+        using S=OwnedHandshakeStep;
+        using O=SessionGateOutput;
+        while(Clock::now()<deadline){
+            const auto now=Clock::now();
+            const auto plan=owner.plan(*id,now);
+            if(!plan){std::puts("probe_plan_failed");return 1;}
+            if(plan->needs_work){
+                const auto step=owner.service_work(*id,now,seconds,1024);
+                if(step==S::failed||step==S::stale||step==S::invalid){
+                    std::puts("probe_handshake_failed");return 1;
+                }
+                if(step==S::activated){activated=true;std::puts("probe_clientek_key_confirmed");}
+                continue;
+            }
+            if(plan->normal_command||plan->low_command){
+                const auto msg=owner.take(*id,now,plan->normal_command?Type::command:Type::command_low,assembled,text);
+                if(msg.status==O::invalid||msg.status==O::failed){std::puts("probe_command_failed");return 1;}
+                if(msg.size){
+                    const auto error=parse_command_error({reinterpret_cast<const char*>(text.data()),msg.size});
+                    if(error&&!error->ok()){
+                        std::printf("probe_server_error=%u\n",static_cast<unsigned>(error->id));return 1;
+                    }
+                }
+                if(msg.status==O::confirmed&&owner.ready()){
+                    confirmed=true;std::puts("probe_initserver_authenticated");
+                }
+                continue;
+            }
+            if(confirmed&&!plan->write_interest){std::puts("probe_login_only_complete");return 0;}
+            const auto until=std::min(plan->deadline.value_or(deadline),deadline);
+            const auto delay=std::chrono::ceil<std::chrono::milliseconds>(until-now).count();
+            pollfd ready{plan->fd,static_cast<short>((plan->read_interest?POLLIN:0)|
+                (plan->write_interest?POLLOUT:0)),0};
+            const int polled=poll(&ready,1,static_cast<int>(std::clamp<std::int64_t>(delay,0,1000)));
+            if(polled<0&&errno==EINTR)continue;
+            if(polled<0||(ready.revents&(POLLERR|POLLNVAL|POLLHUP))){std::puts("probe_poll_failed");return 1;}
+            const auto io=owner.service_io(*id,Clock::now(),(ready.revents&POLLIN)!=0,
+                (ready.revents&POLLOUT)!=0,raw,scratch);
+            if(io.step==S::failed||io.step==S::invalid||io.step==S::stale){
+                std::puts("probe_transport_failed");return 1;
+            }
+            if(activated&&!init_sent&&io.datagram_sent){
+                init_sent=true;std::puts("probe_clientinit_sent");
+            }
+        }
+        std::puts("probe_deadline");return 1;
+    }();
+    (void)owner.stop(*id);
+    OPENSSL_cleanse(response.data(),response.size());
+    OPENSSL_cleanse(assembled.data(),assembled.size());
+    OPENSSL_cleanse(text.data(),text.size());
+    OPENSSL_cleanse(scratch.data(),scratch.size());
+    return result;
+}
+}
+
+int main(int argc,char** argv)
+{
+    if(argc==2&&std::string_view(argv[1])=="--help"){
+        std::puts("Usage: mssv_native_session_probe <numeric IPv4> <port>\n"
+            "Private stdin, nine LF-terminated lines: official identity, pinned hex point, "
+            "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
+            "Login only; never sends voice.");return 0;
+    }
+    if(argc!=3)return 2;
+    const std::string_view port=argv[2];
+    unsigned number=0;
+    const auto parsed=std::from_chars(port.data(),port.data()+port.size(),number);
+    sockaddr_in endpoint{};endpoint.sin_family=AF_INET;
+    if(parsed.ec!=std::errc{}||parsed.ptr!=port.data()+port.size()||!number||number>65535||
+        inet_pton(AF_INET,argv[1],&endpoint.sin_addr)!=1||!modern_key_available())return 2;
+    endpoint.sin_port=htons(static_cast<std::uint16_t>(number));
+    PrivateLine<512> identity_line;
+    PrivateLine<130> pin_line;
+    PrivateLine<128> nickname,version,platform;
+    PrivateLine<256> sign,channel;
+    PrivateLine<64> channel_hash,server_hash;
+    const auto ident=identity_line.read(),pin_text=pin_line.read(),n=nickname.read(),v=version.read(),
+        p=platform.read(),s=sign.read(),c=channel.read(),ch=channel_hash.read(true),sh=server_hash.read(true);
+    Identity identity;IdentityOffsets offsets{};PublicPoint pin{};ClientUid uid{};
+    if(!ident||!pin_text||!n||!v||!p||!s||!c||!ch||!sh||ident->find('V')==std::string_view::npos||
+        !identity.import_identity_string(*ident,offsets)||!decode_pin(*pin_text,pin)||
+        !hash_shape(*ch)||!hash_shape(*sh)||!identity.uid(uid)){
+        std::puts("probe_invalid_private_input");return 2;
+    }
+    ClientInitFields fields{};
+    fields.nickname=*n;fields.version=*v;fields.platform=*p;fields.version_sign=*s;
+    fields.default_channel=*c;fields.default_channel_password_hash=*ch;fields.server_password_hash=*sh;
+    fields.key_offset=offsets.valid;fields.hwid={uid.data(),uid.size()};
+    PrivateLine<normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> init;
+    const auto size=build_clientinit_command(fields,init.bytes);
+    OPENSSL_cleanse(uid.data(),uid.size());
+    OPENSSL_cleanse(identity_line.bytes.data(),identity_line.bytes.size());
+    if(!size){std::puts("probe_clientinit_invalid");return 2;}
+    const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())return 2;
+    return run(endpoint,identity,pin,{init.bytes.data(),*size},static_cast<std::uint32_t>(unix_seconds));
+}
