@@ -174,6 +174,338 @@ void shared_guarded_playback_bindings()
     expect(bindings.detach(h0,*fresh)&&bindings.detach(h1,*bt),"shared attachments cleaned");
 }
 
+
+#ifdef MSSV_TEST_OWNED_FFMPEG
+// Two real localhost UDP peers, separate server/client keys and command
+// sequences. The test drives both clients on one queue and one reactor.
+// Synthetic media and a deliberately injected owner-classified timeout;
+// no external endpoints, credentials or production retry policy changes.
+struct SharedMediaPeer {
+    using Decoder=std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)>;
+    Fd fd{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    sockaddr_in local{},remote{};
+    Identity server;
+    PublicPoint pin{},client_point{};
+    ClientUid uid{};
+    CryptoMaterial material;
+    Decoder decoder{nullptr,opus_decoder_destroy};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+    std::uint16_t client_id;
+    std::uint64_t channel;
+    unsigned attempt=1,phase=0,packets=0;
+    bool audible=false,body_acked=false,proof_sent=false;
+
+    SharedMediaPeer(Identity& client,std::uint8_t key,std::uint16_t id,std::uint64_t cid)
+        :client_id(id),channel(cid)
+    {
+        expect(fd.fd>=0,"shared peer socket");
+        local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        expect(bind(fd.fd,reinterpret_cast<const sockaddr*>(&local),sizeof(local))==0,"shared peer bind");
+        socklen_t len=sizeof(local);
+        expect(getsockname(fd.fd,reinterpret_cast<sockaddr*>(&local),&len)==0,"shared peer address");
+        std::array<std::uint8_t,32> scalar{};scalar.back()=key;
+        expect(client.import_scalar(scalar)&&client.public_point(client_point)&&client.uid(uid),
+            "shared peer client identity");
+        scalar.back()=static_cast<std::uint8_t>(key+2);
+        expect(server.import_scalar(scalar)&&server.public_point(pin),"shared peer independent server key");
+        reset_decoder();
+    }
+    void reset_decoder(){
+        int error=OPUS_OK;decoder.reset(opus_decoder_create(48000,2,&error));
+        expect(decoder&&error==OPUS_OK,"shared independent Opus decoder");
+    }
+    void reset_attempt(){
+        ++attempt;phase=0;packets=0;audible=false;body_acked=false;proof_sent=false;remote={};
+        material.reset();reset_decoder();
+    }
+    void send(std::optional<std::size_t> size){
+        expect(size&&sendto(fd.fd,wire.data(),*size,0,reinterpret_cast<const sockaddr*>(&remote),
+            sizeof(remote))==static_cast<ssize_t>(*size),"shared peer sends");
+    }
+    void init_reply(std::span<const std::uint8_t> bytes){
+        send(seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},bytes,wire));
+    }
+    void command(std::uint16_t id,std::string_view text){
+        send(seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,Type::command,0},
+            Sequence{id,0},{reinterpret_cast<const std::uint8_t*>(text.data()),text.size()},wire));
+    }
+    void ack(std::uint16_t id,std::uint16_t target){
+        send(seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,Type::ack,0},
+            Sequence{id,0},encode_ack(target),wire));
+    }
+    void finish_proof(){
+        expect(phase==6&&body_acked&&!proof_sent,"shared terminal response after body ACK");
+        command(3,"error id=0 msg=ok return_code=1");proof_sent=true;
+    }
+    void pump(){
+        for(unsigned budget=0;budget<32;++budget){
+            sockaddr_in source{};socklen_t len=sizeof(source);
+            const auto n=recvfrom(fd.fd,raw.data(),raw.size(),MSG_DONTWAIT,
+                reinterpret_cast<sockaddr*>(&source),&len);
+            if(n<0){if(errno==EINTR)continue;expect(errno==EAGAIN||errno==EWOULDBLOCK,"shared peer receive");return;}
+            expect(n>0&&len==sizeof(source)&&source.sin_addr.s_addr==htonl(INADDR_LOOPBACK)&&
+                (!remote.sin_port||remote.sin_port==source.sin_port),"shared peer loopback source");
+            remote=source;
+            const auto bytes=std::span{raw}.first(static_cast<std::size_t>(n));
+            const auto header=parse_datagram(Direction::client_to_server,bytes);
+            expect(header.has_value(),"shared peer packet");
+            if(phase<3){
+                const auto init=open_init1_packet(Direction::client_to_server,bytes);
+                expect(init&&init->payload.size()>=5&&init->payload[4]==2*phase,"shared peer Init1 sequence");
+                if(phase==0){
+                    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;init_reply(echo);
+                }else if(phase==1){
+                    std::array<std::uint8_t,init_challenge_size> challenge{};
+                    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;init_reply(challenge);
+                }else{
+                    expect(init->payload.size()>init_reply_prefix_size,"shared identity reply");
+                    const auto cmd=init->payload.subspan(init_reply_prefix_size);
+                    ParsedCommandText parsed{};InitAlpha alpha{},beta{};
+                    beta.fill(static_cast<std::uint8_t>(client_id+attempt));
+                    expect(handshake_detail::parse({reinterpret_cast<const char*>(cmd.data()),cmd.size()},
+                        "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
+                        "shared peer actual alpha");
+                    std::array<char,108> omega{};
+                    std::array<unsigned char,17> a64{},b64{};
+                    const auto size=server.public_base64(omega);
+                    expect(size&&EVP_EncodeBlock(a64.data(),alpha.data(),10)==16&&EVP_EncodeBlock(b64.data(),beta.data(),10)==16,
+                        "shared negotiation fields");
+                    const std::string offer=std::string("initivexpand alpha=")+reinterpret_cast<const char*>(a64.data())+
+                        " beta="+reinterpret_cast<const char*>(b64.data())+" omega="+std::string(omega.data(),*size);
+                    SharedSecret secret{};
+                    expect(server.legacy_shared_secret(client_point,secret)&&material.initialize(alpha,beta,secret),
+                        "shared independent session keys");
+                    send(seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+                        {reinterpret_cast<const std::uint8_t*>(offer.data()),offer.size()},wire));
+                }
+                ++phase;continue;
+            }
+            if(phase==3){
+                const auto init=open_bootstrap_packet(Direction::client_to_server,bytes,scratch);
+                expect(init&&init->header.type==Type::ack&&init->size==2&&read_be16(scratch.data())==0,
+                    "shared negotiation ACK");++phase;continue;
+            }
+            if(header->header.type==Type::voice){
+                expect(phase==6&&proof_sent&&body_acked,"no voice before terminal membership proof");
+                const auto v=open_plain_packet(material,Direction::client_to_server,bytes);
+                expect(v&&v->header.client_id==client_id&&v->header.packet_id==packets&&
+                    v->payload.size()>3&&read_be16(v->payload.data())==packets&&v->payload[2]==5,
+                    "shared peer voice route and sequence");
+                std::array<opus_int16,1920> pcm{};
+                const auto audio=v->payload.subspan(3);
+                expect(opus_decode(decoder.get(),audio.data(),static_cast<opus_int32>(audio.size()),pcm.data(),960,0)==960,
+                    "shared peer independent Opus decode");
+                audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto value){return value>100||value< -100;});
+                ++packets;continue;
+            }
+            const auto opened=open_encrypted_packet(material,Direction::client_to_server,0,bytes,scratch);
+            expect(opened.has_value(),"shared peer encrypted command or ACK");
+            if(opened->header.type==Type::ack){
+                expect(opened->size==2,"shared peer ACK payload");
+                const auto target=read_be16(scratch.data());
+                expect(target>=1&&target<=3,"shared peer expected ACK");
+                if(target==2)body_acked=true;
+                continue;
+            }
+            expect(opened->header.type==Type::command,"shared peer command lane");
+            const std::string_view text(reinterpret_cast<const char*>(scratch.data()),opened->size);
+            if(phase==4){
+                expect(opened->header.packet_id==1&&text=="clientinit client_nickname=shared","shared clientinit");
+                ack(0,1);command(1,"initserver aclid="+std::to_string(client_id));++phase;
+            }else{
+                expect(phase==5&&opened->header.packet_id==2&&opened->header.client_id==client_id,"shared self query");
+                ParsedCommandText parsed{};
+                expect(handshake_detail::parse(text,"clientinfo",2,parsed)&&
+                    handshake_detail::field(parsed,"clid")==std::to_string(client_id)&&
+                    handshake_detail::field(parsed,"return_code")=="1","shared exact self query");
+                ack(1,2);
+                std::array<char,256> body{};
+                const auto cid=std::to_string(channel);
+                const std::array<CommandField,2> fields{{{"cid",cid},{"client_unique_identifier",{uid.data(),uid.size()}}}};
+                const auto size=build_command_text("body",fields,body);
+                expect(size&&*size>5,"shared snapshot body");
+                command(2,{body.data()+5,*size-5});++phase;
+            }
+        }
+    }
+};
+
+void shared_authenticated_media_reconnect(const char* ffmpeg)
+{
+    using namespace std::chrono_literals;
+    using namespace mssv;
+    using Clock=InitState::Clock;
+    using Q=ConnectionWorkQueue<2,2,2,2,2>;
+    using R=PlaybackReactor<NativePlaybackSession,2>;
+    using K=ConnectionDispatchKind;
+    using H=OwnedHandshakeStep;
+    Identity ia,ib;
+    SharedMediaPeer pa(ia,1,7,42),pb(ib,2,8,43);
+    std::array<SharedMediaPeer*,2> peers{&pa,&pb};
+    std::array<char,512> ba{},bb{};
+    OwnedConnection<2,2> oa(ia,pa.pin,ba),ob(ib,pb.pin,bb);
+    ReconnectConfig config;
+    const std::array<std::string_view,1> delays{"100ms"};
+    expect(config.set(ReconnectReason::timeout,delays),"shared fixture retry delay");
+    OwnedReconnect<2,2> ra(oa,config),rb(ob,config);
+    Q::PollSet set;
+    const auto ha=set.attach(ra),hb=set.attach(rb);
+    expect(ha&&hb&&ha->slot==0&&hb->slot==1,"shared actual connections registered");
+    const std::array<ConnectionPollHandle,2> handles{*ha,*hb};
+    NativePlaybackSession ma(2,64000),mb(2,64000);
+    std::array<NativePlaybackSession*,2> media{&ma,&mb};
+    std::array<PlaybackProbe,2> probes;
+    R reactor;
+    PlaybackBindings<Q::PollSet,R> bindings(set,reactor);
+    Q queue(set);
+    RuntimePoll<Q,R> runtime;
+    std::array<std::optional<R::Token>,2> tokens{};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    std::array<char,normal_outgoing_limit> request{};
+    const auto launch=[&](std::size_t i){
+        const auto now=Clock::now();
+        return ReconnectLaunch{reinterpret_cast<const sockaddr*>(&peers[i]->local),sizeof(sockaddr_in),
+            ClientHandshakeMode::legacy,1,now+5s,"clientinit client_nickname=shared"};
+    };
+    const auto bind_probe=[&](std::size_t i,const OwnedReconnect<2,2>& bot){
+        expect(probes[i].begin_attempt(handles[i],bot.epoch(),bot.transport_attempt(),peers[i]->channel,
+            {peers[i]->uid.data(),peers[i]->uid.size()}),"shared bind per-transport policy");
+    };
+    expect(ra.start(Clock::now(),launch(0))&&rb.start(Clock::now(),launch(1)),"shared actual start");
+    bind_probe(0,ra);bind_probe(1,rb);
+    const auto nanos=[](Clock::time_point now){return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());};
+    const auto start_media=[&](std::size_t i,const OwnedReconnectPlan& p){
+        const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-cpucount","1",
+            "-filter_threads","1","-threads","1","-f","lavfi","-i",
+            i==0?"sine=frequency=440:sample_rate=48000:duration=0.4":"sine=frequency=660:sample_rate=48000:duration=2",
+            "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+        expect(media[i]->start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status==MSSV_SESSION_STARTED,
+            "shared FFmpeg starts after verified proof");
+        tokens[i]=bindings.attach(handles[i],p.epoch,p.transport->attempt,Clock::now(),*media[i],
+            VoiceCodec::opus_music,probes[i].guard());
+        expect(tokens[i].has_value(),"shared guarded audio attaches");
+    };
+    const auto deadline=Clock::now()+12s;
+    std::optional<PlaybackProbe::Context> stale_context;
+    std::optional<R::Token> stale_token;
+    unsigned other_at_failure=0,first_packets=0;
+    bool injected=false,retried=false,done=false;
+    while(Clock::now()<deadline){
+        for(auto* peer:peers)peer->pump();
+        // Hold both terminal replies until a body ACK proves the
+        // response has arrived. Explicitly require no decoder or voice yet.
+        for(std::size_t i=0;i<2;++i){
+            auto& peer=*peers[i];
+            if(peer.body_acked&&!peer.proof_sent){
+                expect(!tokens[i]&&!probes[i].guard().permits(peer.attempt)&&peer.packets==0,
+                    "shared body alone cannot authorize playback");
+                peer.finish_proof();
+            }
+        }
+        if(!injected&&pa.packets>=3&&pb.packets>=1&&tokens[0]&&tokens[1]){
+            expect(pa.audible&&pb.audible,"both independent peers receive audible media");
+            const auto now=Clock::now();const auto p=set.snapshot(*ha,now);
+            expect(p&&p->transport&&p->epoch==1,"shared first epoch snapshot");
+            ConnectionPollItem old{*ha,*p};
+            stale_context=probes[0].context(old);stale_token=tokens[0];
+            first_packets=pa.packets;other_at_failure=pb.packets;
+            expect(probes[0].close(*ha,1,p->transport->attempt)&&bindings.detach(*ha,*tokens[0]),
+                "shared discard old guard and held packet");
+            tokens[0].reset();
+            // The test injects a classified timeout; do not pretend the
+            // real server emitted a timeout or that a kick can be retried.
+            expect(set.fail(*ha,1,ReconnectReason::timeout,now)&&ma.stop(100,1000)==0,
+                "shared isolated transport and decoder failure cleanup");
+            expect(!oa.attempt()&&probes[1].guard().permits(1),"other authenticated session remains permitted");
+            injected=true;
+        }
+        const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
+        expect(!round.error&&!round.polled.control_events,"shared owner poll");
+        for(std::size_t j=0;j<round.completed.count;++j){
+            const auto& c=round.completed.items[j];
+            expect(c.released&&c.state==WorkerCompletionState::finished&&c.step&&
+                *c.step!=H::failed&&*c.step!=H::invalid&&*c.step!=H::stale,"shared handshake work completion");
+        }
+        for(std::size_t j=0;j<round.count;++j){
+            const auto& item=round.polled.items[j];
+            const auto i=item.handle.slot;
+            expect(i<2&&item.handle==handles[i],"shared dispatch routes by handle");
+            const auto& dispatch=round.dispatched[j].connection;
+            if(dispatch.kind==K::command){
+                auto ctx=probes[i].context(item);
+                const auto drained=queue.drain_commands(item,8,assembled,text,&PlaybackProbe::receive,&ctx);
+                expect(drained.status==Q::DrainStatus::idle||drained.status==Q::DrainStatus::confirmed||
+                    drained.status==Q::DrainStatus::budget_exhausted||drained.status==Q::DrainStatus::deferred,
+                    "shared admitted command policy");
+            }else if(dispatch.kind==K::confirm){
+                expect(probes[i].confirm(item)&&set.confirm(handles[i],item.plan.epoch,Clock::now()),
+                    "shared independent authenticated initserver");
+            }else if(dispatch.kind==K::io){
+                expect(dispatch.io&&dispatch.io->step!=H::failed&&dispatch.io->step!=H::invalid,
+                    "shared independent UDP progress");
+                (void)bindings.notify_after_send(item,dispatch);
+            }else if(dispatch.kind==K::retry){
+                expect(i==0&&injected&&!retried&&item.plan.epoch==1,"shared only failed bot retry");
+                pa.pump();pa.reset_attempt();
+                expect(set.retry(*ha,1,Clock::now(),launch(0)),"shared fresh transport retry");
+                bind_probe(0,ra);retried=true;
+                const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
+                expect(stale_context&&!PlaybackProbe::receive(&*stale_context,Type::command,confirmation,"initserver aclid=7")&&
+                    stale_token&&!bindings.detach(*ha,*stale_token)&&!probes[0].guard().permits(2),
+                    "shared stale callback and token rejected across actual retry");
+            }else if(dispatch.kind==K::recover){
+                expect(i==0&&injected&&set.recover(*ha,item.plan.epoch).has_value(),"shared old request recovered");
+            }else expect(dispatch.kind==K::idle||dispatch.kind==K::work||dispatch.kind==K::stale,
+                "shared unexpected lifecycle event");
+        }
+        bool admitted_commands=false;
+        for(std::size_t i=0;i<2;++i){
+            const auto p=set.snapshot(handles[i],Clock::now());
+            if(!p||p->phase!=ReconnectPhase::connected||!p->transport)continue;
+            if(p->transport->normal_command||p->transport->low_command){admitted_commands=true;continue;}
+            if(probes[i].guard().state()==ChannelPlaybackState::awaiting_snapshot&&!probes[i].pending()){
+                const auto status=probes[i].request(set,*p,Clock::now(),request);
+                expect(status==TrackedSendStatus::staged||status==TrackedSendStatus::busy,"shared self query staged");
+            }
+            if(!tokens[i]&&probes[i].guard().permits(p->epoch)&&!p->transport->write_interest)
+                start_media(i,*p);
+        }
+        // No media staging before the owner processes admitted commands.
+        if(!admitted_commands)expect(reactor.run_ready(nanos(Clock::now())),"shared reactor dispatch");
+        bool complete=retried;
+        for(std::size_t i=0;i<2;++i){
+            if(!tokens[i]){complete=false;continue;}
+            const auto out=reactor.outcome(*tokens[i]);
+            expect(out&&out->state!=R::State::failed&&out->state!=R::State::idle,"shared media healthy");
+            const auto p=set.snapshot(handles[i],Clock::now());
+            complete=complete&&out->state==R::State::completed&&p&&p->transport&&!p->transport->write_interest;
+        }
+        if(complete){
+            for(auto* peer:peers)peer->pump();
+            done=true;break;
+        }
+    }
+    expect(done&&injected&&retried&&first_packets>=3&&first_packets<20&&
+        pa.attempt==2&&pa.packets==20&&pa.audible&&pb.attempt==1&&pb.packets==100&&pb.audible&&
+        pb.packets>other_at_failure,"shared real UDP reconnect and continuous unaffected playback");
+    queue.shutdown();
+    expect(queue.outstanding()==0,"shared workers drained");
+    for(std::size_t i=0;i<2;++i){
+        const auto p=set.snapshot(handles[i],Clock::now());
+        expect(p&&p->transport&&tokens[i]&&probes[i].close(handles[i],p->epoch,p->transport->attempt)&&
+            bindings.detach(handles[i],*tokens[i])&&set.stop(handles[i],p->epoch)&&
+            media[i]->stop(100,1000)==0&&set.detach(handles[i]),"shared final cleanup");
+    }
+    expect(!oa.attempt()&&!ob.attempt()&&mssv_session_active_count()==0,"shared all transports and decoders closed");
+    std::cout<<"shared authenticated UDP: two independent audible streams, fresh retry, 20/100 packets, cleanup PASS\n";
+}
+#endif
+
 void loopback_init_exchange(unsigned identity_mode=0)
 {
     using namespace std::chrono_literals;
@@ -1719,5 +2051,9 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(int argc,char** argv){if(argc>2)return 2;try{shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(int argc,char** argv){if(argc>2)return 2;try{
+#ifdef MSSV_TEST_OWNED_FFMPEG
+if(argc==2)shared_authenticated_media_reconnect(argv[1]);
+#endif
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
