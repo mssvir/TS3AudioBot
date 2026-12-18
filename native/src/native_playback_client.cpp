@@ -320,6 +320,7 @@ int main(int argc,char** argv)
     if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())
         return 2;
 
+    const bool modern_keepalive=profile=="modern";
     std::array<char,command_text_limit> response{};
     std::optional<EndpointTrust> trust;
     std::optional<OwnedConnection<>> owner;
@@ -332,9 +333,9 @@ int main(int argc,char** argv)
         if(length<=0||static_cast<std::size_t>(length)>=endpoint_name.size())return 2;
         trust.emplace(argv[7],std::string(endpoint_name.data(),static_cast<std::size_t>(length)));
         if(!trust->ready()){std::fputs("server_trust_store_unavailable\n",stderr);return 2;}
-        owner.emplace(identity,response,ServerKeyVerifier{EndpointTrust::accept,&*trust});
+        owner.emplace(identity,response,ServerKeyVerifier{EndpointTrust::accept,&*trust},modern_keepalive);
     }else{
-        owner.emplace(identity,pin,response);
+        owner.emplace(identity,pin,response,modern_keepalive);
     }
     OwnedReconnect<> connection(*owner,ReconnectConfig{});
     Queue::PollSet set;

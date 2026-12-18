@@ -1904,6 +1904,30 @@ void modern_transport_handoff()
     std::array<std::uint8_t,command_text_limit> text{};
     expect(driver.take(1,4,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
         driver.ready(),"only encrypted initserver confirms session");
+
+    // An oversized group catalog is accepted by the ordered encrypted lane
+    // and consumed without ending the live command session.
+    std::string catalog="notifyservergrouplist";
+    for(unsigned row=0;row<17;++row){
+        if(row)catalog+='|';
+        catalog+=" a b c d e f g h i j k l m n o p";
+    }
+    const auto catalog_bytes=std::span(reinterpret_cast<const std::uint8_t*>(catalog.data()),catalog.size());
+    constexpr std::size_t split=350;
+    expect(catalog_bytes.size()>split,"group catalog spans two datagrams");
+    const auto send_catalog_part=[&](std::uint16_t id,std::span<const std::uint8_t> bytes){
+        const auto n=seal_encrypted_packet(server,Direction::server_to_client,
+            Header{id,0,Type::command,static_cast<std::uint8_t>(Flag::fragmented)},Sequence{id,0},bytes,raw);
+        expect(n.has_value(),"authenticated group catalog fragment");
+        reply(std::span{raw}.first(*n));
+        expect(driver.receive_one(1,5,raw,scratch)==I::admitted,"group catalog fragment admitted");
+    };
+    send_catalog_part(1,catalog_bytes.first(split));
+    send_catalog_part(2,catalog_bytes.subspan(split));
+    const auto catalog_result=driver.take(1,5,Type::command,assembled,text);
+    expect(catalog_result.status==SessionGateOutput::ignored&&catalog_result.size==0&&
+        !catalog_result.response&&driver.ready(),"oversized group catalog cannot poison a confirmed session");
+
     bootstrap_ack(1);
     expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
         "no bootstrap fallback after confirmation");

@@ -6,7 +6,7 @@
 #include "mssv/ts_notification.h"
 
 namespace mssv::ts {
-enum class SessionGateOutput { wait,pre_confirmation,confirmed,application,invalid,failed };
+enum class SessionGateOutput { wait,pre_confirmation,confirmed,application,invalid,failed,ignored };
 enum class SessionCommandIssue : std::uint8_t {none,receive_decode,lexical,initserver_fields,initserver_lane,initserver_state,response};
 struct SessionGateMessage {
     SessionGateOutput status;
@@ -89,6 +89,14 @@ public:
         CommandLexicalDiagnostic lexical{};
         const auto classified=classify_incoming_command(wire,parsed,&lexical);
         if(classified.kind==IncomingCommandKind::invalid){
+            // TeaSpeak can send large group catalogs during login. The Native
+            // playback path has no consumer for these oversized catalogs.
+            // Commands have already passed EAX, ordering and whole-text limits.
+            const bool group_catalog=lexical.notification==NotificationKind::ServerGroupList||
+                lexical.notification==NotificationKind::ChannelGroupList;
+            const bool exceeds_catalog_storage=lexical.issue==CommandTextIssue::field_count||
+                lexical.issue==CommandTextIssue::row_count;
+            if(application_ready()&&group_catalog&&exceeds_catalog_storage)return {R::ignored};
             (void)close(epoch);
             return {R::failed,0,SessionCommandIssue::lexical,lexical};
         }

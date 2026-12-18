@@ -51,7 +51,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
         std::string_view clientinit,std::uint32_t seconds,std::uint64_t expected_channel=0)
 {
     std::array<char,command_text_limit> response{};
-    OwnedConnection<> owner(identity,pin,response);
+    OwnedConnection<> owner(identity,pin,response,true);
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};

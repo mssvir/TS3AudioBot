@@ -196,13 +196,14 @@ public:
             if(message.status==M::failed)return {R::failed,out.count};
             if(message.status==M::invalid||message.status==M::wait)return {R::invalid,out.count};
             ++out.count;
+            prefer_low=lane==Type::command;
+            if(message.status==M::ignored)continue;
             const bool more=sink(context,lane,message,
                 std::string_view(reinterpret_cast<const char*>(text.data()),message.size));
             // Do not deliver post-confirmation records before the owner
             // has observed and committed the lifecycle transition.
             if(message.status==M::confirmed)return {R::confirmed,out.count};
             if(!more)return {R::stopped,out.count};
-            prefer_low=lane==Type::command;
         }
         return {R::budget_exhausted,out.count};
     }
