@@ -712,6 +712,10 @@ void owned_connection_confirmation()
     expect(encrypted_ack&&encrypted_ack->header.type==Type::ack&&encrypted_ack->header.packet_id==1&&
         read_be16(scratch.data())==1,"owner ACK counter handoff");
     std::array<char,normal_outgoing_limit> command_buffer{};
+    const std::array<std::uint8_t,3> audio{0xaa,0xbb,0xcc};
+    using V=VoiceStageStatus;
+    expect(poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::not_ready,
+        "voice waits for owner lifecycle confirmation");
     expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
         TrackedSendStatus::not_ready&&!poll_set.confirm(*handle,2,start+3s)&&
         poll_set.confirm(*handle,1,start+3s),"confirmation lifecycle gates application requests");
@@ -738,6 +742,33 @@ void owned_connection_confirmation()
     const auto second_drain=queue.drain_commands(ready_round.polled.items[0],2,assembled,text,sink,&seen);
     expect(second_drain.status==D::idle&&second_drain.count==1&&
         seen.normal==1&&seen.low==1&&seen.valid,"low drain and no duplicate delivery");
+    // Both authenticated notifications require ACKs. Drain these before
+    // trying to stage another application request or voice packet.
+    expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
+        TrackedSendStatus::busy&&
+        poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::busy,
+        "queued ACKs retain priority");
+    expect(io(start+3s,false,true)==H::progress,"normal notification ACK");
+    const auto normal_ack=open_encrypted_packet(material,Direction::client_to_server,0,receive_peer(),scratch);
+    expect(normal_ack&&normal_ack->header.type==Type::ack&&normal_ack->header.packet_id==2&&
+        normal_ack->size==2&&read_be16(scratch.data())==2,"normal notification ACK wire");
+    expect(io(start+3s,false,true)==H::progress,"low notification ACK");
+    const auto low_ack=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    expect(low_ack&&low_ack->header.type==Type::ack_low&&low_ack->payload.size()==2&&
+        read_be16(low_ack->payload.data())==0,"low notification ACK wire");
+    expect(poll_set.stage_voice(*handle,2,1,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
+        poll_set.stage_voice(*handle,1,2,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
+        poll_set.stage_voice(*handle,1,1,start+3s,static_cast<VoiceCodec>(127),audio)==V::rejected,
+        "voice rejects stale identities and invalid codec");
+    expect(poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::staged&&
+        poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::busy,
+        "voice occupies sole pending slot");
+    expect(io(start+3s,false,true)==H::progress,"voice datagram sent");
+    const auto voice=open_plain_packet(material,Direction::client_to_server,receive_peer());
+    expect(voice&&voice->header.type==Type::voice&&voice->header.packet_id==0&&
+        voice->header.client_id==7&&voice->payload.size()==audio.size()+3&&
+        read_be16(voice->payload.data())==0&&voice->payload[2]==5&&
+        std::equal(audio.begin(),audio.end(),voice->payload.begin()+3),"voice wire through owned connection");
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     const auto request=poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer);

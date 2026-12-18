@@ -17,7 +17,7 @@ struct CommandSessionMessage {
 // The caller MUST establish independent peer trust, negotiate fresh keys,
 // retain the same connected endpoint throughout, and (modern mode) have
 // actually sent clientek using the bootstrap path before begin_trusted.
-// No DNS, initial handshake, voice, or implicit fallback. Legacy cleartext
+// No DNS, initial handshake, inbound voice, or implicit fallback. Legacy cleartext
 // keepalive is explicitly opt-in and never renews authenticated idle.
 // All scratch spans are disjoint; callbacks may not retain/reenter.
 // On failure the owner clears protocol state; caller must close transport
@@ -197,6 +197,22 @@ public:
         if(status==ReceiveStatus::admitted)return R::admitted;
         if(status==ReceiveStatus::authenticated_duplicate)return R::duplicate;
         return R::ignored;
+    }
+    // Caller selects the negotiated codec and checks channel/voice policy.
+    // Success means copied into the sole pending slot, NOT sent on wire.
+    // Give queued ACKs and already staged datagrams priority.
+    [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,std::uint64_t now,
+        VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
+    {
+        using R=VoiceStageStatus;
+        if(!active_||id!=epoch()||!ready())return R::not_ready;
+        if(!observe(id,now))return R::failed;
+        if(acks_.size()||sender_.has_pending())return R::busy;
+        if(!sender_.stage_voice(client_id(),codec,audio,now)){
+            if(!sender_.ready()){abort();return R::failed;}
+            return R::rejected;
+        }
+        return R::staged;
     }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t now,
         std::string_view command,std::span<const CommandField> fields,

@@ -8,6 +8,7 @@ namespace mssv::ts {
 enum class WireSend { accepted, would_block, fatal };
 using WireSendFunction=WireSend(*)(void*,std::span<const std::uint8_t>) noexcept;
 enum class ReliablePoll { idle, wait, sent, blocked, failed };
+enum class VoiceStageStatus { staged,not_ready,busy,rejected,failed };
 
 // Experimental owner for the normal authenticated command lane and outgoing ACKs.
 // The synchronous transport callback must neither reenter nor retain bytes.
@@ -45,6 +46,18 @@ public:
     [[nodiscard]] std::optional<Sequence> sent_ping() const noexcept {return sent_ping_;}
     [[nodiscard]] std::optional<DatagramView> incoming_control(
         std::span<const std::uint8_t> raw) const noexcept {return sender_.incoming_control(raw);}
+    // Explicit normal C2S audio uses the same serialized sender and
+    // pending slot; voice is never inserted into the retransmit queue.
+    [[nodiscard]] bool stage_voice(std::uint16_t client_id,VoiceCodec codec,
+        std::span<const std::uint8_t> audio,std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(now)||has_pending())return false;
+        if(!sender_.stage_voice(client_id,codec,audio)){
+            if(!sender_.ready())reset();
+            return false;
+        }
+        pending_since_=now;return true;
+    }
     [[nodiscard]] bool stage_ping(std::uint16_t client_id,std::uint64_t now) noexcept
     {
         if(!ready()||!observe(now)||has_pending())return false;

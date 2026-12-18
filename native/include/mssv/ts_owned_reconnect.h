@@ -92,6 +92,13 @@ public:
             !valid_time(now))return {};
         last_now_=now;return connection_.take(attempt,now,lane,assembled,text);
     }
+    [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,std::uint64_t attempt,Time now,
+        VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
+    {
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt()||
+            phase()!=ReconnectPhase::connected||!valid_time(now))return VoiceStageStatus::not_ready;
+        last_now_=now;return connection_.stage_voice(attempt,now,codec,audio);
+    }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t attempt,Time now,
         std::string_view command,std::span<const CommandField> fields,std::uint64_t token,
         std::uint64_t timeout,std::span<char> scratch) noexcept

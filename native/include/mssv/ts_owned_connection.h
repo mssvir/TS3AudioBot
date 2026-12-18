@@ -131,6 +131,14 @@ public:
         if(!ms){(void)stop(id);return {SessionGateOutput::failed,0,{}};}
         return driver_.take(session_epoch_,*ms,lane,assembled,text);
     }
+    [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,Time now,
+        VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
+    {
+        if(!id||id!=attempt()||!session_epoch_)return VoiceStageStatus::not_ready;
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
+        return driver_.stage_voice(session_epoch_,*ms,codec,audio);
+    }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,Time now,std::string_view command,
         std::span<const CommandField> fields,std::uint64_t token,std::uint64_t timeout,
         std::span<char> scratch) noexcept

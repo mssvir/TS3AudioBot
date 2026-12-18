@@ -29,7 +29,7 @@ struct UdpOwnedPlan {
 // externally driven initial bootstrap and the post-key command session.
 // Kernel endpoint filtering is NOT peer authentication. External owner
 // must establish independent trust and fresh keys; optional Init1 wire
-// exchange and optional keepalive only, no DNS, key negotiation, voice or reactor here.
+// exchange and optional keepalive, no DNS, inbound voice or reactor here.
 // No internal polling loop or threads; each I/O call handles one datagram.
 // fd() is borrowed solely for readiness registration; never close,
 // reconnect, read or write it externally.
@@ -696,6 +696,14 @@ public:
         case CommandSessionInput::failed:(void)close(id);return R::failed;
         }
         (void)close(id);return R::failed;
+    }
+    [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,std::uint64_t now,
+        VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
+    {
+        if(!matches(id))return VoiceStageStatus::not_ready;
+        const auto result=session_.stage_voice(id,now,codec,audio);
+        if(!session_.active())socket_.close();
+        return result;
     }
     [[nodiscard]] TrackedSendResult request(std::uint64_t id,std::uint64_t now,
         std::string_view command,std::span<const CommandField> fields,
