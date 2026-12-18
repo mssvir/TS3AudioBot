@@ -121,9 +121,12 @@ int main(int argc,char** argv)
         std::puts("Usage: mssv_native_session_probe <numeric IPv4> <port>\n"
             "Private stdin, nine LF-terminated lines: official identity, pinned hex point, "
             "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
-            "Login only; never sends voice.");return 0;
+            "Login only; never sends voice.\n"
+            "Optional --guest-login-only: read only the hex pin on stdin; generate an ephemeral identity; "
+            "request the server-selected default channel without passwords. No retries.");return 0;
     }
-    if(argc!=3)return 2;
+    const bool guest=argc==4&&std::string_view(argv[3])=="--guest-login-only";
+    if(argc!=3&&!guest)return 2;
     const std::string_view port=argv[2];
     unsigned number=0;
     const auto parsed=std::from_chars(port.data(),port.data()+port.size(),number);
@@ -131,6 +134,33 @@ int main(int argc,char** argv)
     if(parsed.ec!=std::errc{}||parsed.ptr!=port.data()+port.size()||!number||number>65535||
         inet_pton(AF_INET,argv[1],&endpoint.sin_addr)!=1||!modern_key_available())return 2;
     endpoint.sin_port=htons(static_cast<std::uint16_t>(number));
+    if(guest){
+        // Public, coherent version tuple from the managed repository's
+        // TSLib/Generated/TsVersion.gen.cs (VER_LIN_3_5_3).
+        // No privileged credentials or channel selection. One guest attempt.
+        PrivateLine<130> pin_line;
+        const auto pin_text=pin_line.read();
+        Identity identity;IdentityOffsets offsets{};PublicPoint pin{};ClientUid uid{};
+        if(!pin_text||!decode_pin(*pin_text,pin)||!identity.generate()||
+            identity.improve_security(offsets,8,Identity::max_security_attempts).status!=SecuritySearchStatus::reached||
+            !identity.uid(uid)){
+            std::puts("probe_guest_identity_failed");return 2;
+        }
+        ClientInitFields fields{};
+        fields.nickname="MSSV-Native-Login-Probe";
+        fields.version="3.5.3 [Build: 1587971024]";
+        fields.platform="Linux";
+        fields.version_sign="59chu1YQ1W4DdVj+yJOVmwhJK7s9p9FatqIjQRxEDmIb0CcDDO/K8CrbVnBHbD67/cExJbC3PjC/o/n0pDbiCg==";
+        fields.key_offset=offsets.valid;fields.hwid={uid.data(),uid.size()};
+        PrivateLine<normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> init;
+        const auto size=build_clientinit_command(fields,init.bytes);
+        OPENSSL_cleanse(uid.data(),uid.size());
+        if(!size){std::puts("probe_clientinit_invalid");return 2;}
+        const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())return 2;
+        return run(endpoint,identity,pin,{init.bytes.data(),*size},static_cast<std::uint32_t>(unix_seconds));
+    }
     PrivateLine<512> identity_line;
     PrivateLine<130> pin_line;
     PrivateLine<128> nickname,version,platform;
