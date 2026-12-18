@@ -18,6 +18,8 @@ During playback the client periodically queries its own client record over the a
 
 When `MSSV_FFMPEG_EXECUTABLE` points to FFmpeg, the loopback tests launch the built client with a synthetic identity and WAV file. A local peer confirms the session, decodes the Opus datagrams and checks that the client exits successfully. A sustained fixture checks 32 seconds of playback with authenticated probes on a quiet peer.
 
+On the voice server host, an administrator can use `mssv_native_local_server_key <port>` to observe the public point presented by the local voice listener. The observer connects only to `127.0.0.1`, prints the candidate point on stdout and stops before session activation. Use an authenticated administration session and confirm which process owns that UDP port before using the observation as an independent pin for a remote client. The observer does not update a pin store. A changing point requires a separate server authentication configuration.
+
 ## Build status
 
 ![Build and Release](https://img.shields.io/github/actions/workflow/status/scheissegalo/KBTS3AudioBot/dotnet.yml?branch=master&label=Build)

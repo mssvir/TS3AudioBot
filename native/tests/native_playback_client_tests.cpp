@@ -17,6 +17,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -132,7 +133,7 @@ struct LoopbackPeer {
             Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},payload,wire));
     }
 
-    void negotiate(Identity& server,const PublicPoint& client_point,CryptoMaterial& material)
+    std::pair<InitAlpha,InitAlpha> offer_key(Identity& server,bool modern=false)
     {
         (void)init_step(0);
         std::array<std::uint8_t,21> echo{};
@@ -161,10 +162,24 @@ struct LoopbackPeer {
         const auto omega_size=server.public_base64(omega);
         expect(omega_size&&EVP_EncodeBlock(a64.data(),alpha.data(),alpha.size())==16&&
             EVP_EncodeBlock(b64.data(),beta.data(),beta.size())==16,"encode synthetic negotiation");
-        const auto fields=std::string("initivexpand alpha=")+reinterpret_cast<const char*>(a64.data())+
-            " beta="+reinterpret_cast<const char*>(b64.data())+" omega="+std::string(omega.data(),*omega_size);
+        std::string fields;
+        if(modern){
+            // The local observer stops before any license or proof validation.
+            const std::string beta54(72,'A');
+            fields="initivexpand2 beta="+beta54+" omega="+std::string(omega.data(),*omega_size)+
+                " license=AA== proof=AA==";
+        }else{
+            fields=std::string("initivexpand alpha=")+reinterpret_cast<const char*>(a64.data())+
+                " beta="+reinterpret_cast<const char*>(b64.data())+" omega="+std::string(omega.data(),*omega_size);
+        }
         send(seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
             {reinterpret_cast<const std::uint8_t*>(fields.data()),fields.size()},wire));
+        return {alpha,beta};
+    }
+
+    void negotiate(Identity& server,const PublicPoint& client_point,CryptoMaterial& material)
+    {
+        const auto [alpha,beta]=offer_key(server);
         const auto ack=open_bootstrap_packet(Direction::client_to_server,receive(),scratch);
         expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==0&&ack->size==2&&
             read_be16(scratch.data())==0,"native client negotiation ACK");
@@ -173,6 +188,53 @@ struct LoopbackPeer {
             "derive synthetic peer session keys");
     }
 };
+
+std::string hex_point(const PublicPoint& point)
+{
+    constexpr std::string_view digits="0123456789abcdef";
+    std::string hex;
+    hex.reserve(point.size()*2);
+    for(const auto byte:point){
+        hex+=digits[byte>>4];
+        hex+=digits[byte&15];
+    }
+    return hex;
+}
+
+void verify_key_observation(const char* observer,bool modern)
+{
+    LoopbackPeer peer;
+    Identity server;
+    PublicPoint pin{};
+    std::array<std::uint8_t,32> scalar{};
+    scalar.back()=2;
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"synthetic server key for observer");
+    const auto port=std::to_string(ntohs(peer.local.sin_port));
+    const char* args[]={port.c_str()};
+    mssv_process_session* raw=nullptr;
+    expect(mssv_session_open(observer,args,std::size(args),&raw,nullptr,nullptr)==MSSV_SESSION_STARTED,
+        "spawn local server key observer");
+    const std::unique_ptr<mssv_process_session,decltype(&mssv_session_destroy)> process(raw,mssv_session_destroy);
+    const Fd output{mssv_session_take_stdout(raw)};
+    expect(output.value>=0,"take local key observer stdout");
+    (void)peer.offer_key(server,modern);
+    pollfd ready{output.value,POLLIN,0};
+    expect(poll(&ready,1,2500)==1&&(ready.revents&POLLIN),"observer prints the public point");
+    std::array<char,256> result{};
+    const auto size=read(output.value,result.data(),result.size());
+    expect(size>0&&std::string_view(result.data(),static_cast<std::size_t>(size))==hex_point(pin)+"\n",
+        "observer exports only the expected public point");
+    const auto deadline=std::chrono::steady_clock::now()+2s;
+    int status=0;
+    while((status=mssv_session_poll_exit(raw))==0&&std::chrono::steady_clock::now()<deadline)
+        std::this_thread::sleep_for(10ms);
+    int kind=0,code=0;
+    expect(status==1&&mssv_session_exit_result(raw,&kind,&code)==1&&kind==MSSV_SESSION_EXIT_CODE&&code==0,
+        "public key observer exits before session activation");
+    pollfd socket{peer.fd.value,POLLIN,0};
+    expect(poll(&socket,1,0)==0,"observer never acknowledges negotiation or starts a session");
+    expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"observer fixture cleanup");
+}
 
 void verify_playback(const char* client_exe,const char* ffmpeg,bool sustained)
 {
@@ -205,11 +267,7 @@ void verify_playback(const char* client_exe,const char* ffmpeg,bool sustained)
         expect(size.has_value(),"encode synthetic client identity");
         std::string config(secret.data(),*size);
         config+='\n';
-        for(const auto byte:pin){
-            constexpr std::string_view digits="0123456789abcdef";
-            config+=digits[byte>>4];
-            config+=digits[byte&15];
-        }
+        config+=hex_point(pin);
         config+='\n';
         config+=clientinit;
         config+='\n';
@@ -308,6 +366,12 @@ int main(int argc,char** argv)
     const bool sustained=argc==4&&std::string_view(argv[3])=="--sustain";
     if((argc!=3&&!sustained)||std::signal(SIGPIPE,SIG_IGN)==SIG_ERR) return 2;
     try {
+        if(argc==3&&std::string_view(argv[2])=="--observe-key"){
+            verify_key_observation(argv[1],false);
+            verify_key_observation(argv[1],true);
+            std::cout<<"local observer: legacy and modern public point captured without session activation\n";
+            return 0;
+        }
         verify_playback(argv[1],argv[2],sustained);
         std::cout<<"native executable: confirmed UDP session, "
             <<(sustained?"1600 stereo Opus packets over 32 seconds with authenticated probes":"20 stereo Opus packets")
