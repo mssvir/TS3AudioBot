@@ -12,18 +12,19 @@ void fragmented()
     A a(Type::command);
     std::array<std::uint8_t,2> x{1,2}, y{3,4}, z{5,6};
     std::array<std::uint8_t,6> out{};
-    expect(a.insert(h(2,0x10),0,z).ack && a.take(out).state==A::Output::wait,"end first");
+    expect(!a.actionable()&&a.insert(h(2,0x10),0,z).ack&&!a.actionable()&&
+        a.take(out).state==A::Output::wait,"end first");
     expect(a.insert(h(0,0x50),0,x).state==A::Input::accepted,"first compressed");
-    expect(a.take(out).state==A::Output::wait,"hole");
+    expect(!a.actionable()&&a.take(out).state==A::Output::wait,"hole");
     expect(a.insert(h(1),1,y).state==A::Input::invalid,"wrong generation");
-    expect(a.insert(h(1),0,y).ack,"middle");
+    expect(a.insert(h(1),0,y).ack&&a.actionable(),"middle");
     expect(a.insert(h(1),0,z).state==A::Input::duplicate,"duplicate");
     auto m=a.take(std::span{out}.first(5));
     expect(m.state==A::Output::insufficient_space && m.size==6 && a.occupied()==3,"atomic small buffer");
     m=a.take(out);
     expect(m.state==A::Output::ready && m.compressed && m.header.flags==0x50 &&
         m.header.packet_id==0 && m.generation==0 && out==std::array<std::uint8_t,6>{1,2,3,4,5,6},"joined");
-    expect(a.occupied()==0 && a.window().base()==3,"drained");
+    expect(a.occupied()==0&&!a.actionable()&&a.window().base()==3,"drained");
     expect(a.insert(h(1),0,y).state==A::Input::old,"old ACK");
     expect(a.insert(h(3),0,x).ack && a.take(out).size==2,"standalone command");
     expect(!a.insert({4,0,Type::command_low,0},0,x).ack,"wrong lane");
@@ -38,7 +39,8 @@ void bounded()
     std::array<std::uint8_t,128> out{};
     for (unsigned i=0;i<128;++i)
         expect(a.insert(h(static_cast<std::uint16_t>(i), i==0?0x10:0),0,x).ack,"fill");
-    expect(a.take(out).state==A::Output::failed && a.occupied()==128,"missing end bounded failure");
+    expect(a.actionable()&&a.take(out).state==A::Output::failed&&a.occupied()==128,
+        "missing end bounded failure");
     expect(!a.insert(h(128,0x10),0,x).ack,"outside");
     a.reset();
     expect(a.take(out).state==A::Output::wait && a.window().base()==0,"reset");

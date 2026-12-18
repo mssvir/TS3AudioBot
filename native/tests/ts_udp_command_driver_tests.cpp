@@ -655,15 +655,26 @@ void owned_connection_confirmation()
     n=seal_encrypted_packet(material,Direction::server_to_client,Header{1,0,Type::command,0},Sequence{1,0},
         {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},wire);
     expect(n.has_value(),"owner confirmation wire");send_peer(std::span{wire}.first(*n));
-    const auto received=owner.service_io(1,start+3s,true,false,raw,scratch);
+    const auto before_retry=start+3s-1ms;
+    const auto received=owner.service_io(1,before_retry,true,false,raw,scratch);
     expect(received.step==H::progress&&received.input==I::admitted&&!owner.ready(),"owner queued confirmation");
+    const auto command_round=queue.wait(before_retry,100);
+    expect(!command_round.error&&command_round.count==1&&
+        command_round.items[0].plan.transport&&command_round.items[0].plan.transport->normal_command&&
+        !command_round.items[0].plan.transport->low_command,"ordered confirmation wakes owner");
+    const auto dispatch=queue.dispatch_one(command_round.items[0],before_retry,3,raw,scratch);
+    expect(dispatch.connection.kind==ConnectionDispatchKind::command&&
+        dispatch.connection.normal_command&&!dispatch.connection.low_command&&
+        !dispatch.connection.io&&dispatch.admission==Queue::WorkAdmission::not_requested,
+        "queued command dispatched without new socket receive");
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};
     expect(poll_set.take(*handle,2,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
         poll_set.take(*handle,1,2,start+3s,Type::command,assembled,text).status==SessionGateOutput::invalid&&
         !owner.ready(),"stale application identities cannot consume confirmation");
     expect(poll_set.take(*handle,1,1,start+3s,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
-        owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected,
+        owner.ready()&&owner.plan(1,start+3s)->phase==OwnedConnectionPhase::connected&&
+        !owner.plan(1,start+3s)->normal_command,
         "owner confirms only after authenticated ordered initserver");
     // The peer has not ACKed clientinit. At exactly +1000 ms the
     // reliable sender must retry its original ciphertext before the new ACK.

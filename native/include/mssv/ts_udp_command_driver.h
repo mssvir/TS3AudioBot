@@ -649,6 +649,8 @@ public:
     // Do not register POLLOUT unconditionally for a UDP socket.
     [[nodiscard]] bool read_interest(std::uint64_t id) const noexcept
     {return matches(id)&&session_.read_interest();}
+    [[nodiscard]] bool command_actionable(std::uint64_t id,Type lane) const noexcept
+    {return matches(id)&&session_.command_actionable(lane);}
     [[nodiscard]] bool check_session_time(std::uint64_t id,std::uint64_t now) noexcept
     {
         if(!matches(id))return false;

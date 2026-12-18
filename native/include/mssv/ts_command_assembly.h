@@ -64,6 +64,18 @@ public:
         return queue_.insert(header.packet_id, packet) == Queue::Status::accepted
             ? Received{Input::accepted, true} : Received{Input::invalid, false};
     }
+    // A complete contiguous message, or an irrecoverably full lane,
+    // needs owner attention. A hole or unfinished prefix must not spin.
+    [[nodiscard]] bool actionable() const noexcept
+    {
+        for(std::size_t i=0;i<queue_.count();++i){
+            const auto* f=queue_.peek(i);
+            if(!f)break;
+            if((i==0&&!f->header.has(Flag::fragmented))||
+                (i!=0&&f->header.has(Flag::fragmented)))return true;
+        }
+        return queue_.occupied()==window_size;
+    }
     // Scan only contiguous items, then copy and consume atomically with
     // respect to an insufficient caller buffer. No allocation, no I/O.
     [[nodiscard]] Message take(std::span<std::uint8_t> output) noexcept

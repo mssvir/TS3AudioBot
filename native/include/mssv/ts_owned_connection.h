@@ -11,6 +11,7 @@ struct OwnedConnectionPlan {
     OwnedConnectionPhase phase=OwnedConnectionPhase::bootstrap;
     bool read_interest=false,write_interest=false,needs_work=false;
     std::optional<InitState::Time> deadline;
+    bool normal_command=false,low_command=false;
 };
 struct OwnedConnectionIo {
     OwnedHandshakeStep step=OwnedHandshakeStep::waiting;
@@ -74,6 +75,8 @@ public:
         if(!p)return std::nullopt;
         out.read_interest=driver_.read_interest(session_epoch_);out.write_interest=p->write_interest;
         if(p->deadline_ms)out.deadline=time(*p->deadline_ms);
+        out.normal_command=driver_.command_actionable(session_epoch_,Type::command);
+        out.low_command=driver_.command_actionable(session_epoch_,Type::command_low);
         return out;
     }
     [[nodiscard]] OwnedConnectionIo service_io(std::uint64_t id,Time now,

@@ -33,6 +33,8 @@ public:
     // Leave queued transition ACKs and initserver on the socket until
     // encrypted clientinit has actually been accepted by the transport.
     [[nodiscard]] bool read_interest() const noexcept {return active_&&!init_pending_;}
+    [[nodiscard]] bool command_actionable(Type lane) const noexcept
+    {return read_interest()&&gate_.command_actionable(lane);}
     [[nodiscard]] std::uint64_t epoch() const noexcept {return gate_.epoch();}
     [[nodiscard]] bool ready() const noexcept {return active_&&gate_.application_ready();}
     [[nodiscard]] std::uint16_t client_id() const noexcept {return gate_.client_id();}

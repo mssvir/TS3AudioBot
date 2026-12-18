@@ -17,11 +17,12 @@ struct ConnectionPollItem {
     short revents=0;
 };
 enum class ConnectionDispatchKind {
-    stale,invalid,idle,recover,report_failure,confirm,retry,work,transport_error,io
+    stale,invalid,idle,recover,report_failure,confirm,retry,work,transport_error,io,command
 };
 struct ConnectionDispatch {
     ConnectionDispatchKind kind=ConnectionDispatchKind::idle;
     std::optional<OwnedConnectionIo> io;
+    bool normal_command=false,low_command=false;
 };
 // Shared bounded Linux poll set. All attachments are borrowed and must
 // outlive registration. Serialize attach/detach, wait and subsequent
@@ -150,6 +151,11 @@ public:
         const bool write=captured.write_interest&&t.write_interest&&(item.revents&POLLOUT);
         const bool due=t.deadline&&now>=*t.deadline;
         if(!due&&t.needs_work)return {K::work,{}};
+        // Ready ordered commands need no additional socket input. Preserve
+        // hard deadlines and error handling; owner drains at most its
+        // bounded budget per round before allowing new ordinary I/O.
+        if(!due&&(t.normal_command||t.low_command))
+            return {K::command,{},t.normal_command,t.low_command};
         if(!due&&!read&&!write)return {K::idle,{}};
         const auto result=bot->service_io(p.epoch,t.attempt,now,read,write,raw,scratch);
         return {K::io,result};
@@ -217,7 +223,7 @@ public:
             if(p.retry_deadline_ms)clamp_ms(*p.retry_deadline_ms>now_ms?*p.retry_deadline_ms-now_ms:0);
             if(p.transport){
                 const auto& t=*p.transport;
-                if(t.needs_work&&work_admission)timeout=0;
+                if((t.needs_work&&work_admission)||t.normal_command||t.low_command)timeout=0;
                 if(t.deadline){
                     if(*t.deadline<=now)timeout=0;
                     else {

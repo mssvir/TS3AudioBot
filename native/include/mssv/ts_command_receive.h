@@ -46,6 +46,11 @@ public:
         receiver_.reset();normal_.reset();low_.reset();failed_=false;
     }
     [[nodiscard]] bool ready() const noexcept {return receiver_.ready()&&!failed_;}
+    [[nodiscard]] bool command_actionable(Type type) const noexcept
+    {
+        return ready()&&(type==Type::command?normal_.actionable():
+            type==Type::command_low&&low_.actionable());
+    }
     [[nodiscard]] CommandReceiveInput receive(std::span<const std::uint8_t> raw,
         std::span<std::uint8_t> scratch) noexcept
     {

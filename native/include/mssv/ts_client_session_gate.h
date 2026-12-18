@@ -25,6 +25,8 @@ public:
     }
     [[nodiscard]] std::uint16_t client_id() const noexcept {return lifecycle_.client_id();}
     [[nodiscard]] bool application_ready() const noexcept {return lifecycle_.application_ready();}
+    [[nodiscard]] bool command_actionable(Type lane) const noexcept
+    {return receive_phase()&&receiver_.command_actionable(lane);}
     [[nodiscard]] std::optional<std::uint64_t> begin(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline) noexcept
     {
