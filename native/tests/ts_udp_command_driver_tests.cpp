@@ -1894,7 +1894,7 @@ void modern_transport_handoff()
     expect(ack_size.has_value(),"session ACK fixture");reply(std::span{raw}.first(*ack_size));
     expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&!driver.ready(),
         "same header ID still available to authenticated ACK replay lane");
-    const std::string_view confirm="initserver aclid=7";
+    const std::string_view confirm="initserver aclid=7 virtualserver_welcomemessage";
     const auto confirm_size=seal_encrypted_packet(server,Direction::server_to_client,
         Header{0,0,Type::command,0},Sequence{0,0},
         {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},raw);

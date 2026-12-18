@@ -346,6 +346,19 @@ void client_lifecycle()
     const auto init=parse_initserver(R"(initserver aclid=65535 pv=123 virtualserver_version=3.13.7 virtualserver_platform=Linux future=x)");
     expect(init&&init->client_id==65535&&init->protocol_version==123&&
         init->server_platform=="Linux","initserver identity fields");
+    const std::string_view teaspeak="initserver virtualserver_welcomemessage aclid=7 virtualserver_platform=Linux";
+    ParsedCommandText bare{};
+    const auto from_teaspeak=parse_initserver(teaspeak);
+    expect(classify_incoming_command(teaspeak,bare).notification==NotificationKind::InitServer&&
+        bare.field_count==3&&bare.fields[0].key=="virtualserver_welcomemessage"&&
+        bare.fields[0].value.empty()&&from_teaspeak&&from_teaspeak->client_id==7,
+        "TeaSpeak bare initserver fields are empty values");
+    expect(!parse_initserver("initserver aclid virtualserver_welcomemessage")&&
+        !parse_initserver("initserver aclid=7 aclid")&&
+        !parse_initserver("initserver aclid=7 virtualserver_welcomemessage virtualserver_welcomemessage=hi")&&
+        !parse_command_text("clientinit client_nickname",CommandTextKind::named,bare)&&
+        !parse_command_text("notifyclientupdated clid=7 client_nickname",CommandTextKind::named,bare),
+        "required values and duplicate fields remain strict");
     std::string long_init="initserver aclid=7";
     for(unsigned i=0;i<70;++i)long_init+=" x"+std::to_string(i)+"=v";
     expect(parse_initserver(long_init)&&parse_initserver(long_init)->client_id==7,

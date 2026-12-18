@@ -263,8 +263,9 @@ inline bool escaped_value(std::string_view value) noexcept
 // use unescape_command_value for individual values. Preserve row/field
 // order and explicit empties; no implicit first-row field propagation.
 // Spaces around rows are accepted; empty rows, duplicate keys within a
-// row, malformed escapes and bare parameters are rejected. Named options
-// are accepted only at the end of the last row, not in responses.
+// row and malformed escapes are rejected. TeaSpeak can omit the equals sign
+// for empty fields in initserver; other commands still require an equals sign.
+// Named options are accepted only at the end of the last row, not in responses.
 // A name-only command or empty response has zero rows. On failure out is
 // cleared; the original input must remain alive and unchanged on success.
 [[nodiscard]] inline bool parse_command_text(std::string_view text,
@@ -287,8 +288,8 @@ inline bool escaped_value(std::string_view value) noexcept
         text=end==std::string_view::npos?std::string_view{}:text.substr(end+1);
         command_detail::skip_spaces(text);
     }
-    const auto row_limit=kind==CommandTextKind::named&&parsed.name=="initserver"?
-        initserver_field_limit:command_field_limit;
+    const bool initserver=kind==CommandTextKind::named&&parsed.name=="initserver";
+    const auto row_limit=initserver?initserver_field_limit:command_field_limit;
     while(!text.empty()){
         if(parsed.row_count==parsed.rows.size())return reject(CommandTextIssue::row_count);
         const auto pipe=text.find('|');
@@ -316,9 +317,9 @@ inline bool escaped_value(std::string_view value) noexcept
             if(parsed.field_count==parsed.fields.size())return reject(CommandTextIssue::field_count);
             if(parsed.field_count-first==row_limit)return reject(CommandTextIssue::row_field_count);
             const auto equal=token.find('=');
-            if(equal==std::string_view::npos)return reject(CommandTextIssue::bare_field);
+            if(equal==std::string_view::npos&&!initserver)return reject(CommandTextIssue::bare_field);
             const auto key=token.substr(0,equal);
-            const auto value=token.substr(equal+1);
+            const auto value=equal==std::string_view::npos?std::string_view{}:token.substr(equal+1);
             // The managed ClientInfo response has this exact mixed-case
             // key. Do not relax outgoing names or arbitrary incoming keys.
             const bool known_response_key=kind==CommandTextKind::response&&
