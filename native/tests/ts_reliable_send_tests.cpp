@@ -451,6 +451,71 @@ void fragmented_bootstrap_handoff()
         ack->header.client_id==7&&read_be16(scratch.data())==count,"ACK count continued");
     expect(session.close(1),"session closed");
 }
+
+// Synthetic encrypted server messages: no socket or real credentials.
+// Exercise the same session owner as the CLI, including full-size fields,
+// compression, fragment ordering and failure reporting.
+void authenticated_initserver_matrix()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    std::string wide="initserver aclid=7 pv=3";
+    for(unsigned i=0;i<70;++i)wide+=" x"+std::to_string(i)+"=value";
+    wide.push_back('\0');
+    const auto check=[&](std::string_view value,bool compress,bool split,
+        SessionCommandIssue issue){
+        std::array<char,64> body{};
+        ClientCommandSession<2,8> session(body);
+        CryptoMaterial server;
+        expect(server.initialize(alpha,beta,shared)&&
+            session.begin_trusted(ClientHandshakeMode::modern,0,100,alpha,beta,shared,
+                "clientinit client_nickname=bot",2)==1,"matrix setup");
+        MockWire transport;
+        expect(session.poll(1,1,MockWire::send,&transport)==P::sent,"matrix init committed");
+        std::array<std::uint8_t,normal_outgoing_limit> raw{},scratch{};
+        std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{},packed{};
+        std::array<std::uint8_t,command_text_limit> text{};
+        std::span<const std::uint8_t> payload(reinterpret_cast<const std::uint8_t*>(value.data()),value.size());
+        if(compress){
+            const auto result=QuickLzEncoder::encode(payload,packed);
+            expect(result.status==QuickLzEncoder::Status::ok,"matrix compression");
+            payload=std::span{packed}.first(result.size);
+        }
+        const auto send=[&](std::uint16_t id,std::uint8_t flags,std::span<const std::uint8_t> bytes){
+            const auto n=seal_encrypted_packet(server,Direction::server_to_client,
+                Header{id,0,Type::command,flags},Sequence{id,0},bytes,raw);
+            expect(n.has_value(),"matrix authenticated fixture");
+            return session.receive(1,2,std::span{raw}.first(*n),scratch);
+        };
+        const auto compressed=compress?static_cast<std::uint8_t>(Flag::compressed):std::uint8_t{0};
+        const auto fragment=static_cast<std::uint8_t>(Flag::fragmented);
+        if(split){
+            const auto half=payload.size()/2;
+            expect(half>0&&half<=CommandAssembly::fragment_capacity&&
+                payload.size()-half<=CommandAssembly::fragment_capacity,"fixture size");
+            expect(send(3,fragment,payload.subspan(half))==I::admitted,"out of order last");
+            expect(session.take(1,2,Type::command,assembled,text).status==O::wait&&
+                !session.ready(),"no confirmation across hole");
+            expect(send(2,static_cast<std::uint8_t>(compressed|fragment),payload.first(half))==I::admitted,
+                "first fragment admitted");
+        }else expect(send(2,compressed,payload)==I::admitted,"single fragment admitted");
+        const auto result=session.take(1,2,Type::command,assembled,text);
+        if(issue==SessionCommandIssue::none){
+            expect(result.status==O::confirmed&&session.ready()&&result.size==value.size()-1,
+                "authenticated initserver normalized and confirmed");
+            expect(session.close(1),"matrix close");
+        }else expect(result.status==O::failed&&result.issue==issue&&!session.active(),
+            "malformed command rejected with bounded diagnostic");
+    };
+    check(wide,false,true,SessionCommandIssue::none);
+    check(wide,true,true,SessionCommandIssue::none);
+    check(std::string_view("initserver aclid=7\0\0",20),false,false,SessionCommandIssue::receive_decode);
+    check(std::string_view("initserver aclid=\0" "7",19),false,false,SessionCommandIssue::receive_decode);
+    check("initserver aclid=0",false,false,SessionCommandIssue::initserver_fields);
+    check("initserver aclid=7 aclid=8",false,false,SessionCommandIssue::lexical);
 }
-int main(){try{fragmented_bootstrap_handoff();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{authenticated_initserver_matrix();fragmented_bootstrap_handoff();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
