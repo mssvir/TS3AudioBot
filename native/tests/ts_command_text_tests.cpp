@@ -808,6 +808,52 @@ void channel_snapshot()
         !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
         "mixed-case exception scoped to exact response key");
 }
+void clientinfo_response_lane()
+{
+    using R=ResponseInput;
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const std::string_view info=
+        "notifyclientinfo clid=7 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_away_message";
+    const std::array<CommandField,1> fields{{{"clid","7"}}};
+    std::array<char,256> body{},wire{};
+    CommandResponse lane(body);
+    expect(lane.receive(info,0).kind==R::unrelated,"unsolicited clientinfo is unrelated");
+    const auto request=lane.prepare("clientinfo",fields,7,0,100,wire);
+    expect(request&&request->request.code==1&&lane.receive(info,0).kind==R::unrelated&&
+        lane.mark_admitted(),"only an admitted clientinfo query can take a notification row");
+    expect(lane.receive("notifyclientinfo clid=8 cid=42",1).kind==R::unrelated&&
+        lane.receive("notifyclientinfo clid=7 cid=42 return_code=1",1).kind==R::unrelated&&
+        lane.receive("notifyclientinfo clid=7 cid=42|clid=8",1).kind==R::unrelated,
+        "ignore other clients, unexpected tags and multirow notifications");
+    const auto partial=lane.receive(info,2);
+    expect(partial.kind==R::body&&!partial.request&&partial.body.empty(),
+        "notification alone never completes the request");
+    const auto done=lane.receive("error id=0 msg=ok return_code=1",3);
+    expect(verify_self_channel_snapshot(done,7,42,uid)&&
+        !verify_self_channel_snapshot(done,7,43,uid)&&
+        !verify_self_channel_snapshot(done,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB="),
+        "TeaSpeak row and tagged completion still require the expected channel and UID");
+    expect(lane.receive(info,4).kind==R::unrelated,"late clientinfo cannot start another response");
+
+    expect(lane.prepare("clientinfo",fields,8,4,100,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive(info,5).kind==R::body,"second clientinfo query");
+    const auto wrong_code=lane.receive("error id=0 msg=ok return_code=1",6);
+    expect(wrong_code.kind==R::desynchronized&&wrong_code.body.empty(),
+        "wrong terminal code cannot verify a TeaSpeak row");
+
+    (void)lane.reset_disconnected();
+    expect(lane.prepare("clientinfo",fields,9,0,100,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive(info,1).kind==R::body&&
+        lane.receive("clid=7 cid=42",2).kind==R::desynchronized,
+        "multiple candidate rows fail closed");
+
+    (void)lane.reset_disconnected();
+    expect(lane.prepare("clientinfo",fields,10,0,100,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive(info,1).kind==R::body,"stage a row followed by server rejection");
+    const auto denied=lane.receive("error id=1 msg=denied return_code=1",2);
+    expect(denied.kind==R::completed&&denied.body.empty()&&
+        !verify_self_channel_snapshot(denied,10,42,uid),"server rejection discards the row");
+}
 void clientinfo_notification_shape()
 {
     const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
@@ -862,5 +908,5 @@ void channel_playback_guard()
     expect(!guard.permits(6)&&!guard.begin(6,7,42,7,uid),"closed epoch cannot be reused");
 }
 }
-int main(){try{clientinfo_notification_shape();channel_playback_guard();channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+int main(){try{clientinfo_response_lane();clientinfo_notification_shape();channel_playback_guard();channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

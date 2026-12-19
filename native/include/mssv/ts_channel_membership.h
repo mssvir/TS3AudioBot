@@ -8,6 +8,7 @@ namespace mssv::ts {
 // Point-in-time membership evidence, not a permission grant or durable
 // authorization. The owner must use the authenticated ordered response
 // to its own clientinfo request, with the same epoch and request token.
+// A TeaSpeak notification row must first be correlated by the response lane.
 // It must separately stop audio on channel changes/disconnects.
 // Stable diagnostic numbers; never return field contents or identifiers.
 enum class ChannelSnapshotIssue : std::uint8_t {

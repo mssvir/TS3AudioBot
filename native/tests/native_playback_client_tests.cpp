@@ -435,14 +435,19 @@ void verify_guarded_playback(const char* client_exe,const char* ffmpeg,GuardCase
         send_command(2,"notifyclientmoved clid=7 ctid=43");
     }else{
         if(test==GuardCase::wrong_uid)uid[0]=uid[0]=='A'?'B':'A';
-        // Escape the UID using the same public command serializer, then
-        // remove the artificial name to form an unnamed response record.
         std::array<char,256> body{};
-        const std::array<CommandField,2> fields{{{"cid",test==GuardCase::wrong_channel?"43":"42"},
+        const std::array<CommandField,3> fields{{{"clid","7"},{"cid",test==GuardCase::wrong_channel?"43":"42"},
             {"client_unique_identifier",std::string_view(uid.data(),uid.size())}}};
-        const auto size=build_command_text("body",fields,body);
+        const bool teaspeak=test==GuardCase::correct;
+        const auto size=build_command_text(teaspeak?"notifyclientinfo":"body",fields,body);
         expect(size&&*size>5,"serialize guarded snapshot body");
-        send_command(2,std::string_view(body.data()+5,*size-5));
+        const std::string_view row(body.data(),*size);
+        if(teaspeak){
+            const std::string notification=std::string(row)+" client_away_message";
+            send_command(2,notification);
+        }else{
+            send_command(2,row.substr(5));
+        }
         receive_ack(2);
         quiet();
         send_command(3,"error id=0 msg=ok return_code=1");
