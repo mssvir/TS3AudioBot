@@ -16,6 +16,7 @@ public:
     using Connection=NativeHttpReadConnection<BodyCapacity>;
     using Time=typename Connection::Time;
     using Duration=std::chrono::milliseconds;
+    static constexpr std::size_t max_poll_fds=Capacity+1;
     struct Round {
         std::array<pollfd,Capacity+1> fds{};
         std::array<std::size_t,Capacity+1> slots{};

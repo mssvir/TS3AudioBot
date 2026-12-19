@@ -230,6 +230,19 @@ service owner can combine HTTP and existing UDP/worker/media readiness
 in one wait. The owner must use the pool's clamped timeout, dispatch only
 a successful round after control handling, and supply actual token/rights
 providers. No production listener, proxy or daemon is configured.
+The local pool and auxiliary wait source 73ce5c26eb54aede5dc0bf566f8539a6c316b67c
+passed 28 selected CTests and eight Python tests in private run 50527552943.
+
+NativeServicePoll now composes RuntimePoll and NativeHttpLocalPool in a
+two-phase owner-thread wait. It clamps the wait to HTTP deadlines, refuses
+overlapping rounds and suppresses HTTP dispatch on control/error. The owner
+must apply returned UDP/worker policy before consuming the single pending
+HTTP round with fresh time and metadata, or explicitly discard it.
+The shared connection driver fixture combines actual UDP readiness, a
+media pipe and an AF_UNIX listener in the same wait, then exercises
+control priority and an authorized HTTP response. This is a local
+integration fixture, not a fully owned service or live concurrent
+audio/HTTP load benchmark. No daemon or production listener is configured.
 
 ## Implementation and verification sequence
 

@@ -10,6 +10,7 @@
 #include "mssv/native_http_read_response.h"
 #include "mssv/native_http_read_connection.h"
 #include "mssv/native_http_local_pool.h"
+#include "mssv/native_service_poll.h"
 #include <sys/un.h>
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
@@ -2267,13 +2268,40 @@ void shared_connection_poll_set()
     } media_sink;
     using MediaReactor=mssv::PlaybackReactor<MediaFixture,1>;
     MediaReactor playback;
-    RuntimePoll<Queue,MediaReactor> runtime;
     const auto media_token=playback.attach(media,media_sink);
     expect(media_token&&playback.run_ready(0)&&media.ticks==1&&
         !playback.interest(*media_token)->immediate,"runtime registers decoder read interest");
     const char media_byte='m';
     expect(write(media_write.fd,&media_byte,1)==1,"runtime media wake");
-    const auto iteration=runtime.run_once(queue,playback,0,100,3,raw,scratch);
+    using HttpPool=NativeHttpLocalPool<2,1024>;
+    HttpPool http;
+    Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0)};
+    expect(listener.fd>=0,"unified HTTP listener");
+    sockaddr_un local{};local.sun_family=AF_UNIX;
+    const auto local_name="mssv-unified-test-"+std::to_string(getpid());
+    std::copy(local_name.begin(),local_name.end(),local.sun_path+1);
+    const auto local_len=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+local_name.size());
+    expect(bind(listener.fd,reinterpret_cast<sockaddr*>(&local),local_len)==0&&listen(listener.fd,4)==0&&
+        http.adopt_listener(listener.fd,getuid(),5s),"unified HTTP listener admission");
+    listener.fd=-1;
+    Fd http_peer{socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0)};
+    expect(http_peer.fd>=0&&connect(http_peer.fd,reinterpret_cast<sockaddr*>(&local),local_len)==0,
+        "unified HTTP local peer");
+    NativeServicePoll<Queue,MediaReactor,HttpPool> service(http);
+    unsigned rights_calls=0;
+    const auto rights=[](void* context,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        ++*static_cast<unsigned*>(context);
+        return p.status==ApiAuthStatus::anonymous&&command=="cmd.bot.list"&&
+            scope.kind==ApiReadScope::Kind::global;
+    };
+    const auto finish=[&](auto now){
+        return service.finish_http<4>(now,true,nullptr,nullptr,rights,&rights_calls,{},{});
+    };
+    const auto iteration=service.wait(queue,playback,start,0,100,3,raw,scratch);
+    expect(service.pending()&&http.size()==0&&
+        service.wait(queue,playback,start,0,0,3,raw,scratch).error==EBUSY,
+        "unified round waits for owner policy and rejects overlapping wait");
     expect(media.ticks==1&&playback.interest(*media_token)->immediate,
         "single wait marks media readiness without ticking before connection policy");
     expect(playback.run_ready(0)&&media.ticks==2,"owner dispatches media after connection policy");
@@ -2292,6 +2320,11 @@ void shared_connection_poll_set()
         expect(n>0&&open_init1_packet(Direction::client_to_server,
             std::span{raw}.first(static_cast<std::size_t>(n))),"poll actual bot datagram");
     }
+    expect(finish(start)&&http.size()==1&&!finish(start)&&rights_calls==0,
+        "unified same UDP/media wait accepts HTTP only after owner policy");
+    constexpr std::string_view http_request="GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n";
+    expect(send(http_peer.fd,http_request.data(),http_request.size(),MSG_NOSIGNAL)==
+        static_cast<ssize_t>(http_request.size()),"unified HTTP request");
     const auto second=set.wait(start,0);
     expect(!second.error&&second.items[0].handle==*hb,"poll rotates order");
     expect(set.dispatch_one(second.items[0],start,raw,scratch).kind==K::idle,
@@ -2338,11 +2371,27 @@ void shared_connection_poll_set()
     expect(!app_only.error&&(app_only.control_events&POLLIN)&&!app_only.worker_events,
         "poll application wake remains independent");
     sample.steady=start+1s;
-    const auto control_first=runtime.run_once(queue,playback,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    const auto control_first=service.wait(queue,playback,start+1s,1'000'000'000,0,3,raw,scratch,read_end.fd);
     expect(!control_first.error&&control_first.polled.control_events&POLLIN&&
         control_first.count==0&&!control_first.completed.count&&
         media.ticks==2&&!playback.interest(*media_token)->immediate&&
         ra.epoch()==2&&rb.epoch()==1,"runtime prioritizes application control over ready media");
+    expect(!service.pending()&&!finish(start+1s)&&rights_calls==0&&http.size()==1,
+        "unified control wake cannot dispatch HTTP");
+    char control_byte{};
+    expect(read(read_end.fd,&control_byte,1)==1,"unified drain control");
+    const auto http_read=service.wait(queue,playback,start+1s,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    expect(!http_read.error&&service.pending()&&rights_calls==0&&finish(start+1s)&&rights_calls==1,
+        "unified next round dispatches HTTP after control");
+    const auto http_write=service.wait(queue,playback,start+1s,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    expect(!http_write.error&&finish(start+1s)&&http.size()==0&&rights_calls==1,
+        "unified sends once and closes");
+    std::array<char,1024> http_wire{};
+    const auto received=recv(http_peer.fd,http_wire.data(),http_wire.size(),MSG_DONTWAIT);
+    expect(received>0&&std::string_view(http_wire.data(),static_cast<std::size_t>(received)).starts_with("HTTP/1.1 200 OK\r\n")&&
+        std::string_view(http_wire.data(),static_cast<std::size_t>(received)).ends_with("\r\n\r\n[]"),
+        "unified actual HTTP response");
+    http.shutdown();
     std::array<pollfd,2> duplicate{{{media_read.fd,POLLIN,POLLIN},{media_read.fd,POLLIN,POLLIN}}};
     expect(set.wait(start+1s,0,-1,true,-1,duplicate).error==EINVAL&&
         !duplicate[0].revents&&!duplicate[1].revents,"runtime rejects duplicate auxiliary fds");
