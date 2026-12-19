@@ -9,6 +9,8 @@
 #include "mssv/native_http_read_request.h"
 #include "mssv/native_http_read_response.h"
 #include "mssv/native_http_read_connection.h"
+#include "mssv/native_http_local_pool.h"
+#include <sys/un.h>
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1610,6 +1612,68 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_http_local_pool()
+{
+    using Pool=NativeHttpLocalPool<2,1024>;
+    using namespace std::chrono_literals;
+    const auto now=Pool::Time{};
+    // Abstract local fixture: no filesystem entry, no public IP or port.
+    Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0)};
+    expect(listener.fd>=0,"HTTP pool fixture socket");
+    sockaddr_un address{};address.sun_family=AF_UNIX;
+    const auto name="mssv-http-pool-test-"+std::to_string(getpid());
+    std::copy(name.begin(),name.end(),address.sun_path+1);
+    const auto len=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+name.size());
+    expect(bind(listener.fd,reinterpret_cast<sockaddr*>(&address),len)==0&&listen(listener.fd,4)==0,
+        "HTTP pool fixture bind/listen");
+    Pool pool;
+    expect(pool.adopt_listener(listener.fd,getuid(),1s),"HTTP pool trusted local listener");
+    listener.fd=-1;
+    const auto connect_peer=[&](){
+        const int fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+        expect(fd>=0&&connect(fd,reinterpret_cast<sockaddr*>(&address),len)==0,
+            "HTTP pool fixture connect");
+        return fd;
+    };
+    Fd a{connect_peer()},b{connect_peer()};
+    const auto rights=[](void*,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        return p.status==ApiAuthStatus::anonymous&&command=="cmd.bot.list"&&
+            scope.kind==ApiReadScope::Kind::global;
+    };
+    const auto dispatch=[&](Pool::Round& round,Pool::Time at){
+        pool.dispatch<4>(round,at,true,nullptr,nullptr,rights,nullptr,{},{});
+    };
+    const auto ready=[&](Pool::Time at){
+        auto round=pool.prepare(at,0);
+        expect(poll(round.fds.data(),round.count,0)>=0,"HTTP pool poll");
+        dispatch(round,at);return round;
+    };
+    (void)ready(now);(void)ready(now);
+    expect(pool.size()==2&&pool.prepare(now,5000).count==2&&
+        pool.prepare(now,5000).timeout_ms==1000,"HTTP pool full backpressure and deadline clamp");
+    constexpr std::string_view request="GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n";
+    expect(send(a.fd,request.data(),request.size(),MSG_NOSIGNAL)==static_cast<ssize_t>(request.size()),
+        "HTTP pool first peer request");
+    auto stale=ready(now);
+    (void)ready(now);
+    std::array<char,1024> wire{};
+    const auto n=recv(a.fd,wire.data(),wire.size(),MSG_DONTWAIT);
+    expect(n>0&&std::string_view(wire.data(),static_cast<std::size_t>(n)).ends_with("\r\n\r\n[]")&&
+        pool.size()==1,"HTTP pool first peer finishes while second stalls");
+    Fd c{connect_peer()};
+    (void)ready(now);
+    expect(pool.size()==2,"HTTP pool reuses released slot");
+    dispatch(stale,now); // old first slot generation must not affect c
+    expect(pool.size()==2,"HTTP pool ignores old readiness after reuse");
+    auto expired=pool.prepare(now+1s,5000);
+    expect(expired.timeout_ms==0,"HTTP pool expired connections wake");
+    dispatch(expired,now+1s);
+    expect(pool.size()==0,"HTTP pool all absolute deadlines cleaned");
+    pool.shutdown();
+    expect(pool.prepare(now+1s,0).count==0,"HTTP pool shutdown closes listener");
+    std::cout<<"Native HTTP local pool: verified peer admission, concurrent sockets, capacity and stale readiness PASS\n";
+}
 void native_http_local_connection()
 {
     using Connection=NativeHttpReadConnection<1024>;
@@ -2733,5 +2797,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();native_http_local_connection();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();native_http_local_connection();native_http_local_pool();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

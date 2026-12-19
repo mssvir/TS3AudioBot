@@ -21,12 +21,14 @@ public:
     using Iteration=typename Queue::Iteration;
     [[nodiscard]] Iteration run_once(Queue& queue,Reactor& reactor,
         std::uint64_t now_ns,int max_wait_ms,std::size_t budget,
-        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1)
+        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1,
+        std::span<pollfd> additional={})
     {
-        if(max_wait_ms<0){Iteration out{};out.error=EINVAL;return out;}
+        for(auto& fd:additional)fd.revents=0;
+        if(max_wait_ms<0||additional.size()>Queue::PollSet::max_aux_fds-Reactor::capacity*2){Iteration out{};out.error=EINVAL;return out;}
         using Token=typename Reactor::Token;
         struct Entry {Token token{};bool write=false;};
-        std::array<pollfd,Reactor::capacity*2> fds{};
+        std::array<pollfd,Queue::PollSet::max_aux_fds> fds{};
         std::array<Entry,Reactor::capacity*2> entries{};
         std::size_t count=0;
         int timeout=max_wait_ms;
@@ -48,8 +50,11 @@ public:
             if(interest->read_fd>=0)append(interest->read_fd,POLLIN,*token,false);
             if(interest->write_fd>=0)append(interest->write_fd,POLLOUT,*token,true);
         }
-        auto out=queue.run_once(timeout,budget,raw,scratch,control_fd,std::span{fds}.first(count));
+        for(std::size_t i=0;i<additional.size();++i)fds[count+i]=additional[i];
+        auto out=queue.run_once(timeout,budget,raw,scratch,control_fd,
+            std::span{fds}.first(count+additional.size()));
         if(out.error||out.polled.control_events)return out;
+        for(std::size_t i=0;i<additional.size();++i)additional[i].revents=fds[count+i].revents;
         for(std::size_t i=0;i<count;++i){
             const auto events=fds[i].revents;
             const auto entry=entries[i];

@@ -214,6 +214,22 @@ No public TCP socket, TLS, listener integration or production binding
 is introduced. Fixed per-connection buffers default to 64 KiB for
 body and response each; capacity and memory budget need measurement
 before choosing service-wide defaults.
+The pinned local connection build 50523954895 passed 28 selected CTests
+and eight Python tests.
+
+NativeHttpLocalPool adds a bounded owner for an externally created
+nonblocking CLOEXEC AF_UNIX listener and accepted connections. It verifies
+the configured peer UID using SO_PEERCRED, uses slot generations to reject
+stale readiness, suppresses listener polling at capacity, clamps wait time
+to the earliest connection deadline and closes all owned descriptors on
+shutdown. Its default capacity is eight connections (not a measured
+production sizing). A local abstract-socket test exercises two concurrent
+connections, an independent stalled peer, slot reuse and expiry.
+RuntimePoll now accepts additional borrowed poll descriptors so a future
+service owner can combine HTTP and existing UDP/worker/media readiness
+in one wait. The owner must use the pool's clamped timeout, dispatch only
+a successful round after control handling, and supply actual token/rights
+providers. No production listener, proxy or daemon is configured.
 
 ## Implementation and verification sequence
 
