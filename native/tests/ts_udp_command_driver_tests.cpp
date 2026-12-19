@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/native_bot_registry.h"
+#include "mssv/native_bot_catalog.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1602,6 +1603,59 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_bot_catalog_projection()
+{
+    using S=PanelBotStatus;
+    using R=BotCatalogStatus;
+    // Independent source-derived fixture: named active, shadowed template,
+    // offline template, then anonymous active (regardless of input order).
+    const std::array<ActiveBotView,3> active{{
+        {{0,1},{0,1},{},{},S::connecting},
+        {{1,1},{1,1},"radio-a","active.invalid",S::connected},
+        {{2,1},{2,1},"Radio-A",{},S::connecting},
+    }};
+    const std::array<OfflineBotTemplateView,2> templates{{
+        {"radio-a","template.invalid"},
+        {"radio-b","offline.invalid"},
+    }};
+    const auto catalog=project_bot_catalog<4>(active,templates);
+    expect(catalog.status==R::ready&&catalog.count==4&&
+        catalog.items[0].id==1&&catalog.items[0].name=="radio-a"&&
+        catalog.items[0].server=="active.invalid"&&catalog.items[0].status==S::connected&&
+        catalog.items[1].id==2&&catalog.items[1].name=="Radio-A"&&
+        !catalog.items[1].server&&catalog.items[1].status==S::connecting&&
+        !catalog.items[2].id&&catalog.items[2].name=="radio-b"&&
+        catalog.items[2].server=="offline.invalid"&&catalog.items[2].status==S::offline&&
+        catalog.items[3].id==0&&!catalog.items[3].name&&!catalog.items[3].server,
+        "catalog managed group order, case, nullability and status");
+    expect(catalog.by_id(0).has_value()&&!catalog.by_id(3)&&
+        catalog.by_template("radio-a")->id==1&&
+        !catalog.by_template("radio-b")->id&&!catalog.by_template("missing")&&
+        !catalog.by_template(""),"catalog active ID and template lookup");
+    const auto empty=project_bot_catalog<4>({},{});
+    expect(empty.status==R::ready&&empty.count==0,"catalog empty result");
+    const auto overflow=project_bot_catalog<3>(active,templates);
+    expect(overflow.status==R::capacity&&overflow.count==0&&!overflow.by_id(1),
+        "catalog capacity rejection has no partial result");
+    auto invalid=active;
+    invalid[1].status.reset();
+    const auto unavailable=project_bot_catalog<4>(invalid,templates);
+    expect(unavailable.status==R::unavailable&&unavailable.count==0&&
+        !unavailable.by_template("radio-a"),"catalog leased bot is not false offline");
+    invalid=active;invalid[1].registration.id=0;
+    expect(project_bot_catalog<4>(invalid,templates).status==R::invalid,"catalog duplicate ID");
+    invalid=active;invalid[2].name="radio-a";
+    expect(project_bot_catalog<4>(invalid,templates).status==R::invalid,"catalog duplicate active name");
+    invalid=active;invalid[1].status=S::offline;
+    expect(project_bot_catalog<4>(invalid,templates).status==R::invalid,"catalog invalid active state");
+    auto bad_templates=templates;bad_templates[1].name="radio-a";
+    expect(project_bot_catalog<4>(active,bad_templates).status==R::invalid,"catalog duplicate template");
+    bad_templates=templates;bad_templates[1].name="";
+    expect(project_bot_catalog<4>(active,bad_templates).status==R::invalid,"catalog unnamed template rejected");
+    bad_templates=templates;bad_templates[1].server="bad\naddress";
+    expect(project_bot_catalog<4>(active,bad_templates).status==R::invalid,"catalog control bytes rejected");
+    std::cout<<"Native bot catalog: managed group order, template shadowing, nullable fields and bounded failures PASS\n";
+}
 void native_bot_registry_lifecycle()
 {
     using namespace std::chrono_literals;
@@ -2246,5 +2300,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

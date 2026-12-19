@@ -101,6 +101,19 @@ offline templates and actual managed serialization parity remain open.
 The existing driver test target exercises two registered loopback transports,
 duplicate names, ID reuse, stale generation rejection and cleanup admission.
 
+The read-only NativeBotCatalog projection now combines active snapshots with
+caller-provided offline template metadata, following the source-derived
+managed bot/list group order (named active, unshadowed templates, unnamed
+active). Active bot metadata wins over a same-name template. The projection
+supports active ID and template lookup, preserves nullable fields and numeric
+status values, and rejects duplicate or malformed inputs, overflow and
+unknown leased status without partial output. Names are exact and
+case-sensitive; empty offline template names are rejected conservatively.
+The template input is not yet a persistent profile store. No HTTP endpoint
+is implemented, and no unauthenticated access or mutation path is introduced.
+Actual serialization, profile loading and panel-response fixtures remain
+required.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and
