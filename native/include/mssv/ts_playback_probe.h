@@ -106,7 +106,7 @@ private:
             if(channel_){
                 const bool valid=guard_.state()==ChannelPlaybackState::awaiting_snapshot?
                     guard_.confirm_snapshot(epoch_,*message.response):
-                    verify_self_channel_snapshot(*message.response,token,channel_,{uid_.data(),uid_.size()});
+                    verify_self_channel_snapshot(*message.response,token,channel_,{uid_.data(),uid_.size()},client_);
                 if(!valid){revoke();return false;}
             }
         }

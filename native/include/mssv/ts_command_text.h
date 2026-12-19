@@ -326,8 +326,10 @@ inline bool escaped_value(std::string_view value) noexcept
             const auto value=equal==std::string_view::npos?std::string_view{}:token.substr(equal+1);
             // The managed ClientInfo response has this exact mixed-case
             // key. Do not relax outgoing names or arbitrary incoming keys.
-            const bool known_response_key=kind==CommandTextKind::response&&
-                key=="client_base64HashClientUID";
+            const bool clientinfo_row=kind==CommandTextKind::response||
+                (kind==CommandTextKind::named&&parsed.name=="notifyclientinfo"&&
+                    dialect==CommandTextDialect::server_empty_fields);
+            const bool known_response_key=clientinfo_row&&key=="client_base64HashClientUID";
             if(!command_detail::name(key)&&!known_response_key)return reject(CommandTextIssue::invalid_key);
             if(!command_detail::escaped_value(value))return reject(CommandTextIssue::invalid_value);
             for(std::size_t i=first;i<parsed.field_count;++i)

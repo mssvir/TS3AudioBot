@@ -773,47 +773,58 @@ void channel_snapshot()
     result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_base64HashClientUID=opaque";
     using I=ChannelSnapshotIssue;
     static_assert(static_cast<unsigned>(I::empty_body)==7&&static_cast<unsigned>(I::uid_mismatch)==14);
-    expect(verify_self_channel_snapshot(result,7,42,uid)&&
-        inspect_self_channel_snapshot(result,7,42,uid)==I::none,"correlated self channel snapshot");
-    expect(inspect_self_channel_snapshot(result,8,42,uid)==I::token_mismatch&&
-        inspect_self_channel_snapshot(result,7,43,uid)==I::wrong_channel&&
-        inspect_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=")==I::uid_mismatch,
+    expect(verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::none,"correlated self channel snapshot");
+    expect(inspect_self_channel_snapshot(result,8,42,uid,7)==I::token_mismatch&&
+        inspect_self_channel_snapshot(result,7,43,uid,7)==I::wrong_channel&&
+        inspect_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=",7)==I::uid_mismatch,
         "distinct redacted mismatch reasons");
-    expect(!verify_self_channel_snapshot(result,8,42,uid)&&
-        !verify_self_channel_snapshot(result,7,43,uid)&&
-        !verify_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB="),
+    expect(!verify_self_channel_snapshot(result,8,42,uid,7)&&
+        !verify_self_channel_snapshot(result,7,43,uid,7)&&
+        !verify_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=",7),
         "wrong token, channel or identity cannot verify");
     result.body={};
-    expect(inspect_self_channel_snapshot(result,7,42,uid)==I::empty_body&&
-        !verify_self_channel_snapshot(result,7,42,uid),"empty response cannot verify");
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::empty_body&&
+        !verify_self_channel_snapshot(result,7,42,uid,7),"empty response cannot verify");
     result.body="client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    expect(inspect_self_channel_snapshot(result,7,42,uid)==I::missing_channel,"missing channel reason");
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::missing_channel,"missing channel reason");
     result.body="cid=0 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    expect(inspect_self_channel_snapshot(result,7,42,uid)==I::invalid_channel,"invalid channel reason");
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::invalid_channel,"invalid channel reason");
     result.body="cid=42";
-    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
-        inspect_self_channel_snapshot(result,7,42,uid)==I::missing_uid,"missing UID rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::missing_uid,"missing UID rejected");
+    result.body="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::client_id_mismatch,
+        "an echoed client id must match the authenticated session");
+    result.body="clid=7x cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::client_id_mismatch,
+        "an echoed client id must be a complete decimal value");
     result.body="cid=42 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
-        inspect_self_channel_snapshot(result,7,42,uid)==I::invalid_syntax,"duplicate channel rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::invalid_syntax,"duplicate channel rejected");
     result.body="cid=42|client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
-    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
-        inspect_self_channel_snapshot(result,7,42,uid)==I::row_shape,"multirow response rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::row_shape,"multirow response rejected");
     result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     result.error->id=1;
-    expect(!verify_self_channel_snapshot(result,7,42,uid)&&
-        inspect_self_channel_snapshot(result,7,42,uid)==I::server_error,"error response rejected");
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::server_error,"error response rejected");
     ParsedCommandText parsed{};
     expect(!parse_command_text("cid=42 UnknownKey=x",CommandTextKind::response,parsed)&&
         !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
         "mixed-case exception scoped to exact response key");
+    expect(classify_incoming_command("notifyclientinfo clid=7 client_base64HashClientUID=opaque",parsed).kind==
+        IncomingCommandKind::unknown_notification&&
+        classify_incoming_command("notifyexample client_base64HashClientUID=opaque",parsed).kind==
+        IncomingCommandKind::invalid,"mixed-case ClientInfo field allowed only on its server response");
 }
 void clientinfo_response_lane()
 {
     using R=ResponseInput;
     const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const std::string_view info=
-        "notifyclientinfo clid=7 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_away_message";
+        "notifyclientinfo clid=7 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= "
+        "client_away_message client_base64HashClientUID=opaque";
     const std::array<CommandField,1> fields{{{"clid","7"}}};
     std::array<char,256> body{},wire{};
     CommandResponse lane(body);
@@ -829,9 +840,9 @@ void clientinfo_response_lane()
     expect(partial.kind==R::body&&!partial.request&&partial.body.empty(),
         "notification alone never completes the request");
     const auto done=lane.receive("error id=0 msg=ok return_code=1",3);
-    expect(verify_self_channel_snapshot(done,7,42,uid)&&
-        !verify_self_channel_snapshot(done,7,43,uid)&&
-        !verify_self_channel_snapshot(done,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB="),
+    expect(verify_self_channel_snapshot(done,7,42,uid,7)&&
+        !verify_self_channel_snapshot(done,7,43,uid,7)&&
+        !verify_self_channel_snapshot(done,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=",7),
         "TeaSpeak row and tagged completion still require the expected channel and UID");
     expect(lane.receive(info,4).kind==R::unrelated,"late clientinfo cannot start another response");
 
@@ -852,7 +863,7 @@ void clientinfo_response_lane()
         lane.receive(info,1).kind==R::body,"stage a row followed by server rejection");
     const auto denied=lane.receive("error id=1 msg=denied return_code=1",2);
     expect(denied.kind==R::completed&&denied.body.empty()&&
-        !verify_self_channel_snapshot(denied,10,42,uid),"server rejection discards the row");
+        !verify_self_channel_snapshot(denied,10,42,uid,7),"server rejection discards the row");
 }
 void clientinfo_notification_shape()
 {
@@ -885,7 +896,7 @@ void channel_playback_guard()
         "snapshot bound to current epoch");
     expect(guard.observe(1,"notifyclientmoved clid=9 ctid=42")&&guard.permits(1),
         "other client move has no effect");
-    expect(!guard.observe(1,"notifyclientmoved clid=7 ctid=43")&&!guard.permits(1)&&
+    expect(!guard.observe(1,"  notifyclientmoved clid=7 ctid=43")&&!guard.permits(1)&&
         !guard.confirm_snapshot(1,result),"self move revokes without automatic recovery");
     expect(guard.begin(2,7,42,7,uid)&&!guard.permits(2)&&
         !guard.confirm_snapshot(1,result)&&guard.confirm_snapshot(2,result),

@@ -64,6 +64,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
     std::uint16_t client_id=0;
     std::size_t clientinfo_notifications=0;
     ClientUid self_uid{};
+    ChannelPlaybackGuard membership;
     if(expected_channel&&!identity.uid(self_uid)){(void)owner.stop(*id);return 1;}
     std::array<char,normal_outgoing_limit> query{};
     std::optional<UdpOwnedPhase> last_phase;
@@ -99,6 +100,9 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                 }
                 if(msg.size){
                     const std::string_view wire{reinterpret_cast<const char*>(text.data()),msg.size};
+                    if((channel_pending||channel_verified)&&!membership.observe(*id,wire)){
+                        std::puts("probe_channel_snapshot_failed");return 1;
+                    }
                     if(channel_pending&&wire.substr(0,wire.find(' '))=="notifyclientinfo"){
                         ++clientinfo_notifications;
                         // No raw notification values or identifiers leave the probe.
@@ -118,9 +122,9 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     confirmed=true;std::puts("probe_initserver_authenticated");
                 }
                 if(channel_pending&&msg.response&&msg.response->kind==ResponseInput::completed){
-                    const auto snapshot_issue=inspect_self_channel_snapshot(*msg.response,membership_token,
-                        expected_channel,{self_uid.data(),self_uid.size()});
-                    if(snapshot_issue!=ChannelSnapshotIssue::none){
+                    if(!membership.confirm_snapshot(*id,*msg.response)){
+                        const auto snapshot_issue=inspect_self_channel_snapshot(*msg.response,membership_token,
+                            expected_channel,{self_uid.data(),self_uid.size()},client_id);
                         std::printf("probe_snapshot_issue=%u\n",static_cast<unsigned>(snapshot_issue));
                         // Redacted diagnostics only: never print the response, UID or channel fields.
                         const auto& snapshot=*msg.response;
@@ -161,6 +165,10 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                         static_cast<std::size_t>(n.ptr-decimal.data())}}}};
                     const auto staged=owner.request(*id,now,"clientinfo",fields,membership_token,5000,query);
                     if(staged.status==TrackedSendStatus::staged){
+                        if(!membership.begin(*id,client_id,expected_channel,membership_token,
+                            {self_uid.data(),self_uid.size()})){
+                            std::puts("probe_channel_query_failed");return 1;
+                        }
                         clientinfo_notifications=0;
                         channel_pending=true;continue;
                     }
@@ -187,6 +195,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
         }
         std::puts("probe_deadline");return 1;
     }();
+    membership.close(*id);
     if(result){
         const auto d=owner.bootstrap_diagnostic();
         std::printf("probe_bootstrap_phase=%d issue=%u fragments=%u\n",

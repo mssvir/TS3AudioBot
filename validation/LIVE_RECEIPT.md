@@ -34,6 +34,27 @@ Unit tests (authorized self-hosted runner only):
 
     python3 -m unittest discover -s validation -p test_verify_live_receipt.py
 
-Current status: source and unit-test fixtures added, not run; receipt schema
-is not yet wired into an authorized live workflow. Existing live workflows
-and all execution restrictions remain unchanged.
+The self-hosted build runs the verifier fixtures. The live workflow still
+checks the pinned artifact and stage markers directly.
+
+## ClientInfo and independent receiver evidence
+
+TeamSpeak's documented ClientInfo row contains `cid` and
+`client_unique_identifier` and need not echo `clid`. The TeaSpeak 1.5.6
+login observation returned one `notifyclientinfo` row with the matching client,
+channel and UID before the tagged successful terminal response. The untagged
+notification is a candidate only for the active one-client `clientinfo`
+request on the normal authenticated command lane. An echoed `clid` must match
+the session. Keep the receipt bound to that session and reject an observed
+self move, leave or channel deletion before completion.
+
+- [ReSpeak message declarations](https://github.com/ReSpeak/tsdeclarations/blob/master/Messages.toml)
+- [ReSpeak UDP framing and reliable command lanes](https://github.com/ReSpeak/tsdeclarations/blob/master/ts3protocol.md)
+- [TeamSpeak voice command response measurements](https://honeybbq.github.io/teamspeak-js/docs/measurements/voice-protocol-responses/)
+
+For an official Linux TeamSpeak client comparison, correlate the test client's
+own UDP direction, packet type, size and timing with connection and channel
+callbacks. Compare decoded playback at the receiver using the documented PCM
+callback. UDP metadata alone establishes transport behavior.
+
+- [TeamSpeak client playback callbacks](https://teamspeakdocs.github.io/PluginAPI/client_html/ar01s18.html)

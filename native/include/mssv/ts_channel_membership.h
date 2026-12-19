@@ -15,14 +15,14 @@ enum class ChannelSnapshotIssue : std::uint8_t {
     none=0,invalid_expectation=1,not_completed=2,missing_request=3,
     token_mismatch=4,missing_error=5,server_error=6,empty_body=7,
     invalid_syntax=8,row_shape=9,invalid_channel=10,missing_channel=11,
-    wrong_channel=12,missing_uid=13,uid_mismatch=14
+    wrong_channel=12,missing_uid=13,uid_mismatch=14,client_id_mismatch=15
 };
 [[nodiscard]] inline ChannelSnapshotIssue inspect_self_channel_snapshot(
     const ResponseResult& response,std::uint64_t token,std::uint64_t expected_channel,
-    std::string_view expected_uid) noexcept
+    std::string_view expected_uid,std::uint16_t expected_client) noexcept
 {
     using I=ChannelSnapshotIssue;
-    if(!token||!expected_channel||expected_uid.size()!=28)return I::invalid_expectation;
+    if(!token||!expected_channel||!expected_client||expected_uid.size()!=28)return I::invalid_expectation;
     if(response.kind!=ResponseInput::completed)return I::not_completed;
     if(!response.request)return I::missing_request;
     if(response.request->token!=token)return I::token_mismatch;
@@ -42,6 +42,11 @@ enum class ChannelSnapshotIssue : std::uint8_t {
                 field.value.data()+field.value.size(),channel);
             if(v.ec!=std::errc{}||v.ptr!=field.value.data()+field.value.size()||!channel)
                 return I::invalid_channel;
+        }else if(field.key=="clid"){
+            // TeamSpeak's unnamed ClientInfo row need not echo clid.
+            // If the server supplies it, it must agree with InitServer.
+            if(client_event_detail::decimal<std::uint16_t>(field.value)!=expected_client)
+                return I::client_id_mismatch;
         }else if(field.key=="client_unique_identifier"){
             uid_present=true;
             std::array<char,28> uid{};
@@ -57,9 +62,9 @@ enum class ChannelSnapshotIssue : std::uint8_t {
 }
 [[nodiscard]] inline bool verify_self_channel_snapshot(
     const ResponseResult& response,std::uint64_t token,std::uint64_t expected_channel,
-    std::string_view expected_uid) noexcept
+    std::string_view expected_uid,std::uint16_t expected_client) noexcept
 {
-    return inspect_self_channel_snapshot(response,token,expected_channel,expected_uid)==
+    return inspect_self_channel_snapshot(response,token,expected_channel,expected_uid,expected_client)==
         ChannelSnapshotIssue::none;
 }
 // Diagnostic-only shape of a clientinfo notification. Never use these
@@ -128,7 +133,7 @@ public:
     {
         if(epoch!=epoch_||state_!=ChannelPlaybackState::awaiting_snapshot)return false;
         if(!verify_self_channel_snapshot(response,token_,channel_,
-            {uid_.data(),uid_.size()})){revoke();return false;}
+            {uid_.data(),uid_.size()},client_)){revoke();return false;}
         state_=ChannelPlaybackState::verified;
         return true;
     }
@@ -140,6 +145,7 @@ public:
     {
         if(epoch!=epoch_||(state_!=ChannelPlaybackState::awaiting_snapshot&&
             state_!=ChannelPlaybackState::verified))return false;
+        command_detail::skip_spaces(wire);
         const auto name=wire.substr(0,wire.find(' '));
         const auto kind=notification_kind(name);
         if(kind==NotificationKind::ClientEnterView||kind==NotificationKind::ClientMoved||
