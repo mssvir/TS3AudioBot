@@ -5,6 +5,10 @@
 using namespace mssv::ts;
 
 namespace {
+struct FileCloser {
+    void operator()(std::FILE* file) const noexcept {(void)std::fclose(file);}
+};
+
 void expect(bool condition)
 {
     if(!condition)std::abort();
@@ -16,7 +20,7 @@ int main()
     ClientUid uid{};
     constexpr std::string_view expected_uid="abcdefghijklmnopqrstuvwxyza=";
     std::copy(expected_uid.begin(),expected_uid.end(),uid.begin());
-    std::unique_ptr<std::FILE,decltype(&std::fclose)> output(std::tmpfile(),std::fclose);
+    std::unique_ptr<std::FILE,FileCloser> output(std::tmpfile());
     expect(static_cast<bool>(output));
     TestVoiceReceiver receiver(uid,401,2,output.get());
     expect(receiver.begin(1));

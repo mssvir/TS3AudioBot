@@ -59,7 +59,8 @@ transport behavior.
 
 The test receiver executable `mssv_native_voice_receiver` uses the same
 Native login and self-channel proof as the login probe. It creates a fresh
-in-memory identity and accepts the expected sender only after an authenticated
+in-memory identity or reuses a distinct run-scoped test identity for a reconnect
+check. It accepts the expected sender only after an authenticated
 client-enter notification matches the UID derived from the existing test
 sender identity and the approved channel. Start the sender only after the
 receiver emits `probe_channel_snapshot_verified`. Capture its stderr as
@@ -68,4 +69,6 @@ It requires the configured number of contiguous 20 ms Opus Music packets,
 reports encrypted and cleartext packet counts separately, and closes the
 transport and decoder before successful exit. The runner must independently
 compare this PCM to its generated reference, check process cleanup, and
-repeat with a fresh receiver before live audio acceptance.
+repeat with the same independent receiver identity before live audio acceptance.
+The runner must remove its own run-scoped receiver identity and lock after both
+sessions have stopped and verify that the sender identity store is preserved.

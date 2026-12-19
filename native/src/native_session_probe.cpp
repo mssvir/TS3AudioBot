@@ -265,6 +265,8 @@ int main(int argc,char** argv)
         std::puts("Usage: mssv_native_voice_receiver <numeric IPv4> <port> --generate-identity "
             "--verify-channel-id <approved numeric ID> --receive-from-test-bot "
             "<absolute-private-directory> <sender-bot-id> <expected-20ms-packets>\n"
+            "For a reconnect test, replace --generate-identity with --reuse-identity "
+            "<absolute-private-directory> <independent-receiver-bot-id>.\n"
             "Private stdin: pin and seven clientinit lines as in the login probe. "
             "Wait for probe_channel_snapshot_verified before starting the sender. "
             "PCM is binary stereo 48 kHz S16LE on stderr: capture privately. "
@@ -284,17 +286,20 @@ int main(int argc,char** argv)
 #endif
     }
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
-    if(argc!=10||std::string_view(argv[3])!="--generate-identity"||
-        std::string_view(argv[4])!="--verify-channel-id"||
-        std::string_view(argv[6])!="--receive-from-test-bot")return 2;
-    const std::string_view packets=argv[9];
+    const bool receiver_generate=argc==10&&std::string_view(argv[3])=="--generate-identity";
+    const bool receiver_reuse=argc==12&&std::string_view(argv[3])=="--reuse-identity";
+    if(!receiver_generate&&!receiver_reuse)return 2;
+    const int sender_arg=receiver_reuse?8:6;
+    if(std::string_view(argv[sender_arg-2])!="--verify-channel-id"||
+        std::string_view(argv[sender_arg])!="--receive-from-test-bot")return 2;
+    const std::string_view packets=argv[sender_arg+3];
     unsigned expected_packets=0;
     const auto packet_number=std::from_chars(packets.data(),packets.data()+packets.size(),expected_packets);
     if(packet_number.ec!=std::errc{}||packet_number.ptr!=packets.data()+packets.size()||
         !expected_packets||expected_packets>TestVoiceReceiver::max_packets)return 2;
-    // Reuse the login argument parser. The sender store must already exist;
-    // the receiver's independent identity lives only in this process.
-    argc=6;
+    // Reuse the login argument parser. The sender store must already exist.
+    // A reconnect test can reuse a distinct, run-scoped receiver identity.
+    argc=sender_arg;
 #endif
     if(argc==4&&std::string_view(argv[1])=="--prepare-test-identity"){
         Identity identity;
@@ -382,7 +387,7 @@ int main(int argc,char** argv)
     ClientUid sender_uid{};
     {
         Identity sender;IdentityOffsets sender_offsets{};
-        if(open_test_identity(argv[7],argv[8],sender,sender_offsets,false)!=TestIdentityStatus::loaded||
+        if(open_test_identity(argv[sender_arg+1],argv[sender_arg+2],sender,sender_offsets,false)!=TestIdentityStatus::loaded||
             !sender.uid(sender_uid)||sender_uid==uid){
             std::puts("receiver_sender_identity_unavailable");return 2;
         }
