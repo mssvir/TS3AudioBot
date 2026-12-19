@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_connection_poll_set.h"
+#include "mssv/native_bot_registry.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1601,6 +1602,63 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_bot_registry_lifecycle()
+{
+    using namespace std::chrono_literals;
+    const InitState::Time now{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"registry loopback peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"registry bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"registry address");
+    Identity ia,ib,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(ia.import_scalar(scalar),"registry identity A");
+    scalar.back()=2;expect(ib.import_scalar(scalar),"registry identity B");
+    scalar.back()=3;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"registry pin");
+    std::array<char,64> body_a{},body_b{};
+    OwnedConnection<2,2> a(ia,pin,body_a),b(ib,pin,body_b);
+    ReconnectConfig config;
+    OwnedReconnect<2,2> ra(a,config),rb(b,config);
+    using Set=ConnectionPollSet<2,2,2>;
+    Set set;
+    NativeBotRegistry<Set,2> registry(set);
+    expect(!registry.attach(ra,"bad\nname","test.invalid",now),"registry control text rejected");
+    const auto first=registry.attach(ra,"radio-a","test.invalid",now);
+    expect(first&&first->id==0&&!registry.attach(rb,"radio-a","test.invalid",now)&&
+        !registry.attach(ra,"different","test.invalid",now),"registry unique name and transport");
+    const auto second=registry.attach(rb,"","",now);
+    expect(second&&second->id==1&&registry.size()==2&&
+        registry.by_name("radio-a")==first&&!registry.by_name("")&&registry.by_id(1)==second,
+        "registry distinct ids and anonymous bot");
+    const auto list=registry.list(now);
+    expect(list.count==2&&list.items[0].name=="radio-a"&&
+        list.items[0].server=="test.invalid"&&list.items[0].status==PanelBotStatus::connecting&&
+        !list.items[1].name&&!list.items[1].server,"registry snapshot metadata");
+    ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,now+1s,"clientinit client_nickname=bot"};
+    expect(registry.start(*first,now,launch)&&registry.start(*second,now,launch)&&
+        !registry.start(*first,now,launch),"registry starts each transport once");
+    const auto ha=registry.transport(*first),hb=registry.transport(*second);
+    expect(ha&&hb&&*ha!=*hb&&set.wait(now,0).count==2,"registry shared real sockets");
+    expect(!registry.release(*first,now,true)&&set.stop(*ha,1)&&
+        !registry.release(*first,now,false)&&registry.release(*first,now,true),
+        "registry retains until transport and media cleanup");
+    const auto replacement=registry.attach(ra,"radio-a","test.invalid",now);
+    expect(replacement&&replacement->id==first->id&&replacement->generation!=first->generation&&
+        !registry.view(*first,now)&&!registry.start(*first,now,launch)&&
+        !registry.release(*first,now,true)&&registry.view(*second,now).has_value(),
+        "registry stale generation cannot affect replacement or other bot");
+    registry.close_admission();
+    expect(registry.closing()&&!registry.start(*replacement,now,launch)&&
+        set.stop(*hb,1)&&registry.release(*second,now,true)&&
+        registry.release(*replacement,now,true)&&registry.size()==0&&
+        !registry.attach(ra,"radio-a","test.invalid",now)&&!a.attempt()&&!b.attempt(),
+        "registry shutdown closes admission and drains registrations");
+    std::cout<<"Native active bot registry: bounded IDs, stale generation and cleanup PASS\n";
+}
 void shared_connection_poll_set()
 {
     using namespace std::chrono_literals;
@@ -2188,5 +2246,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

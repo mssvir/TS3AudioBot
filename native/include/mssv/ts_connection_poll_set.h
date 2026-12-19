@@ -122,6 +122,8 @@ public:
     }
     [[nodiscard]] std::optional<CommandRequest> recover(ConnectionPollHandle h,std::uint64_t epoch) noexcept
     {auto* bot=available(h);return bot?bot->recover(epoch):std::nullopt;}
+    [[nodiscard]] bool start(ConnectionPollHandle h,Time now,const ReconnectLaunch& launch) noexcept
+    {auto* bot=available(h);return bot&&bot->start(now,launch);}
     [[nodiscard]] bool confirm(ConnectionPollHandle h,std::uint64_t epoch,Time now) noexcept
     {auto* bot=available(h);return bot&&bot->confirmed(epoch,now);}
     [[nodiscard]] bool fail(ConnectionPollHandle h,std::uint64_t epoch,ReconnectReason reason,Time now) noexcept

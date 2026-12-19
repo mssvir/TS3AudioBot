@@ -86,6 +86,21 @@ Preserve existing behavior that callers depend on while treating authentication,
 rights, proxy trust, parsing limits and sensitive log handling as security
 requirements, not permission to replicate unsafe defaults.
 
+## Active bot directory (experimental control-plane seam)
+
+The bounded NativeBotRegistry registers stopped transports in the existing
+shared poll set, owns only non-secret display metadata, resolves active
+numeric IDs and exact profile names, and requires a generation for deferred
+operations. Releasing an ID requires a stopped, unleased transport, no
+abandoned request, and the caller's verified media/binding cleanup. Closing
+admission prevents new registrations and starts; callers still own shutdown
+and cleanup. This seam exposes nullable name/server and the managed numeric
+status values, but a worker lease produces unknown status rather than a false
+Offline report. It is not a public API, profile store, daemon or auth layer;
+offline templates and actual managed serialization parity remain open.
+The existing driver test target exercises two registered loopback transports,
+duplicate names, ID reuse, stale generation rejection and cleanup admission.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and
