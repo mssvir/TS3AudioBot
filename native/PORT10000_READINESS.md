@@ -169,6 +169,19 @@ owner must supply real token and rights providers and trusted transport,
 keep the snapshot stable, and consider existence-hiding error mapping
 before exposing the listener. No production config is changed.
 
+The experimental NativeHttpReadRequest parser recognizes one bounded
+HTTP/1.1 header-only origin-form request, preserving the raw target for the
+route parser. It accepts fragmented prefixes, requires one Host, rejects
+duplicate Authorization/Content-Length, folded or malformed headers,
+nonzero body lengths, transfer encoding, upgrades and trailing/pipelined
+bytes. Limits are 8192 request bytes and 64 headers. It returns borrowed
+views only after complete valid framing; an empty Authorization stays
+present. It intentionally supports no HTTP/1.0, request body, connection
+reuse or proxy identity headers. The eventual transport must enforce
+trusted TLS/local peer, deadline, one response then close, and private
+request-buffer wiping; this parser does not perform those actions.
+No listener or HTTP response writer is introduced yet.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and

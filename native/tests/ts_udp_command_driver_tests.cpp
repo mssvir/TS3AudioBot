@@ -6,6 +6,7 @@
 #include "mssv/native_bot_route.h"
 #include "mssv/native_api_auth.h"
 #include "mssv/native_bot_read_api.h"
+#include "mssv/native_http_read_request.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1607,6 +1608,56 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_http_read_framing()
+{
+    using S=HttpReadStatus;
+    const std::string request="GET /api/bot/use/0/(/bot/info) HTTP/1.1\r\n"
+        "Host: test.invalid\r\nAuthorization: Basic dGVzdDp0b2tlbg==\r\n"
+        "Content-Length: 0\r\n\r\n";
+    for(std::size_t n=0;n<request.size();++n){
+        const auto part=parse_native_http_read_request(std::string_view(request).substr(0,n));
+        expect(part.status==S::incomplete&&!part.authorization&&part.target.empty(),
+            "HTTP fragment remains incomplete without credential views");
+    }
+    const auto parsed=parse_native_http_read_request(request);
+    expect(parsed.status==S::ready&&parsed.method=="GET"&&
+        parsed.target=="/api/bot/use/0/(/bot/info)"&&
+        parsed.authorization=="Basic dGVzdDp0b2tlbg==","HTTP complete raw target and auth");
+    const auto anonymous=parse_native_http_read_request("GET /api/bot/list HTTP/1.1\r\nhost: x\r\n\r\n");
+    expect(anonymous.status==S::ready&&!anonymous.authorization,"HTTP header absent");
+    const auto empty=parse_native_http_read_request(
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nAuthorization:\t \r\n\r\n");
+    expect(empty.status==S::ready&&empty.authorization&&empty.authorization->empty(),
+        "HTTP empty authorization remains present");
+    for(const auto bad:{
+        "GET /api/bot/list HTTP/1.1\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\nHost: x\n\n",
+        "GET /api/bot/list HTTP/1.1\rHost: x\r\n\r\n",
+        "GET /api/bot/list HTTP/1.0\r\nHost: x\r\n\r\n",
+        "GET  /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nHOST: y\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nAuthorization: a\r\naUTHORIZATION: b\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nAuthorization : a\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\n Authorization: a\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\ncontent-length: 0\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\nX"})
+        expect(parse_native_http_read_request(bad).status==S::malformed,
+            "HTTP rejects ambiguous framing or body");
+    expect(parse_native_http_read_request(request+request).status==S::malformed,
+        "HTTP rejects pipelined input");
+    expect(parse_native_http_read_request(std::string(native_http_read_limit,'x')).status==S::too_large&&
+        parse_native_http_read_request(std::string(native_http_read_limit+1,'x')).status==S::too_large,
+        "HTTP bounded incomplete input");
+    std::string many="GET /api/bot/list HTTP/1.1\r\nHost: x\r\n";
+    for(unsigned i=0;i<64;++i)many+="X: y\r\n";
+    many+="\r\n";
+    expect(parse_native_http_read_request(many).status==S::too_large,"HTTP bounded header count");
+    std::cout<<"Native HTTP read framing: fragments, duplicate auth, body and pipeline rejection PASS\n";
+}
 void native_bot_read_api_dispatch()
 {
     using S=BotReadApiStatus;
@@ -2543,5 +2594,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
