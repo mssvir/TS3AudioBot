@@ -79,8 +79,10 @@ private binary stereo 48 kHz S16LE, and stdout as separate redacted receipts.
 It requires the configured number of contiguous 20 ms Opus Music packets,
 reports encrypted and cleartext packet counts separately, and closes the
 transport and decoder before successful exit. The receipt verifier accepts a distinct `receiver` mode with the exact ordered
-login, channel, sender UID/channel, decode-complete and socket/decoder cleanup
-markers. It rejects sender-only playback receipts and requires zero exit,
+login, scoped subscription (`receiver_subscription_verified`), channel,
+sender UID/channel, decode-complete and socket/decoder cleanup markers.
+A legacy receiver receipt without explicit subscription evidence is no
+longer accepted in this mode. It rejects sender-only playback receipts and requires zero exit,
 no timeout and verified cleanup. It does not compare PCM, attest provenance,
 or set `audible_reception_verified` to true. The runner must independently
 compare this PCM to its generated reference, check process cleanup, and

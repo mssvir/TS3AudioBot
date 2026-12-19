@@ -22,6 +22,7 @@ MARKERS = {
         "probe_clientek_key_confirmed",
         "probe_clientinit_sent",
         "probe_initserver_authenticated",
+        "receiver_subscription_verified",
         "probe_channel_snapshot_verified",
         "receiver_sender_uid_channel_verified",
         "receiver_decode_complete",

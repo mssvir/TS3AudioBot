@@ -25,12 +25,25 @@ class ReceiptTests(unittest.TestCase):
 
     def test_receiver(self):
         self.expected["mode"] = self.receipt["mode"] = "receiver"
-        self.receipt["markers"] = copy.deepcopy(MARKERS["receiver"])
+        # Independent stage fixture: do not derive expected ordering from
+        # the verifier's own constants.
+        marks = [
+            "probe_clientek_key_confirmed",
+            "probe_clientinit_sent",
+            "probe_initserver_authenticated",
+            "receiver_subscription_verified",
+            "probe_channel_snapshot_verified",
+            "receiver_sender_uid_channel_verified",
+            "receiver_decode_complete",
+            "receiver_socket_decoder_cleanup_verified",
+        ]
+        self.receipt["markers"] = marks
         self.assertIsNone(verify(self.expected, self.receipt))
-        marks = self.receipt["markers"]
-        for invalid in (MARKERS["login"], MARKERS["playback"], marks[:-1],
-                        marks[:4] + marks[5:], marks[:4] + [marks[5], marks[4], marks[6]],
-                        marks + [marks[-1]]):
+        missing = [marks[:i] + marks[i+1:] for i in range(len(marks))]
+        reordered = [marks[:i] + [marks[i+1], marks[i]] + marks[i+2:]
+                     for i in range(len(marks)-1)]
+        for invalid in (MARKERS["login"], MARKERS["playback"], *missing,
+                        *reordered, marks + [marks[-1]], marks + ["unknown"]):
             with self.subTest(markers=invalid):
                 self.assertIsNotNone(verify(self.expected, dict(self.receipt, markers=invalid)))
         self.assertIsNotNone(verify(self.expected, dict(self.receipt, cleanup_verified=False)))

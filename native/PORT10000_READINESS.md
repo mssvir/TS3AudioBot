@@ -2,8 +2,9 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence, not a new HTTP API or a
-production configuration. The validated native runtime source is
-`952336195400d39c73fe6d3c05ac8d9e6b3f708c`. Subsequent source changes need their own validation.
+production configuration. The latest isolated-build-validated native runtime source is
+`3d7561fd20d580c55969c01443226d6db696ac68` (2026-12-19, private Actions
+run 50516420317). Subsequent source changes need their own validation.
 
 ## What exists
 
@@ -13,16 +14,20 @@ listener, durable multi-bot management API or panel-compatible command
 dispatcher. Its CLI voice destination port is not the HTTP service port.
 Do not start this executable as a drop-in replacement for the existing API.
 
-The pinned source passed 26 selected isolated CTest targets (including
-modern key support, shared-worker audio, reconnect, fanout and a local
-authenticated notifyclientinfo fixture) and the Debian 12 ELF version gate.
-The fixture is not evidence of live TeaSpeak channel membership or audio.
+The pinned source passed 28 selected isolated CTest targets, eight
+Python receipt tests and the Debian 12 ELF version gate. These include
+modern key support, shared-worker audio, reconnect, fanout, authenticated
+permission catalog handling and local Opus receiver admission.
 No performance advantage over the existing full service has been established.
-A previous live session observation stopped at the self-channel snapshot
-gate. Keep the independent server pin and correlated UID/channel proof
-mandatory for guarded playback; no weakening of admission on a failed
-snapshot. A redacted rejection reason from the current revision is needed
-before changing the protocol behavior.
+
+The earlier pinned live run 50515554659 confirmed both native sessions'
+channel snapshots and sender transport completion in channel 401. The
+independent receiver exited with zero decoded packets; process/socket and
+test identity cleanup passed. The newer candidate adds a scoped receiver
+subscription and fail-closed revocation, with live PCM comparison and
+reconnect still requiring independent evidence. Local regressions are not
+a substitute for that evidence. Keep the independent server pin and
+correlated UID/channel proof mandatory for guarded playback.
 
 ## Compatibility inventory (existing sources, not new guarantees)
 
