@@ -4,6 +4,9 @@
 #include "mssv/ts_client_commands.h"
 #include "mssv/ts_channel_membership.h"
 #include "test_identity_store.h"
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+#include "test_voice_receiver.h"
+#endif
 #include <arpa/inet.h>
 #include <poll.h>
 #include <cerrno>
@@ -48,17 +51,29 @@ bool hash_shape(std::string_view h) noexcept
     return h.size()==28&&handshake_detail::decode(h,decoded)==decoded.size();
 }
 int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& pin,
-        std::string_view clientinit,std::uint32_t seconds,std::uint64_t expected_channel=0)
+        std::string_view clientinit,std::uint32_t seconds,std::uint64_t expected_channel=0
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+        ,TestVoiceReceiver* receiver=nullptr
+#endif
+        )
 {
     std::array<char,command_text_limit> response{};
     OwnedConnection<> owner(identity,pin,response,true);
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};
-    const auto start=Clock::now(),deadline=start+30s;
+    const auto start=Clock::now();
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+    const auto deadline=start+(receiver?60s:30s);
+#else
+    const auto deadline=start+30s;
+#endif
     const auto id=owner.start(reinterpret_cast<const sockaddr*>(&endpoint),sizeof(endpoint),
         ClientHandshakeMode::modern,seconds,start,deadline,clientinit);
     if(!id){std::puts("probe_start_failed");return 1;}
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+    if(receiver&&!receiver->begin(*id)){(void)owner.stop(*id);return 1;}
+#endif
     bool activated=false,init_sent=false,confirmed=false,channel_pending=false,channel_verified=false;
     constexpr std::uint64_t membership_token=1;
     std::uint16_t client_id=0;
@@ -103,6 +118,11 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     if((channel_pending||channel_verified)&&!membership.observe(*id,wire)){
                         std::puts("probe_channel_snapshot_failed");return 1;
                     }
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+                    if(receiver&&channel_verified&&!receiver->observe(wire)){
+                        std::puts("receiver_sender_membership_failed");return 1;
+                    }
+#endif
                     if(channel_pending&&wire.substr(0,wire.find(' '))=="notifyclientinfo"){
                         ++clientinfo_notifications;
                         // No raw notification values or identifiers leave the probe.
@@ -152,12 +172,22 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                     }
                     channel_pending=false;channel_verified=true;
                     std::puts("probe_channel_snapshot_verified");
+                    std::fflush(stdout);
                 }
                 continue;
             }
             if(confirmed&&!plan->write_interest){
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+                if(receiver&&channel_verified){
+                    if(receiver->failed()){std::puts("receiver_voice_failed");return 1;}
+                    if(receiver->complete()){
+                        if(std::fflush(stderr)!=0)return 1;
+                        std::puts("receiver_decode_complete");return 0;
+                    }
+                }else
+#endif
                 if(!expected_channel||channel_verified){std::puts("probe_login_only_complete");return 0;}
-                if(!channel_pending){
+                if(!channel_pending&&!channel_verified){
                     std::array<char,5> decimal{};
                     const auto n=std::to_chars(decimal.data(),decimal.data()+decimal.size(),client_id);
                     if(n.ec!=std::errc{})return 1;
@@ -185,7 +215,11 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
             if(polled<0&&errno==EINTR)continue;
             if(polled<0||(ready.revents&(POLLERR|POLLNVAL|POLLHUP))){std::puts("probe_poll_failed");return 1;}
             const auto io=owner.service_io(*id,Clock::now(),(ready.revents&POLLIN)!=0,
-                (ready.revents&POLLOUT)!=0,raw,scratch);
+                (ready.revents&POLLOUT)!=0,raw,scratch
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+                ,receiver&&channel_verified?receiver->sink():IncomingVoiceSink{}
+#endif
+                );
             if(io.step==S::failed||io.step==S::invalid||io.step==S::stale){
                 std::puts("probe_transport_failed");return 1;
             }
@@ -202,13 +236,24 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
             last_phase?static_cast<int>(*last_phase):-1,static_cast<unsigned>(d.issue),
             static_cast<unsigned>(d.accepted));
     }
-    (void)owner.stop(*id);
+    const bool stopped=owner.stop(*id);
     OPENSSL_cleanse(self_uid.data(),self_uid.size());
     OPENSSL_cleanse(query.data(),query.size());
     OPENSSL_cleanse(response.data(),response.size());
     OPENSSL_cleanse(assembled.data(),assembled.size());
     OPENSSL_cleanse(text.data(),text.size());
     OPENSSL_cleanse(scratch.data(),scratch.size());
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+    if(receiver){
+        receiver->report();
+        if(!receiver->close()||!stopped||owner.plan(*id,Clock::now())){
+            std::puts("receiver_cleanup_failed");return 1;
+        }
+        std::puts("receiver_socket_decoder_cleanup_verified");
+    }
+#else
+    (void)stopped;
+#endif
     return result;
 }
 }
@@ -216,6 +261,15 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+        std::puts("Usage: mssv_native_voice_receiver <numeric IPv4> <port> --generate-identity "
+            "--verify-channel-id <approved numeric ID> --receive-from-test-bot "
+            "<absolute-private-directory> <sender-bot-id> <expected-20ms-packets>\n"
+            "Private stdin: pin and seven clientinit lines as in the login probe. "
+            "Wait for probe_channel_snapshot_verified before starting the sender. "
+            "PCM is binary stereo 48 kHz S16LE on stderr: capture privately. "
+            "Only stdout contains redacted diagnostic receipts.");return 0;
+#else
         std::puts("Usage: mssv_native_session_probe <numeric IPv4> <port>\n"
             "Private stdin, nine LF-terminated lines: official identity, pinned hex point, "
             "nickname, version, platform, version signature, authorized channel, channel password hash, server password hash.\n"
@@ -227,7 +281,21 @@ int main(int argc,char** argv)
             "Use --prepare-test-identity <absolute-private-directory> <bot-id> without an endpoint to provision it offline.\n"
             "Optional --guest-login-only: read only the hex pin on stdin; generate an ephemeral identity; "
             "request the server-selected default channel without passwords. No retries.");return 0;
+#endif
     }
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+    if(argc!=10||std::string_view(argv[3])!="--generate-identity"||
+        std::string_view(argv[4])!="--verify-channel-id"||
+        std::string_view(argv[6])!="--receive-from-test-bot")return 2;
+    const std::string_view packets=argv[9];
+    unsigned expected_packets=0;
+    const auto packet_number=std::from_chars(packets.data(),packets.data()+packets.size(),expected_packets);
+    if(packet_number.ec!=std::errc{}||packet_number.ptr!=packets.data()+packets.size()||
+        !expected_packets||expected_packets>TestVoiceReceiver::max_packets)return 2;
+    // Reuse the login argument parser. The sender store must already exist;
+    // the receiver's independent identity lives only in this process.
+    argc=6;
+#endif
     if(argc==4&&std::string_view(argv[1])=="--prepare-test-identity"){
         Identity identity;
         IdentityOffsets offsets{};
@@ -310,6 +378,18 @@ int main(int argc,char** argv)
     if(!identity.uid(uid)){
         std::puts("probe_identity_uid_failed");return 2;
     }
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+    ClientUid sender_uid{};
+    {
+        Identity sender;IdentityOffsets sender_offsets{};
+        if(open_test_identity(argv[7],argv[8],sender,sender_offsets,false)!=TestIdentityStatus::loaded||
+            !sender.uid(sender_uid)||sender_uid==uid){
+            std::puts("receiver_sender_identity_unavailable");return 2;
+        }
+    }
+    TestVoiceReceiver receiver(sender_uid,expected_channel,expected_packets);
+    OPENSSL_cleanse(sender_uid.data(),sender_uid.size());
+#endif
     ClientInitFields fields{};
     fields.nickname=*n;fields.version=*v;fields.platform=*p;fields.version_sign=*s;
     fields.default_channel=*c;fields.default_channel_password_hash=*ch;fields.server_password_hash=*sh;
@@ -322,5 +402,9 @@ int main(int argc,char** argv)
     const auto unix_seconds=std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     if(unix_seconds<0||static_cast<std::uint64_t>(unix_seconds)>std::numeric_limits<std::uint32_t>::max())return 2;
-    return run(endpoint,identity,pin,{init.bytes.data(),*size},static_cast<std::uint32_t>(unix_seconds),expected_channel);
+    return run(endpoint,identity,pin,{init.bytes.data(),*size},static_cast<std::uint32_t>(unix_seconds),expected_channel
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+        ,&receiver
+#endif
+        );
 }

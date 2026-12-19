@@ -62,7 +62,7 @@ inline bool write_key(int fd,std::span<const char> bytes) noexcept
 // Each bot owns one Official TeamSpeak identity file within an existing
 // private directory. Ordinary runs never export or replace a stored key.
 inline TestIdentityStatus open_test_identity(const char* root,std::string_view bot_id,
-    Identity& identity,IdentityOffsets& offsets) noexcept
+    Identity& identity,IdentityOffsets& offsets,bool create=true) noexcept
 {
     using namespace test_identity_detail;
     constexpr std::size_t max_id=32;
@@ -104,7 +104,7 @@ inline TestIdentityStatus open_test_identity(const char* root,std::string_view b
             return TestIdentityStatus::unavailable;
         return TestIdentityStatus::loaded;
     }
-    if(errno!=ENOENT||!identity.generate_with_default_security(offsets))
+    if(errno!=ENOENT||!create||!identity.generate_with_default_security(offsets))
         return TestIdentityStatus::unavailable;
     const auto count=identity.official_identity(offsets.valid,std::span{text.bytes}.first(text.bytes.size()-1));
     if(!count)return TestIdentityStatus::unavailable;

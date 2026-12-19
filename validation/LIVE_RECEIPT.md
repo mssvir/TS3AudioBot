@@ -56,3 +56,16 @@ Validate playback using a separately authenticated Native receiver in the
 test channel. Match the decoded reference audio to the expected sender and
 record reception and cleanup. Sender completion and UDP metadata establish
 transport behavior.
+
+The test receiver executable `mssv_native_voice_receiver` uses the same
+Native login and self-channel proof as the login probe. It creates a fresh
+in-memory identity and accepts the expected sender only after an authenticated
+client-enter notification matches the UID derived from the existing test
+sender identity and the approved channel. Start the sender only after the
+receiver emits `probe_channel_snapshot_verified`. Capture its stderr as
+private binary stereo 48 kHz S16LE, and stdout as separate redacted receipts.
+It requires the configured number of contiguous 20 ms Opus Music packets,
+reports encrypted and cleartext packet counts separately, and closes the
+transport and decoder before successful exit. The runner must independently
+compare this PCM to its generated reference, check process cleanup, and
+repeat with a fresh receiver before live audio acceptance.
