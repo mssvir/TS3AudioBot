@@ -7,6 +7,7 @@
 #include "mssv/native_api_auth.h"
 #include "mssv/native_bot_read_api.h"
 #include "mssv/native_http_read_request.h"
+#include "mssv/native_http_read_response.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1608,6 +1609,72 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_http_response_framing()
+{
+    using W=HttpWriteStatus;
+    using A=BotReadApiStatus;
+    using H=HttpReadStatus;
+    const auto request=parse_native_http_read_request(
+        "GET /api/bot/list HTTP/1.1\r\nHost: test.invalid\r\n\r\n");
+    std::array<char,1024> output{};
+    output.fill('X');const auto untouched=output;
+    const BotReadApiResult ok{A::ready,2,2};
+    const auto measure=write_native_http_read_response(request,ok,"[]",{});
+    expect(measure.status==W::capacity&&measure.http_status==200&&measure.size==0,
+        "HTTP response sizing");
+    const auto short_write=write_native_http_read_response(request,ok,"[]",
+        std::span{output}.first(measure.required-1));
+    expect(short_write.status==W::capacity&&output==untouched,
+        "HTTP response no partial write");
+    const auto complete=write_native_http_read_response(request,ok,"[]",
+        std::span{output}.first(measure.required));
+    constexpr std::string_view expected="HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: 2\r\nCache-Control: no-cache, no-store, must-revalidate\r\n"
+        "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n[]";
+    expect(complete.status==W::ready&&complete.size==complete.required&&
+        std::string_view(output.data(),complete.size)==expected&&output[complete.size]=='X',
+        "HTTP exact successful framing");
+    output=untouched;
+    expect(write_native_http_read_response(request,ok,"[",output).status==W::invalid&&
+        write_native_http_read_response({H::incomplete},ok,"[]",output).status==W::incomplete&&
+        output==untouched,"HTTP invalid or incomplete writes nothing");
+    const auto error=[&](A status,unsigned code){
+        const auto r=write_native_http_read_response(request,{status},"PRIVATE",output);
+        expect(r.status==W::ready&&r.http_status==code,"HTTP error status");
+        const auto wire=std::string_view(output.data(),r.size);
+        const auto sep=wire.find("\r\n\r\n");
+        expect(sep!=std::string_view::npos&&wire.find("PRIVATE")==std::string_view::npos&&
+            wire.find("Connection: close\r\n")!=std::string_view::npos&&
+            wire.find("Content-Length: "+std::to_string(wire.size()-sep-4)+"\r\n")!=
+                std::string_view::npos,"HTTP error fixed body and byte length");
+        return std::string(wire);
+    };
+    const auto auth=error(A::unauthorized,401);
+    expect(auth.find("WWW-Authenticate: Basic realm=\"TS3AudioBot\"\r\n")!=std::string::npos&&
+        auth.find("\"ErrorCode\":2")!=std::string::npos,"HTTP 401 challenge");
+    const auto forbidden=error(A::forbidden,403);
+    expect(forbidden==error(A::not_found,403),"HTTP hide denied/missing target distinction");
+    (void)error(A::malformed,400);
+    (void)error(A::unsupported,404);
+    expect(error(A::method_not_allowed,405).find("Allow: GET\r\n")!=std::string::npos,
+        "HTTP method allow header");
+    (void)error(A::unavailable,503);
+    (void)error(A::capacity,500);
+    (void)error(A::invalid_snapshot,500);
+    const auto head=parse_native_http_read_request(
+        "HEAD /api/bot/list HTTP/1.1\r\nHost: test.invalid\r\n\r\n");
+    const auto no_body=write_native_http_read_response(head,{A::method_not_allowed},{},output);
+    expect(no_body.status==W::ready&&no_body.http_status==405&&
+        std::string_view(output.data(),no_body.size).ends_with("\r\n\r\n"),
+        "HTTP HEAD must omit response body");
+    const auto bad=write_native_http_read_response({H::malformed},ok,"PRIVATE",output);
+    expect(bad.status==W::ready&&bad.http_status==400&&
+        std::string_view(output.data(),bad.size).find("PRIVATE")==std::string_view::npos,
+        "HTTP malformed request cannot use success body");
+    const auto large=write_native_http_read_response({H::too_large},ok,"PRIVATE",output);
+    expect(large.status==W::ready&&large.http_status==431,"HTTP header limit response");
+    std::cout<<"Native HTTP response: byte framing, redacted errors, existence hiding and atomic capacity PASS\n";
+}
 void native_http_read_framing()
 {
     using S=HttpReadStatus;
@@ -2594,5 +2661,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

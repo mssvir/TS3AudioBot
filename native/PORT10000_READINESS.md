@@ -180,7 +180,23 @@ present. It intentionally supports no HTTP/1.0, request body, connection
 reuse or proxy identity headers. The eventual transport must enforce
 trusted TLS/local peer, deadline, one response then close, and private
 request-buffer wiping; this parser does not perform those actions.
-No listener or HTTP response writer is introduced yet.
+The request parser remains offline; no listener is introduced.
+
+The NativeHttpReadResponse writer now frames a successful dispatcher JSON
+body or fixed, redacted error JSON with a byte-accurate Content-Length,
+application/json, no-store, nosniff and Connection: close. It measures
+capacity before writing, omits the body for a parsed HEAD request and
+never forwards raw request data or arbitrary exception messages.
+401 includes a Basic challenge; 405 includes Allow: GET. Missing and
+forbidden bot targets deliberately share an identical 403 response to
+avoid existence disclosure, unlike the managed missing-bot 422 path.
+Other experimental mappings include 431 for oversized headers, 503 for
+temporarily unavailable snapshots and 500 for internal/capacity errors.
+These are conservative initial mappings, not verified managed response
+parity. No socket listener, trusted transport or actual rights/token
+providers are implemented. The first request-framing build failed under
+-Werror=missing-field-initializers; explicit empty defaults for borrowed
+request views correct that diagnostic without weakening warnings.
 
 ## Implementation and verification sequence
 
