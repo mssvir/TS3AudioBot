@@ -68,7 +68,11 @@ marker is deferred until the self-channel snapshot and a separate correlated
 `channelsubscribe cid=<approved channel>` succeed. The scoped subscription
 is an interoperability hypothesis motivated by the managed client subscribing
 after channel enumeration; it does not subscribe to every channel or replace
-sender UID/channel verification. Redacted admission counters distinguish
+sender UID/channel verification. A relevant authenticated unsubscribe
+notification revokes the probe during pending or confirmed subscription;
+malformed unsubscribe data, sender departure or movement also fail closed.
+A revoked or closed receiver cannot resume admission or decode more packets.
+Redacted admission counters distinguish
 enter events, matching UID/channel and parsed voice candidates without
 printing identities or payloads. Capture its stderr as
 private binary stereo 48 kHz S16LE, and stdout as separate redacted receipts.

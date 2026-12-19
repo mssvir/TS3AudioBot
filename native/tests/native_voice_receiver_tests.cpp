@@ -74,7 +74,34 @@ int main()
         stats.uid_matches==1&&stats.voice_candidates==4&&stats.voice_without_sender==1&&
         stats.voice_other_sender==1);
     expect(!receiver.observe("notifyclientmoved clid=42 ctid=402"));
+    expect(receiver.failed()&&!receiver.complete());
+    expect(!receiver.observe("notifycliententerview cfid=0 ctid=401 clid=42 client_unique_identifier=abcdefghijklmnopqrstuvwxyza="));
+    expect(!sink.consume(sink.context,voice,VoicePacketProtection::authenticated));
     expect(receiver.close());
+    expect(!receiver.begin(2)&&!receiver.close());
+
+    TestVoiceReceiver pending(uid,401,2,output.get());
+    expect(pending.begin(4));
+    expect(pending.observe("notifycliententerview cfid=0 ctid=401 clid=42 client_unique_identifier=abcdefghijklmnopqrstuvwxyza=",false));
+    expect(pending.admission_stats().uid_matches==0);
+    expect(pending.observe("notifychannelunsubscribed cid=402",false));
+    expect(!pending.observe("notifychannelunsubscribed cid=402|cid=401",false));
+    expect(pending.failed());
+    expect(!pending.observe("notifychannelsubscribed cid=401"));
+    expect(pending.close());
+
+    TestVoiceReceiver unsubscribed(uid,401,2,output.get());
+    expect(unsubscribed.begin(5));
+    expect(unsubscribed.observe("notifycliententerview cfid=0 ctid=401 clid=42 client_unique_identifier=abcdefghijklmnopqrstuvwxyza="));
+    auto revoked_sink=unsubscribed.sink();
+    expect(!unsubscribed.observe("  notifychannelunsubscribed cid=401"));
+    expect(!revoked_sink.consume(revoked_sink.context,voice,VoicePacketProtection::authenticated));
+    expect(unsubscribed.close());
+
+    TestVoiceReceiver malformed(uid,401,2,output.get());
+    expect(malformed.begin(6));
+    expect(!malformed.observe("notifychannelunsubscribed cid=bad")&&malformed.failed());
+    expect(malformed.close());
 
     TestVoiceReceiver wrong_channel(uid,401,2,output.get());
     expect(wrong_channel.begin(2));

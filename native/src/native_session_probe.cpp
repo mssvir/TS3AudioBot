@@ -120,7 +120,8 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                         std::puts("probe_channel_snapshot_failed");return 1;
                     }
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
-                    if(receiver&&receiver_subscribed&&!receiver->observe(wire)){
+                    if(receiver&&(receiver_subscription_pending||receiver_subscribed)&&
+                        !receiver->observe(wire,receiver_subscribed)){
                         std::puts("receiver_sender_membership_failed");return 1;
                     }
 #endif
