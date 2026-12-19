@@ -17,6 +17,26 @@ void expect(bool condition)
 
 int main()
 {
+    // A scoped, correlated subscription does not accept a wrong token,
+    // a denied response, body, or an unfinished request as readiness.
+    std::array<char,128> body{},wire{};
+    CommandResponse subscription(body);
+    const std::array<CommandField,1> fields{{{"cid","401"}}};
+    auto prepared=subscription.prepare("channelsubscribe",fields,receiver_subscription_token,0,5000,wire);
+    expect(prepared&&std::string_view(wire.data(),prepared->wire_size)==
+        "channelsubscribe cid=401 return_code=1");
+    expect(subscription.mark_admitted());
+    expect(!verify_receiver_subscription(subscription.receive("notifychannelsubscribed cid=401",1)));
+    const auto success=subscription.receive("error id=0 msg=ok return_code=1",2);
+    expect(verify_receiver_subscription(success));
+    auto wrong=success;wrong.request->token=99;
+    expect(!verify_receiver_subscription(wrong));
+    wrong=success;wrong.error->id=1;
+    expect(!verify_receiver_subscription(wrong));
+    wrong=success;wrong.body="cid=401";
+    expect(!verify_receiver_subscription(wrong));
+    wrong=success;wrong.kind=ResponseInput::body;
+    expect(!verify_receiver_subscription(wrong));
     ClientUid uid{};
     constexpr std::string_view expected_uid="abcdefghijklmnopqrstuvwxyza=";
     std::copy(expected_uid.begin(),expected_uid.end(),uid.begin());
@@ -36,6 +56,7 @@ int main()
     auto sink=receiver.sink();
     IncomingVoiceView voice{65535,42,VoiceCodec::opus_music,false,std::span{packet}.first(size)};
     expect(!sink.consume(sink.context,voice,VoicePacketProtection::authenticated));
+    expect(receiver.observe("notifycliententerview cfid=0 ctid=401 clid=40"));
     expect(receiver.observe("notifycliententerview cfid=0 ctid=401 clid=41 client_unique_identifier=other"));
     expect(receiver.observe("notifycliententerview cfid=0 ctid=401 clid=42 client_unique_identifier=abcdefghijklmnopqrstuvwxyza="));
     voice.sender_id=41;
@@ -48,6 +69,10 @@ int main()
     voice.voice_id=0;voice.audio=std::span{packet}.first(size);
     expect(sink.consume(sink.context,voice,VoicePacketProtection::authenticated));
     expect(receiver.complete()&&std::ftell(output.get())==7680);
+    const auto stats=receiver.admission_stats();
+    expect(stats.enters==3&&stats.channel_matches==3&&stats.uid_present==2&&
+        stats.uid_matches==1&&stats.voice_candidates==4&&stats.voice_without_sender==1&&
+        stats.voice_other_sender==1);
     expect(!receiver.observe("notifyclientmoved clid=42 ctid=402"));
     expect(receiver.close());
 

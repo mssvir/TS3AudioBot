@@ -72,7 +72,8 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
         ClientHandshakeMode::modern,seconds,start,deadline,clientinit);
     if(!id){std::puts("probe_start_failed");return 1;}
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
-    if(receiver&&!receiver->begin(*id)){(void)owner.stop(*id);return 1;}
+    if(receiver&&(!expected_channel||!receiver->begin(*id))){(void)owner.stop(*id);return 1;}
+    bool receiver_subscription_pending=false,receiver_subscribed=false;
 #endif
     bool activated=false,init_sent=false,confirmed=false,channel_pending=false,channel_verified=false;
     constexpr std::uint64_t membership_token=1;
@@ -119,7 +120,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                         std::puts("probe_channel_snapshot_failed");return 1;
                     }
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
-                    if(receiver&&channel_verified&&!receiver->observe(wire)){
+                    if(receiver&&receiver_subscribed&&!receiver->observe(wire)){
                         std::puts("receiver_sender_membership_failed");return 1;
                     }
 #endif
@@ -171,18 +172,55 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
                         std::puts("probe_channel_snapshot_failed");return 1;
                     }
                     channel_pending=false;channel_verified=true;
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+                    // The runner starts the sender on this marker. For a receiver,
+                    // defer it until its own scoped subscription is also confirmed.
+                    if(!receiver){
+#endif
+                        std::puts("probe_channel_snapshot_verified");
+                        std::fflush(stdout);
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+                    }
+#endif
+                }
+#ifdef MSSV_NATIVE_VOICE_RECEIVER
+                if(receiver&&receiver_subscription_pending&&msg.response&&
+                    msg.response->kind==ResponseInput::completed){
+                    if(!membership.permits(*id)||!verify_receiver_subscription(*msg.response)){
+                        std::puts("receiver_subscription_failed");return 1;
+                    }
+                    receiver_subscription_pending=false;receiver_subscribed=true;
+                    std::puts("receiver_subscription_verified");
                     std::puts("probe_channel_snapshot_verified");
                     std::fflush(stdout);
                 }
+#endif
                 continue;
             }
             if(confirmed&&!plan->write_interest){
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
                 if(receiver&&channel_verified){
-                    if(receiver->failed()){std::puts("receiver_voice_failed");return 1;}
-                    if(receiver->complete()){
-                        if(std::fflush(stderr)!=0)return 1;
-                        std::puts("receiver_decode_complete");return 0;
+                    if(!receiver_subscribed&&!receiver_subscription_pending){
+                        std::array<char,20> decimal{};
+                        const auto n=std::to_chars(decimal.data(),decimal.data()+decimal.size(),expected_channel);
+                        if(n.ec!=std::errc{})return 1;
+                        const std::array<CommandField,1> fields{{{"cid",{decimal.data(),
+                            static_cast<std::size_t>(n.ptr-decimal.data())}}}};
+                        const auto staged=owner.request(*id,now,"channelsubscribe",fields,
+                            receiver_subscription_token,5000,query);
+                        if(staged.status==TrackedSendStatus::staged){
+                            receiver_subscription_pending=true;continue;
+                        }
+                        if(staged.status!=TrackedSendStatus::busy){
+                            std::puts("receiver_subscription_failed");return 1;
+                        }
+                    }
+                    if(receiver_subscribed){
+                        if(receiver->failed()){std::puts("receiver_voice_failed");return 1;}
+                        if(receiver->complete()){
+                            if(std::fflush(stderr)!=0)return 1;
+                            std::puts("receiver_decode_complete");return 0;
+                        }
                     }
                 }else
 #endif
@@ -217,7 +255,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
             const auto io=owner.service_io(*id,Clock::now(),(ready.revents&POLLIN)!=0,
                 (ready.revents&POLLOUT)!=0,raw,scratch
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
-                ,receiver&&channel_verified?receiver->sink():IncomingVoiceSink{}
+                ,receiver&&receiver_subscribed?receiver->sink():IncomingVoiceSink{}
 #endif
                 );
             if(io.step==S::failed||io.step==S::invalid||io.step==S::stale){
