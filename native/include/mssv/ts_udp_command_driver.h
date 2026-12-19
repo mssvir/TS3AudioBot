@@ -17,7 +17,7 @@ struct UdpInitInput {
     std::optional<std::uint32_t> server_error;
 };
 enum class UdpNegotiationInput { stale,invalid,would_block,ignored,candidate,duplicate,failed };
-enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,bootstrap_ack,invalid,stale,failed };
+enum class UdpCommandInput { would_block,ignored,admitted,duplicate,control,bootstrap_ack,invalid,stale,failed,voice };
 enum class UdpOwnedPhase { init1,solve,identity_reply,finish_init,negotiation,
     initial_ack,prepare_keys,clientek,activate,expired };
 // Diagnostic metadata only; no packet bytes, field values, keys or identity.
@@ -37,7 +37,7 @@ struct UdpOwnedPlan {
 // externally driven initial bootstrap and the post-key command session.
 // Kernel endpoint filtering is NOT peer authentication. External owner
 // must establish independent trust and fresh keys; optional Init1 wire
-// exchange and optional keepalive, no DNS, inbound voice or reactor here.
+// exchange, optional keepalive and opt-in voice delivery; no DNS or reactor.
 // No internal polling loop or threads; each I/O call handles one datagram.
 // fd() is borrowed solely for readiness registration; never close,
 // reconnect, read or write it externally.
@@ -742,7 +742,8 @@ public:
     // and discarded without leaking partial data to the command decoder.
     // Invalid caller storage does not consume any datagram.
     [[nodiscard]] UdpCommandInput receive_one(std::uint64_t id,std::uint64_t now,
-        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        IncomingVoiceSink voice={}) noexcept
     {
         using R=UdpCommandInput;using S=UdpSocket::State;
         if(!matches(id))return R::stale;
@@ -755,12 +756,13 @@ public:
         if(received.state==S::would_block)return R::would_block;
         if(received.state==S::truncated||received.state==S::invalid)return R::ignored;
         if(received.state!=S::ok){(void)close(id);return R::failed;}
-        const auto result=session_.receive(id,now,raw.first(received.size),scratch.first(receive_buffer_limit));
+        const auto result=session_.receive(id,now,raw.first(received.size),scratch.first(receive_buffer_limit),voice);
         if(!session_.active()){socket_.close();return R::failed;}
         switch(result){
         case CommandSessionInput::admitted:return R::admitted;
         case CommandSessionInput::duplicate:return R::duplicate;
         case CommandSessionInput::control:return R::control;
+        case CommandSessionInput::voice:return R::voice;
         case CommandSessionInput::bootstrap_ack:return R::bootstrap_ack;
         case CommandSessionInput::ignored:return R::ignored;
         case CommandSessionInput::stale:return R::stale;

@@ -6,7 +6,7 @@
 #include "mssv/ts_tracked_send.h"
 
 namespace mssv::ts {
-enum class CommandSessionInput { ignored,admitted,duplicate,control,bootstrap_ack,failed,stale };
+enum class CommandSessionInput { ignored,admitted,duplicate,control,bootstrap_ack,failed,stale,voice };
 struct CommandSessionMessage {
     SessionGateOutput status=SessionGateOutput::invalid;
     std::size_t size=0;
@@ -19,7 +19,7 @@ struct CommandSessionMessage {
 // The caller MUST establish independent peer trust, negotiate fresh keys,
 // retain the same connected endpoint throughout, and (modern mode) have
 // actually sent clientek using the bootstrap path before begin_trusted.
-// No DNS, initial handshake, inbound voice, or implicit fallback. Legacy cleartext
+// No DNS, initial handshake or implicit fallback. Inbound voice is opt-in. Legacy cleartext
 // keepalive is explicitly opt-in and never renews authenticated idle.
 // All scratch spans are disjoint; callbacks may not retain/reenter.
 // On failure the owner clears protocol state; caller must close transport
@@ -145,7 +145,8 @@ public:
     // session admission. Only fresh admitted
     // command traffic or a matched fresh EAX ACK refreshes the idle clock.
     [[nodiscard]] CommandSessionInput receive(std::uint64_t id,std::uint64_t now,
-        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        IncomingVoiceSink voice={}) noexcept
     {
         using R=CommandSessionInput;
         if(!active_||id!=epoch())return R::stale;
@@ -153,6 +154,9 @@ public:
         if(init_pending_)return R::ignored;
         const auto view=parse_datagram(Direction::server_to_client,raw);
         if(!view)return R::ignored;
+        if(view->header.type==Type::voice){
+            return voice.consume&&gate_.receive_voice(id,now,raw,scratch,voice)?R::voice:R::ignored;
+        }
         if(view->header.has(Flag::unencrypted)){
             if(!keepalive_||!ready())return R::ignored;
             const auto control=sender_.incoming_control(raw);

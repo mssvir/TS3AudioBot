@@ -107,6 +107,15 @@ struct IncomingVoiceView {
     bool whisper;
     std::span<const std::uint8_t> audio;
 };
+enum class VoicePacketProtection { authenticated, cleartext };
+// Optional synchronous observer for normal inbound voice. The caller owns
+// channel/sender admission, cleartext sequencing and the decoder. Neither
+// the payload nor its span may be retained and the callback cannot reenter.
+struct IncomingVoiceSink {
+    void* context=nullptr;
+    bool (*consume)(void*,const IncomingVoiceView&,VoicePacketProtection) noexcept=nullptr;
+    bool allow_cleartext=false;
+};
 // S2C layout from AudioPacketReader.Write: ID, sender, codec, data.
 // Borrowed view, no authentication, sequence admission, jitter handling
 // or decoding. The caller must enforce endpoint/session/cleartext policy.

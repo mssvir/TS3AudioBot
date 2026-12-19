@@ -44,6 +44,16 @@ public:
         std::uint16_t forward_limit,std::uint16_t backward_limit,
         ReceiveAdmission admit,void* context) noexcept;
     [[nodiscard]] std::optional<Sequence> highest(Type type) const noexcept;
+    // Explicit normal-voice path. A legacy prefix is not authentication
+    // and does not change the authenticated replay windows.
+    [[nodiscard]] std::optional<DatagramView> cleartext_voice(
+        std::span<const std::uint8_t> raw) const noexcept
+    {
+        if(direction_!=Direction::server_to_client)return std::nullopt;
+        const auto packet=open_plain_packet(material_,direction_,raw);
+        if(!packet||packet->header.type!=Type::voice)return std::nullopt;
+        return packet;
+    }
 private:
     Direction direction_=Direction::server_to_client;
     CryptoMaterial material_;

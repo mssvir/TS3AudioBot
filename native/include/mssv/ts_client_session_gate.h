@@ -64,6 +64,13 @@ public:
         return receiver_.receive(raw,scratch);
     }
 
+    [[nodiscard]] bool receive_voice(std::uint64_t epoch,std::uint64_t now,
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,IncomingVoiceSink sink) noexcept
+    {
+        if(!observe(epoch,now)||!application_ready())return false;
+        return receiver_.receive_voice(raw,scratch,sink);
+    }
+
     [[nodiscard]] SessionReceiveResult receive_normal_ack(std::uint64_t epoch,std::uint64_t now,
         std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
         AuthenticatedAckSink sink,void* context) noexcept

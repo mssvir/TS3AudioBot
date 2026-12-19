@@ -91,7 +91,8 @@ public:
         return out;
     }
     [[nodiscard]] OwnedConnectionIo service_io(std::uint64_t id,Time now,
-        bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+        bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        IncomingVoiceSink voice={}) noexcept
     {
         using R=OwnedHandshakeStep;using I=UdpCommandInput;
         if(!id||id!=attempt())return {R::stale,{}};
@@ -114,7 +115,7 @@ public:
             return {accepted?R::progress:R::waiting,{},accepted};
         }
         if(!readable||!driver_.read_interest(session_epoch_))return {R::waiting,{}};
-        const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch);
+        const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch,voice);
         switch(input){
         case I::failed:return {R::failed,input};
         case I::stale:return {R::stale,input};

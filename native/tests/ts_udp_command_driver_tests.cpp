@@ -1989,6 +1989,45 @@ void modern_transport_handoff()
     expect_command_ack(4);
     std::cout<<"TeaSpeak notifyclientinfo lexical compatibility: local authenticated fixture PASS\n";
 
+    struct VoiceReceipt {
+        unsigned authenticated=0,cleartext=0;
+        static bool consume(void* context,const IncomingVoiceView& voice,VoicePacketProtection protection) noexcept
+        {
+            auto& counters=*static_cast<VoiceReceipt*>(context);
+            if(voice.sender_id!=9||voice.voice_id!=31||voice.codec!=VoiceCodec::opus_music||
+                voice.whisper||voice.audio.size()!=2||voice.audio[0]!=0xf8)return false;
+            if(protection==VoicePacketProtection::authenticated)++counters.authenticated;
+            else ++counters.cleartext;
+            return true;
+        }
+    } voice_receipt;
+    IncomingVoiceSink voice_sink{&voice_receipt,VoiceReceipt::consume};
+    const std::array<std::uint8_t,7> voice_payload{0,31,0,9,5,0xf8,0xff};
+    const auto voice_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{0,0,Type::voice,0},Sequence{0,0},voice_payload,raw);
+    expect(voice_size.has_value(),"authenticated voice fixture");
+    const auto voice_wire=raw;
+    const auto send_voice=[&]{reply(std::span{voice_wire}.first(*voice_size));};
+    send_voice();
+    expect(driver.receive_one(1,5,raw,scratch)==I::ignored,"voice ignored without a sink");
+    send_voice();
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::voice&&voice_receipt.authenticated==1,
+        "authenticated Opus payload reaches the opt-in receiver");
+    send_voice();
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::ignored&&voice_receipt.authenticated==1,
+        "authenticated voice replay is excluded");
+    const auto plain_voice_size=seal_plain_packet(server,Direction::server_to_client,
+        Header{1,0,Type::voice,static_cast<std::uint8_t>(Flag::unencrypted)},voice_payload,raw);
+    expect(plain_voice_size.has_value(),"cleartext voice fixture");
+    const auto plain_voice_wire=raw;
+    reply(std::span{plain_voice_wire}.first(*plain_voice_size));
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::ignored&&voice_receipt.cleartext==0,
+        "cleartext voice requires explicit opt-in");
+    voice_sink.allow_cleartext=true;
+    reply(std::span{plain_voice_wire}.first(*plain_voice_size));
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::voice&&voice_receipt.cleartext==1&&driver.ready(),
+        "cleartext voice remains distinguishable from authenticated voice");
+
     bootstrap_ack(1);
     expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
         "no bootstrap fallback after confirmation");
