@@ -16,7 +16,7 @@ Do not treat stdout alone as proof that the runner executed anything.
 
 Required expectation fields: source_sha (40 lowercase hex), artifact_sha256
 and binary_sha256 (64 lowercase hex each), repository, workflow, runner,
-run_id, run_attempt, endpoint, channel_id, mode (login or playback).
+run_id, run_attempt, endpoint, channel_id, mode (login, playback or receiver).
 Receipt contains all these plus runner_environment ("self-hosted"),
 exit_code (integer), timed_out (boolean), markers (ordered string array)
 and cleanup_verified (boolean). Never include private identity or passwords.
@@ -67,7 +67,11 @@ receiver emits `probe_channel_snapshot_verified`. Capture its stderr as
 private binary stereo 48 kHz S16LE, and stdout as separate redacted receipts.
 It requires the configured number of contiguous 20 ms Opus Music packets,
 reports encrypted and cleartext packet counts separately, and closes the
-transport and decoder before successful exit. The runner must independently
+transport and decoder before successful exit. The receipt verifier accepts a distinct `receiver` mode with the exact ordered
+login, channel, sender UID/channel, decode-complete and socket/decoder cleanup
+markers. It rejects sender-only playback receipts and requires zero exit,
+no timeout and verified cleanup. It does not compare PCM, attest provenance,
+or set `audible_reception_verified` to true. The runner must independently
 compare this PCM to its generated reference, check process cleanup, and
 repeat with the same independent receiver identity before live audio acceptance.
 The runner must remove its own run-scoped receiver identity and lock after both

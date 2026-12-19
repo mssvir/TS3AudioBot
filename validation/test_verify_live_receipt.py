@@ -23,6 +23,20 @@ class ReceiptTests(unittest.TestCase):
         self.receipt["markers"] = copy.deepcopy(MARKERS["playback"])
         self.assertIsNone(verify(self.expected, self.receipt))
 
+    def test_receiver(self):
+        self.expected["mode"] = self.receipt["mode"] = "receiver"
+        self.receipt["markers"] = copy.deepcopy(MARKERS["receiver"])
+        self.assertIsNone(verify(self.expected, self.receipt))
+        marks = self.receipt["markers"]
+        for invalid in (MARKERS["login"], MARKERS["playback"], marks[:-1],
+                        marks[:4] + marks[5:], marks[:4] + [marks[5], marks[4], marks[6]],
+                        marks + [marks[-1]]):
+            with self.subTest(markers=invalid):
+                self.assertIsNotNone(verify(self.expected, dict(self.receipt, markers=invalid)))
+        self.assertIsNotNone(verify(self.expected, dict(self.receipt, cleanup_verified=False)))
+        self.assertIsNotNone(verify(self.expected, dict(self.receipt, exit_code=1)))
+        self.assertIsNotNone(verify(self.expected, dict(self.receipt, timed_out=True)))
+
     def test_every_pin(self):
         for key, value in self.expected.items():
             with self.subTest(key=key):

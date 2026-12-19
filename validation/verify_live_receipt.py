@@ -18,6 +18,15 @@ MARKERS = {
         "probe_channel_snapshot_verified",
         "probe_login_only_complete",
     ],
+    "receiver": [
+        "probe_clientek_key_confirmed",
+        "probe_clientinit_sent",
+        "probe_initserver_authenticated",
+        "probe_channel_snapshot_verified",
+        "receiver_sender_uid_channel_verified",
+        "receiver_decode_complete",
+        "receiver_socket_decoder_cleanup_verified",
+    ],
     "playback": [
         "session_confirmed",
         "channel_snapshot_verified",
@@ -102,6 +111,10 @@ def main():
     if reason is None:
         result["login_evidence_present"] = True
         result["playback_transport_evidence_present"] = expected["mode"] == "playback"
+        # Receiver markers establish receipt consistency only; independent
+        # PCM/reference comparison and provenance remain runner obligations.
+        if expected["mode"] == "receiver":
+            result["receiver_decode_evidence_present"] = True
     print(json.dumps(result, sort_keys=True))
     return 0 if reason is None else 1
 
