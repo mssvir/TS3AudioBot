@@ -7,8 +7,8 @@ namespace mssv::ts {
 enum class HttpReadStatus { incomplete,ready,malformed,too_large };
 struct HttpReadRequest {
     HttpReadStatus status=HttpReadStatus::incomplete;
-    std::string_view method,target;
-    std::optional<std::string_view> authorization;
+    std::string_view method{},target{};
+    std::optional<std::string_view> authorization{};
 };
 namespace http_read_detail {
 inline bool token_char(unsigned char c) noexcept
