@@ -123,6 +123,20 @@ listener or persistence is introduced by this serializer.
 Profile loading, actual panel-response fixtures and authorization remain
 required.
 
+The offline NativeBotRoute recognizer accepts only canonical GET forms
+for bot/list, bot/use/{id}/(/bot/info), and bot/info/template/{name}.
+It bounds the original raw origin-form target (1024 bytes), signed-int32
+nonnegative ID and decoded UTF-8 name (128 bytes). Structural command
+syntax is recognized before decoding a single template argument; encoded
+delimiters remain literal data and are never reinterpreted as paths.
+Malformed escapes, controls, invalid UTF-8, raw query/fragment, ambiguous
+or extra syntax and unsupported commands cannot select a supported route.
+This is a deliberately narrower subset than the managed generic AST
+parser (no alternative quoting, encoded command tokens, arbitrary nesting,
+query/body handling or mutations). A successful parse is not permission
+to read data. No HTTP listener or dispatch is wired; actual authentication,
+rights and managed error mapping must precede any exposure.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and

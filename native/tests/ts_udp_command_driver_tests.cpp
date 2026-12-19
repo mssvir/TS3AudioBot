@@ -3,6 +3,7 @@
 #include "mssv/native_bot_registry.h"
 #include "mssv/native_bot_catalog.h"
 #include "mssv/native_bot_json.h"
+#include "mssv/native_bot_route.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1604,6 +1605,47 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_bot_route_parsing()
+{
+    using S=BotRouteStatus;
+    using K=BotRouteKind;
+    const auto list=parse_bot_route("GET","/api/bot/list");
+    expect(list.status==S::ready&&list.kind==K::list,"route exact bot list");
+    auto route=parse_bot_route("GET","/api/bot/use/0/(/bot/info)");
+    expect(route.status==S::ready&&route.kind==K::info&&route.id==0,"route nested bot info");
+    route=parse_bot_route("GET","/api/bot/use/2147483647/(/bot/info)");
+    expect(route.status==S::ready&&route.id==2147483647u,"route int32 max");
+    route=parse_bot_route("GET","/api/bot/info/template/radio%20%28A%29%2F%252F%2B+");
+    expect(route.status==S::ready&&route.kind==K::template_info&&
+        route.template_name()=="radio (A)/%2F++","route decode argument once, no form decoding");
+    route=parse_bot_route("GET","/api/bot/info/template/%D8%A2");
+    expect(route.status==S::ready&&route.template_name()=="\xd8\xa2","route UTF-8 argument");
+    for(const auto invalid:{
+        "/api/bot/use/-1/(/bot/info)","/api/bot/use/2147483648/(/bot/info)",
+        "/api/bot/use/%31/(/bot/info)","/api/bot/use//(/bot/info)",
+        "/api/bot/info/template/","/api/bot/info/template/a/b",
+        "/api/bot/info/template/a(/bot/list)","/api/bot/info/template/%00",
+        "/api/bot/info/template/%0A","/api/bot/info/template/%C0%AF",
+        "/api/bot/info/template/%","/api/bot/info/template/%GG",
+        "/api/bot/list?x=1","/api/bot/list#x","http://test.invalid/api/bot/list",
+        "/api/bot/info/template/a\\b"})
+        expect(parse_bot_route("GET",invalid).status==S::malformed,"route malformed rejected");
+    for(const auto unsupported:{
+        "/api/bot/list/","/api/bot/%6cist","/api/bot/use/0/%28/bot/info%29",
+        "/api/bot/use/0/(/bot/disconnect)","/api/bot/use/0/(/bot/info)/extra",
+        "/api/bot/connect/template/radio","/api/xecute/(/bot/list)","/other"})
+        expect(parse_bot_route("GET",unsupported).status==S::unsupported,
+            "route unsupported cannot dispatch another command");
+    expect(parse_bot_route("POST","/api/bot/list").status==S::method_not_allowed&&
+        parse_bot_route("HEAD","/api/bot/list").status==S::method_not_allowed,
+        "route method restriction");
+    const std::string base="/api/bot/info/template/";
+    expect(parse_bot_route("GET",base+std::string(128,'a')).status==S::ready&&
+        parse_bot_route("GET",base+std::string(129,'a')).status==S::malformed&&
+        parse_bot_route("GET",base+std::string(1024,'a')).status==S::malformed,
+        "route bounded target and decoded name");
+    std::cout<<"Native bot routes: exact read-only grammar, single decode and bounded rejection PASS\n";
+}
 void native_bot_json_projection()
 {
     using S=PanelBotStatus;
@@ -2359,5 +2401,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
