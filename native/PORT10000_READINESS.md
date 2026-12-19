@@ -111,7 +111,16 @@ unknown leased status without partial output. Names are exact and
 case-sensitive; empty offline template names are rejected conservatively.
 The template input is not yet a persistent profile store. No HTTP endpoint
 is implemented, and no unauthenticated access or mutation path is introduced.
-Actual serialization, profile loading and panel-response fixtures remain
+A bounded, two-pass NativeBot JSON serializer now emits list and individual
+BotInfo bodies with Id, Name, Server and Status, preserving nulls and numeric
+enum values. It escapes JSON strings without heap allocation and rejects
+invalid metadata, unavailable snapshots and insufficient buffers before
+writing any body bytes. The independent literal fixtures are based on
+BotInfo and the Newtonsoft settings in Web/Api/JsonObject.cs; they are not
+a captured panel response or a managed runtime differential test.
+Inputs and output must be disjoint; no authorization, route parsing, HTTP
+listener or persistence is introduced by this serializer.
+Profile loading, actual panel-response fixtures and authorization remain
 required.
 
 ## Implementation and verification sequence

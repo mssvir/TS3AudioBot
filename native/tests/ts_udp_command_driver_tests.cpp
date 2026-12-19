@@ -2,6 +2,7 @@
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/native_bot_registry.h"
 #include "mssv/native_bot_catalog.h"
+#include "mssv/native_bot_json.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1603,6 +1604,64 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_bot_json_projection()
+{
+    using S=PanelBotStatus;
+    using R=BotJsonStatus;
+    // Source-derived BotInfo JSON fixtures (Newtonsoft default settings):
+    // exact casing, numeric enum, null fields and no transport metadata.
+    const PanelBotInfoView active{0,"radio\"\\\xe2\x80\xa8","test.invalid",S::connected};
+    const PanelBotInfoView offline{{},"radio-\xd8\xa2",{},S::offline};
+    const PanelBotInfoView anonymous{1,{},std::string_view{},S::connecting};
+    constexpr std::string_view expected_active=R"json({"Id":0,"Name":"radio\"\\\u2028","Server":"test.invalid","Status":2})json";
+    constexpr std::string_view expected_offline="{\"Id\":null,\"Name\":\"radio-\xd8\xa2\",\"Server\":null,\"Status\":0}";
+    constexpr std::string_view expected_anonymous=R"json({"Id":1,"Name":null,"Server":"","Status":1})json";
+    std::array<char,512> buffer{};
+    buffer.fill('X');
+    const auto first=serialize_bot_info(active,buffer);
+    expect(first.status==R::ready&&first.size==expected_active.size()&&
+        first.required==first.size&&std::string_view(buffer.data(),first.size)==expected_active&&
+        buffer[first.size]=='X',"bot JSON escaped active fixture and untouched suffix");
+    const auto measured=serialize_bot_info(active,{});
+    expect(measured.status==R::capacity&&measured.size==0&&measured.required==first.size,
+        "bot JSON sizing without output");
+    buffer.fill('X');
+    const auto before=buffer;
+    const auto short_result=serialize_bot_info(active,std::span{buffer}.first(first.size-1));
+    expect(short_result.status==R::capacity&&short_result.size==0&&
+        short_result.required==first.size&&buffer==before,"bot JSON short buffer atomic");
+    const auto exact=serialize_bot_info(active,std::span{buffer}.first(first.size));
+    expect(exact.status==R::ready&&std::string_view(buffer.data(),exact.size)==expected_active&&
+        buffer[exact.size]=='X',"bot JSON exact capacity");
+    BotCatalog<3> catalog{BotCatalogStatus::ready,{active,offline,anonymous},3};
+    const std::string list_expected="["+std::string(expected_active)+","+
+        std::string(expected_offline)+","+std::string(expected_anonymous)+"]";
+    auto list=serialize_bot_list(catalog,buffer);
+    expect(list.status==R::ready&&std::string_view(buffer.data(),list.size)==list_expected,
+        "bot JSON list fixture");
+    buffer.fill('X');
+    const auto untouched=buffer;
+    auto bad=catalog;bad.items[2].id.reset();
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON invalid last item leaves no partial body");
+    bad=catalog;bad.items[0].name="\xc0\xaf";
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON rejects invalid UTF-8");
+    bad=catalog;bad.items[0].server=std::string_view("a\0b",3);
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON rejects embedded NUL");
+    bad=catalog;bad.count=4;
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON rejects invalid count");
+    bad=catalog;bad.status=BotCatalogStatus::unavailable;
+    expect(serialize_bot_list(bad,buffer).status==R::unavailable&&buffer==untouched,
+        "bot JSON unavailable is not empty success");
+    bad=catalog;bad.count=0;
+    list=serialize_bot_list(bad,buffer);
+    expect(list.status==R::ready&&list.size==2&&std::string_view(buffer.data(),2)=="[]",
+        "bot JSON empty array");
+    std::cout<<"Native bot JSON: bounded list/info, nullability, escaping and atomic capacity PASS\n";
+}
 void native_bot_catalog_projection()
 {
     using S=PanelBotStatus;
@@ -2300,5 +2359,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
