@@ -72,3 +72,11 @@ compare this PCM to its generated reference, check process cleanup, and
 repeat with the same independent receiver identity before live audio acceptance.
 The runner must remove its own run-scoped receiver identity and lock after both
 sessions have stopped and verify that the sender identity store is preserved.
+
+TeaSpeak may send an authenticated `notifypermissionlist` catalog before
+`initserver`. If this bootstrap catalog exceeds the bounded lexical row or
+field storage, the Native receive gate consumes the already ordered command
+without publishing it or advancing session confirmation. The gate continues
+to require authenticated `initserver`; an oversized permission response after
+confirmation and oversized unrelated messages retain the existing failure
+behavior.

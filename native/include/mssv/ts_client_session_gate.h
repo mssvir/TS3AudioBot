@@ -96,14 +96,19 @@ public:
         CommandLexicalDiagnostic lexical{};
         const auto classified=classify_incoming_command(wire,parsed,&lexical);
         if(classified.kind==IncomingCommandKind::invalid){
-            // TeaSpeak can send large group catalogs during login. The Native
-            // playback path has no consumer for these oversized catalogs.
-            // Commands have already passed EAX, ordering and whole-text limits.
+            // TeaSpeak can send large permission catalogs before initserver
+            // and group catalogs after confirmation. The Native login/playback
+            // path has no consumer for these bootstrap catalogs. Commands
+            // have already passed EAX, ordering and whole-text limits. A
+            // discarded catalog cannot confirm or grant application access.
             const bool group_catalog=lexical.notification==NotificationKind::ServerGroupList||
                 lexical.notification==NotificationKind::ChannelGroupList;
+            const bool bootstrap_permissions=!application_ready()&&
+                lexical.notification==NotificationKind::PermList;
             const bool exceeds_catalog_storage=lexical.issue==CommandTextIssue::field_count||
                 lexical.issue==CommandTextIssue::row_count;
-            if(application_ready()&&group_catalog&&exceeds_catalog_storage)return {R::ignored};
+            if(exceeds_catalog_storage&&((application_ready()&&group_catalog)||bootstrap_permissions))
+                return {R::ignored};
             (void)close(epoch);
             return {R::failed,0,SessionCommandIssue::lexical,lexical};
         }

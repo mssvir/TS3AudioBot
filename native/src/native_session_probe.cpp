@@ -236,7 +236,7 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
             last_phase?static_cast<int>(*last_phase):-1,static_cast<unsigned>(d.issue),
             static_cast<unsigned>(d.accepted));
     }
-    const bool stopped=owner.stop(*id);
+    (void)owner.stop(*id);
     OPENSSL_cleanse(self_uid.data(),self_uid.size());
     OPENSSL_cleanse(query.data(),query.size());
     OPENSSL_cleanse(response.data(),response.size());
@@ -246,13 +246,13 @@ int run(const sockaddr_in& endpoint,const Identity& identity,const PublicPoint& 
 #ifdef MSSV_NATIVE_VOICE_RECEIVER
     if(receiver){
         receiver->report();
-        if(!receiver->close()||!stopped||owner.plan(*id,Clock::now())){
+        // A protocol failure can already have closed the UDP driver. Its
+        // transport attempt is zero exactly when no socket remains open.
+        if(!receiver->close()||owner.attempt()!=0){
             std::puts("receiver_cleanup_failed");return 1;
         }
         std::puts("receiver_socket_decoder_cleanup_verified");
     }
-#else
-    (void)stopped;
 #endif
     return result;
 }

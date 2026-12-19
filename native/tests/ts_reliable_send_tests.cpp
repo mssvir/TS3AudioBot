@@ -516,6 +516,83 @@ void authenticated_initserver_matrix()
     check("initserver aclid=0",false,false,SessionCommandIssue::initserver_fields);
     check("initserver aclid=7 aclid=8",false,false,SessionCommandIssue::lexical);
 }
+
+void bootstrap_permission_catalog()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    constexpr std::string_view name="notifypermissionlist";
+    std::string catalog(name);
+    for(unsigned row=0;row<65;++row){
+        catalog+=row?'|':' ';
+        catalog+="permid="+std::to_string(row+1)+" permname=";
+        catalog.append(525,'a');
+    }
+    expect(catalog.size()<=35853,"synthetic permission catalog size");
+    catalog.resize(35853,'a');
+    ParsedCommandText parsed{};CommandLexicalDiagnostic lexical{};
+    expect(classify_incoming_command(catalog,parsed,&lexical).kind==IncomingCommandKind::invalid&&
+        lexical.notification==NotificationKind::PermList&&lexical.issue==CommandTextIssue::row_count,
+        "live-sized permission catalog exceeds bounded row storage");
+
+    const auto check=[&](std::string_view wire,bool already_confirmed,bool ignore){
+        std::array<char,64> body{},command{};
+        ClientCommandSession<2,128> session(body);
+        CryptoMaterial server;
+        MockWire transport;
+        expect(server.initialize(alpha,beta,shared)&&
+            session.begin_trusted(ClientHandshakeMode::modern,0,100,alpha,beta,shared,
+                "clientinit client_nickname=bot")==1&&
+            session.poll(1,1,MockWire::send,&transport)==P::sent,"permission catalog setup");
+        std::array<std::uint8_t,normal_outgoing_limit> raw{},scratch{};
+        std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+        std::array<std::uint8_t,command_text_limit> text{};
+        std::uint16_t id=0;
+        const auto send=[&](std::string_view bytes,std::uint8_t flags){
+            const auto sealed=seal_encrypted_packet(server,Direction::server_to_client,
+                Header{id,0,Type::command,flags},Sequence{id,0},
+                {reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()},raw);
+            expect(sealed&&session.receive(1,2,std::span{raw}.first(*sealed),scratch)==I::admitted,
+                "authenticated catalog fragment admitted");
+            ++id;
+        };
+        const auto confirm=[&](){
+            send("initserver aclid=7",0);
+            expect(session.take(1,2,Type::command,assembled,text).status==O::confirmed&&session.ready(),
+                "only authenticated initserver confirms after permission catalog");
+        };
+        if(already_confirmed)confirm();
+        constexpr std::size_t chunk=480;
+        constexpr auto fragmented=static_cast<std::uint8_t>(Flag::fragmented);
+        for(std::size_t offset=0;offset<wire.size();offset+=chunk){
+            const auto part=wire.substr(offset,chunk);
+            const auto flags=offset==0||offset+part.size()==wire.size()?fragmented:std::uint8_t{0};
+            send(part,flags);
+        }
+        const auto result=session.take(1,2,Type::command,assembled,text);
+        if(ignore){
+            expect(result.status==O::ignored&&result.size==0&&!result.response&&session.active()&&
+                !session.ready()&&session.queued_acks()==id,
+                "bootstrap permission catalog is discarded without confirming or losing ACKs");
+            expect(session.request(1,2,"clientinfo",{},1,20,command).status==TrackedSendStatus::not_ready,
+                "discarded permission catalog cannot authorize application requests");
+            while(session.queued_acks())expect(session.poll(1,2,MockWire::send,&transport)==P::sent,
+                "permission catalog ACK committed");
+            confirm();
+            expect(session.close(1),"permission catalog test close");
+        }else{
+            expect(result.status==O::failed&&result.issue==SessionCommandIssue::lexical&&
+                !session.active(),"unrelated or post-confirmation oversized command fails closed");
+        }
+    };
+    check(catalog,false,true);
+    check(catalog,true,false);
+    const std::string unrelated="notifycliententerview"+catalog.substr(name.size());
+    check(unrelated,false,false);
+    std::cout<<"TeaSpeak pre-confirmation permission catalog: authenticated 35853-byte regression PASS\n";
 }
-int main(){try{authenticated_initserver_matrix();fragmented_bootstrap_handoff();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+}
+int main(){try{authenticated_initserver_matrix();bootstrap_permission_catalog();fragmented_bootstrap_handoff();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
