@@ -5,6 +5,7 @@
 #include "mssv/native_bot_json.h"
 #include "mssv/native_bot_route.h"
 #include "mssv/native_api_auth.h"
+#include "mssv/native_bot_read_api.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1606,6 +1607,99 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_bot_read_api_dispatch()
+{
+    using S=BotReadApiStatus;
+    using K=ApiReadScope::Kind;
+    using B=PanelBotStatus;
+    struct Policy {
+        unsigned calls=0;
+        bool global=true,other=false,offline=true,anonymous=false,info=true;
+        std::uint64_t generation=7;
+    } policy;
+    const auto lookup=[](void*,std::string_view uid) noexcept
+        ->std::optional<std::string_view>{
+        return uid=="test"?std::optional<std::string_view>{"token"}:std::nullopt;
+    };
+    const auto rights=[](void* context,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        auto& f=*static_cast<Policy*>(context);++f.calls;
+        if(p.status==ApiAuthStatus::anonymous&&!f.anonymous)return false;
+        if(p.status==ApiAuthStatus::authenticated&&p.user()!="test")return false;
+        if(command=="cmd.bot.info"&&!f.info)return false;
+        if(scope.kind==K::global)return f.global;
+        if(scope.kind==K::offline_template)return f.offline&&scope.name=="offline";
+        return scope.registration&&(scope.registration->id==0?
+            scope.registration->generation==f.generation:f.other);
+    };
+    std::array<ActiveBotView,2> active{{
+        {{0,7},{0,1},"radio-a","test.invalid",B::connected},
+        {{1,1},{1,1},"radio-b",{},B::connecting}
+    }};
+    const std::array<OfflineBotTemplateView,1> templates{{{"offline","off.invalid"}}};
+    std::array<char,512> buffer{};
+    buffer.fill('X');const auto untouched=buffer;
+    constexpr std::string_view valid="Basic dGVzdDp0b2tlbg==";
+    const auto call=[&](std::string_view path,std::optional<std::string_view> auth=
+        std::string_view{"Basic dGVzdDp0b2tlbg=="},bool use_policy=true){
+        return dispatch_bot_read_api<4>("GET",path,auth,true,lookup,nullptr,
+            use_policy?+rights:nullptr,&policy,active,templates,buffer);
+    };
+    expect(call("/api/bot/list","Basic invalid").status==S::unauthorized&&
+        policy.calls==0&&buffer==untouched,"read API authenticates before rights and output");
+    expect(call("/api/bot/list",{}).status==S::forbidden&&buffer==untouched,
+        "read API anonymous is not authorized by authentication alone");
+    expect(call("/api/bot/list",valid,false).status==S::forbidden&&buffer==untouched,
+        "read API missing policy denies");
+    policy.global=false;
+    expect(call("/api/bot/use/999/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API command denial before missing target");
+    policy.global=true;
+    expect(call("/api/bot/list").status==S::forbidden&&buffer==untouched,
+        "read API list cannot leak another bot");
+    expect(call("/api/bot/use/1/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API selected bot scope");
+    policy.info=false;
+    expect(call("/api/bot/use/0/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API nested command right required");
+    policy.info=true;
+    active[0].registration.generation=8;
+    expect(call("/api/bot/use/0/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API recycled ID needs new generation authorization");
+    active[0].registration.generation=7;
+    const auto result=call("/api/bot/use/0/(/bot/info)");
+    expect(result.status==S::ready&&std::string_view(buffer.data(),result.size)==
+        R"json({"Id":0,"Name":"radio-a","Server":"test.invalid","Status":2})json",
+        "read API authorized nested info response");
+    buffer=untouched;
+    expect(call("/api/bot/info/template/radio-b").status==S::forbidden&&buffer==untouched,
+        "read API active template cannot bypass scope");
+    policy.offline=false;
+    expect(call("/api/bot/info/template/offline").status==S::forbidden&&buffer==untouched,
+        "read API offline template scope");
+    policy.offline=true;
+    const auto off=call("/api/bot/info/template/offline");
+    expect(off.status==S::ready&&std::string_view(buffer.data(),off.size)==
+        R"json({"Id":null,"Name":"offline","Server":"off.invalid","Status":0})json",
+        "read API authorized offline info");
+    buffer=untouched;
+    expect(call("/api/bot/use/999/(/bot/info)").status==S::not_found&&
+        call("/api/bot/info/template/missing").status==S::not_found&&buffer==untouched,
+        "read API missing target no body");
+    active[1].status.reset();
+    expect(call("/api/bot/list").status==S::unavailable&&buffer==untouched,
+        "read API leased snapshot unavailable");
+    active[1].status=B::connecting;
+    policy.other=true;
+    const auto all=call("/api/bot/list");
+    expect(all.status==S::ready&&std::string_view(buffer.data(),all.size).starts_with("[")&&
+        std::string_view(buffer.data(),all.size).find("radio-b")!=std::string_view::npos,
+        "read API all scopes explicitly authorized");
+    buffer=untouched;
+    expect(call("/api/bot/use/0/(/bot/disconnect)").status==S::unsupported&&buffer==untouched,
+        "read API no mutation dispatch");
+    std::cout<<"Native read API: authentication, command/scope rights, generation and bounded JSON PASS\n";
+}
 void native_api_authentication()
 {
     using S=ApiAuthStatus;
@@ -2449,5 +2543,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

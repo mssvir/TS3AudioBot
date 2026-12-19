@@ -153,6 +153,22 @@ Authentication is not authorization; do not expose catalog data until
 command-level and bot-level rights have been checked. Tests use synthetic
 tokens only; actual token store migration and rights parity remain open.
 
+NativeBotReadApi now combines authentication, route recognition, catalog
+projection and JSON serialization in an offline read-only dispatch seam.
+The trusted rights adapter must allow the source-derived command names
+(cmd.bot.list, cmd.bot.use, cmd.bot.info, cmd.bot.info.template) and the
+resolved scope; active scopes carry the registration generation. Listing
+requires a global grant and every emitted scope, otherwise the entire
+response is denied. This intentionally conservative policy is not a port
+of the managed rights rule/matcher engine and can deny otherwise valid
+legacy calls. Template lookup cannot bypass an active bot's scope. Missing
+policy denies by default, unauthorized requests never project metadata,
+and denied/invalid requests leave output untouched. The result is a
+typed internal status, not a finalized HTTP status or error body. The
+owner must supply real token and rights providers and trusted transport,
+keep the snapshot stable, and consider existence-hiding error mapping
+before exposing the listener. No production config is changed.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and
