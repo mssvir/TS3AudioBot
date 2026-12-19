@@ -4,6 +4,7 @@
 #include "mssv/native_bot_catalog.h"
 #include "mssv/native_bot_json.h"
 #include "mssv/native_bot_route.h"
+#include "mssv/native_api_auth.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1605,6 +1606,53 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_api_authentication()
+{
+    using S=ApiAuthStatus;
+    struct Fixture {
+        bool active=true;
+        unsigned calls=0;
+    } fixture;
+    const auto lookup=[](void* context,std::string_view uid) noexcept
+        ->std::optional<std::string_view>{
+        auto& f=*static_cast<Fixture*>(context);
+        ++f.calls;
+        if(f.active&&uid=="test")return "token";
+        return std::nullopt;
+    };
+    expect(authenticate_native_api({},false,lookup,&fixture).status==S::denied&&
+        authenticate_native_api({},true,lookup,&fixture).status==S::anonymous&&
+        fixture.calls==0,"API auth explicit anonymous policy");
+    // All credentials here are synthetic, never production tokens.
+    const auto principal=authenticate_native_api("bAsIc dGVzdDp0b2tlbg==",false,lookup,&fixture);
+    expect(principal.status==S::authenticated&&principal.user()=="test"&&fixture.calls==1,
+        "API auth valid case insensitive Basic scheme");
+    expect(authenticate_native_api("Basic dGVzdDp0b2tlbg==",true,nullptr).status==S::denied,
+        "API auth missing lookup fails closed");
+    const auto before=fixture.calls;
+    for(const auto invalid:{
+        "", "Basic", "Basic ", "Bearer dGVzdDp0b2tlbg==",
+        "Basic  dGVzdDp0b2tlbg==", "Basic dGVzdDp0b2tlbg== ",
+        "Basic dGVzdDp0b2tlbg=", "Basic dGVzdDp0b2tlbh==",
+        "Basic dGVzdDp0b2tlbg=A", "Basic dGVzdDp0b2tlbg!!",
+        "Basic dGVzdA==", "Basic OnRva2Vu", "Basic dGVzdDo=",
+        "Basic dGVzdDp0b2sA", "Basic dGVzdDp0b2sK",
+        "Basic dGVzdDrArw=="})
+        expect(authenticate_native_api(invalid,true,lookup,&fixture).status==S::denied,
+            "API auth malformed header never anonymous");
+    expect(fixture.calls==before,"API auth rejects malformed credentials before lookup");
+    const auto denied=authenticate_native_api("Basic dGVzdDp3cm9uZw==",true,lookup,&fixture);
+    expect(denied.status==S::denied&&denied.user().empty(),"API auth wrong token no principal");
+    expect(authenticate_native_api("Basic b3RoZXI6dG9rZW4=",true,lookup,&fixture).status==S::denied,
+        "API auth unknown UID");
+    fixture.active=false;
+    expect(authenticate_native_api("Basic dGVzdDp0b2tlbg==",true,lookup,&fixture).status==S::denied,
+        "API auth revoked/expired token rejected by active lookup");
+    const std::string huge="Basic "+std::string(520,'A');
+    expect(authenticate_native_api(huge,true,lookup,&fixture).status==S::denied,
+        "API auth bounded header");
+    std::cout<<"Native API Basic authentication: strict decoding, active token lookup and fail-closed anonymous policy PASS\n";
+}
 void native_bot_route_parsing()
 {
     using S=BotRouteStatus;
@@ -2401,5 +2449,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

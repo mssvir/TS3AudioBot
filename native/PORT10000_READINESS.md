@@ -137,6 +137,22 @@ query/body handling or mutations). A successful parse is not permission
 to read data. No HTTP listener or dispatch is wired; actual authentication,
 rights and managed error mapping must precede any exposure.
 
+The offline NativeApiAuth component recognizes case-insensitive BASIC,
+decodes canonical bounded base64 into a wiped local buffer, splits at
+the first colon and verifies the token using a trusted active-token lookup
+and constant-time equal-length comparison. The UID (not the token) is
+returned in the principal. Header absence permits anonymous only when
+explicitly configured; malformed or rejected credentials never fall back.
+The token lookup must enforce expiry/revocation on every call; no database,
+credential cache or rights engine is implemented. Canonical encoding,
+nonempty credentials, byte limits (128 UID / 256 token), and rejecting
+credential controls/whitespace are conservative restrictions compared to
+the permissive managed parser. The HTTP adapter must reject duplicate
+Authorization headers and require trusted encrypted/local transport.
+Authentication is not authorization; do not expose catalog data until
+command-level and bot-level rights have been checked. Tests use synthetic
+tokens only; actual token store migration and rights parity remain open.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and
