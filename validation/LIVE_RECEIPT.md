@@ -52,9 +52,7 @@ self move, leave or channel deletion before completion.
 - [ReSpeak UDP framing and reliable command lanes](https://github.com/ReSpeak/tsdeclarations/blob/master/ts3protocol.md)
 - [TeamSpeak voice command response measurements](https://honeybbq.github.io/teamspeak-js/docs/measurements/voice-protocol-responses/)
 
-For an official Linux TeamSpeak client comparison, correlate the test client's
-own UDP direction, packet type, size and timing with connection and channel
-callbacks. Compare decoded playback at the receiver using the documented PCM
-callback. UDP metadata alone establishes transport behavior.
-
-- [TeamSpeak client playback callbacks](https://teamspeakdocs.github.io/PluginAPI/client_html/ar01s18.html)
+Validate playback using a separately authenticated Native receiver in the
+test channel. Match the decoded reference audio to the expected sender and
+record reception and cleanup. Sender completion and UDP metadata establish
+transport behavior.
