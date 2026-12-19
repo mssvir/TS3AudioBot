@@ -8,6 +8,7 @@
 #include "mssv/native_bot_read_api.h"
 #include "mssv/native_http_read_request.h"
 #include "mssv/native_http_read_response.h"
+#include "mssv/native_http_read_connection.h"
 #include "mssv/ts_connection_work_queue.h"
 #include "mssv/ts_playback_bindings.h"
 #include "mssv/ts_playback_probe.h"
@@ -1609,6 +1610,77 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_http_local_connection()
+{
+    using Connection=NativeHttpReadConnection<1024>;
+    using Phase=Connection::Phase;
+    using namespace std::chrono_literals;
+    const auto now=Connection::Time{};
+    int pair[2]{};
+    expect(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,pair)==0,
+        "HTTP local stream pair");
+    Fd peer{pair[1]},owner{pair[0]};
+    Connection connection;
+    expect(!connection.adopt(owner.fd,now,now+1s,false)&&
+        !connection.adopt(owner.fd,now,now,true),"HTTP local trust/deadline admission");
+    expect(connection.adopt(owner.fd,now,now+1s,true),"HTTP local verified adoption");
+    owner.fd=-1;
+    unsigned checks=0;
+    const auto rights=[](void* context,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        ++*static_cast<unsigned*>(context);
+        return p.status==ApiAuthStatus::authenticated&&p.user()=="test"&&
+            command=="cmd.bot.list"&&scope.kind==ApiReadScope::Kind::global;
+    };
+    const auto token=[](void*,std::string_view uid) noexcept->std::optional<std::string_view>{
+        return uid=="test"?std::optional<std::string_view>{"token"}:std::nullopt;
+    };
+    const auto step=[&](Connection& c,Connection::Time time,short events){
+        c.step<4>(time,events,false,token,nullptr,rights,&checks,{},{});
+    };
+    const auto send_part=[&](int fd,std::string_view part){
+        expect(send(fd,part.data(),part.size(),MSG_NOSIGNAL)==static_cast<ssize_t>(part.size()),
+            "HTTP local send fragment");
+    };
+    send_part(peer.fd,"GET /api/bot/list HTTP/1.1\r\nHost: x\r\n");
+    step(connection,now,POLLIN);
+    expect(connection.phase()==Phase::reading&&checks==0,"HTTP local incomplete not dispatched");
+    send_part(peer.fd,"Authorization: Basic dGVzdDp0b2tlbg==\r\n\r\n");
+    step(connection,now,POLLIN);
+    expect(connection.phase()==Phase::writing&&checks==1&&connection.interest()==POLLOUT,
+        "HTTP local authenticated dispatch once");
+    step(connection,now,POLLOUT);
+    expect(connection.phase()==Phase::closed&&connection.fd()==-1,"HTTP local close after response");
+    std::array<char,1024> wire{};
+    auto n=recv(peer.fd,wire.data(),wire.size(),0);
+    expect(n>0&&std::string_view(wire.data(),static_cast<std::size_t>(n)).starts_with("HTTP/1.1 200 OK\r\n")&&
+        std::string_view(wire.data(),static_cast<std::size_t>(n)).ends_with("\r\n\r\n[]")&&
+        recv(peer.fd,wire.data(),wire.size(),0)==0,"HTTP local real stream success and EOF");
+    int denied[2]{};
+    expect(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,denied)==0,
+        "HTTP denied pair");
+    Fd denied_peer{denied[1]},denied_owner{denied[0]};
+    Connection unauthorized;
+    expect(unauthorized.adopt(denied_owner.fd,now,now+1s,true),"HTTP denied adopt");
+    denied_owner.fd=-1;
+    send_part(denied_peer.fd,"GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n");
+    step(unauthorized,now,POLLIN);step(unauthorized,now,POLLOUT);
+    n=recv(denied_peer.fd,wire.data(),wire.size(),0);
+    expect(n>0&&std::string_view(wire.data(),static_cast<std::size_t>(n)).starts_with("HTTP/1.1 401 Unauthorized\r\n")&&
+        checks==1&&unauthorized.phase()==Phase::closed,"HTTP local denied without rights");
+    int stalled[2]{};
+    expect(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,stalled)==0,
+        "HTTP deadline pair");
+    Fd stalled_peer{stalled[1]},stalled_owner{stalled[0]};
+    Connection timeout;
+    expect(timeout.adopt(stalled_owner.fd,now,now+1s,true),"HTTP deadline adopt");
+    stalled_owner.fd=-1;
+    send_part(stalled_peer.fd,"GET ");
+    step(timeout,now,POLLIN);
+    step(timeout,now+1s,0);
+    expect(timeout.phase()==Phase::closed&&checks==1,"HTTP absolute deadline cleanup");
+    std::cout<<"Native HTTP local stream: nonblocking fragments, authenticated JSON, denial and deadline cleanup PASS\n";
+}
 void native_http_response_framing()
 {
     using W=HttpWriteStatus;
@@ -2661,5 +2733,5 @@ int main(int argc,char** argv){try{
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 #endif
 if(argc>2)return 2;
-shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();native_http_local_connection();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

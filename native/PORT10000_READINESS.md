@@ -197,6 +197,23 @@ parity. No socket listener, trusted transport or actual rights/token
 providers are implemented. The first request-framing build failed under
 -Werror=missing-field-initializers; explicit empty defaults for borrowed
 request views correct that diagnostic without weakening warnings.
+The corrected request and response framing passed the pinned isolated
+build 50523140268 (source e6a3f6283a343a4dd674eda6eb511f2bbd7f3fa4,
+28 CTest targets and eight Python tests).
+
+NativeHttpReadConnection introduces a one-shot, nonblocking connected
+AF_UNIX stream owner. It accepts only CLOEXEC/nonblocking connected
+descriptors with an explicit trusted local-peer attestation from its
+caller, uses one recv/send per readiness step, enforces an absolute
+deadline, wipes request/body/response storage, and closes after a single
+response. It is not a listener; the eventual acceptor must independently
+verify SO_PEERCRED and never treat forwarded headers as authentication.
+The new socketpair fixtures exercise fragmented requests, authenticated
+JSON, unauthorized response and deadline cleanup using synthetic tokens.
+No public TCP socket, TLS, listener integration or production binding
+is introduced. Fixed per-connection buffers default to 64 KiB for
+body and response each; capacity and memory budget need measurement
+before choosing service-wide defaults.
 
 ## Implementation and verification sequence
 
