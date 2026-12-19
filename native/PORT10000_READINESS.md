@@ -21,13 +21,30 @@ permission catalog handling and local Opus receiver admission.
 No performance advantage over the existing full service has been established.
 
 The earlier pinned live run 50515554659 confirmed both native sessions'
-channel snapshots and sender transport completion in channel 401. The
-independent receiver exited with zero decoded packets; process/socket and
-test identity cleanup passed. The newer candidate adds a scoped receiver
-subscription and fail-closed revocation, with live PCM comparison and
-reconnect still requiring independent evidence. Local regressions are not
-a substitute for that evidence. Keep the independent server pin and
-correlated UID/channel proof mandatory for guarded playback.
+channel snapshots and sender transport completion in channel 401, but the
+receiver decoded zero packets. The scoped receiver subscription and
+fail-closed revocation candidate subsequently passed the independent
+live PCM and reconnect proof on the approved TeaSpeak test channel.
+
+**Live evidence, 2026-12-19:** private Actions run 50517790086, job
+155876110548, source `3d7561fd20d580c55969c01443226d6db696ac68`,
+playback artifact 17321123979, archive SHA-256
+`9775ea4889184b4841c21103c4704d96bb657550439676460ad25e792ca1165e`.
+Both attempts completed with 800 contiguous authenticated voice packets,
+zero cleartext packets, 3,072,000 decoded PCM bytes per attempt, minimum
+tone correlation 0.999923 and maximum silence RMS ratio 0.000000.
+The decoded PCM SHA-256 matched across the two attempts. Sender and
+receiver reconnect, expected sender UID/channel, process/socket cleanup
+and run-scoped receiver identity cleanup all passed. This is measured
+single-stream live audio evidence, not a human listening assessment or
+a full-service deployment test.
+
+The live workflow's existing log allowlist did not emit the new explicit
+subscription marker. The pinned receiver's readiness marker is gated by
+successful subscription in source; future receipt verification must
+require the separate subscription marker too. No security gate may be
+relaxed. No concurrent live multi-bot, full-service API, storage or
+resource comparison is established by this result.
 
 ## Compatibility inventory (existing sources, not new guarantees)
 
@@ -71,9 +88,10 @@ requirements, not permission to replicate unsafe defaults.
 
 ## Implementation and verification sequence
 
-1. **Session and audio gate**: current pinned candidate must pass the approved
-   single-bot login, channel/UID proof and audible playback checks. Validate
-   reconnect and cleanup. An inconclusive live test blocks this gate.
+1. **Session and audio gate**: approved single-stream independent PCM and
+   reconnect proof passed for the pinned runtime source above. Preserve it
+   as a regression gate for future runtime candidates; validate additional
+   media and concurrent-bot cases before full-service acceptance.
 2. **Control-plane gate**: implement the C++ service manager and API adapter
    with a bounded worker/event loop, per-bot state, cancellation and graceful
    shutdown. Start with offline contract tests; compare response status, JSON
