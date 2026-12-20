@@ -6,6 +6,42 @@ Daemon build validated source `f7a664e26cbd9396210e6a68a853c3eb0e6cf00d`
 on 2026-12-20 in private run 50671498250. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
+## Incremental hybrid release track
+
+The owner requests a staged C#/.NET + C++ migration rather than waiting
+for complete standalone daemon parity. The standalone replacement remains
+NOT READY; its missing managed features need not block an independently
+qualified hybrid release.
+
+Reuse the production-compatible .NET 6 / LiteDB 5.0.17 integration work
+in draft PR #18, not a fresh port or wholesale merge of experimental
+protocol work. Its current FfmpegProducer still selects Managed; the
+native factory and verified library loader are experimental. The first
+release candidate should be narrowly scoped to the FFmpeg process backend
+behind explicit service-level selection, with Managed as the default and
+rollback selection. Keep the existing API, panel, identity, rights, database,
+playlist, history, presence and voice connection owner unchanged. Never
+start a parallel voice connection using the same production identity.
+
+Reuse prior exact-revision managed/native PCM parity and resource evidence
+where fingerprints match. The older ABBA measurements did not establish
+a repeatable overall CPU or RAM reduction. Before activation, qualify the
+actual selected library and runtime dependencies, production-compatible
+publishable managed package, real source compatibility, start/stop/seek/
+reconnect and cleanup, rollback, and service/panel health. Do not retry
+through the managed backend after an ambiguous native start; require
+confirmed cleanup before a new process or restart. Measure full-service
+resources including FFmpeg under matched workloads.
+
+Subsequent independent steps may connect the native PCM/gain/Opus path,
+then the native scheduler and shared reactor, and eventually the native
+voice transport through a single-owner connection interface. Each step
+requires its own managed compatibility and rollback evidence; passing
+standalone CTests is not proof of integration. Keep the complete native
+daemon as a parallel development target rather than a prerequisite for
+the first hybrid release. This is a release strategy update only, not a
+claim that a hybrid binary is published or activated.
+
 ## What exists
 
 The standalone `mssv_native_playback_client` accepts a single IPv4 voice
