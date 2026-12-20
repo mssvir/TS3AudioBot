@@ -301,6 +301,11 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
     target_link_libraries(mssv_native_daemon PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
     list(APPEND MSSV_TEST_TARGETS mssv_native_daemon)
     add_test(NAME mssv_native_daemon_usage COMMAND mssv_native_daemon --help)
+    if(MSSV_FFMPEG_EXECUTABLE STREQUAL "/usr/bin/ffmpeg")
+        add_test(NAME mssv_native_daemon_autoplay COMMAND mssv_ts_udp_command_driver_tests
+            $<TARGET_FILE:mssv_native_daemon> --daemon-autoplay)
+        set_tests_properties(mssv_native_daemon_autoplay PROPERTIES TIMEOUT 25 RUN_SERIAL TRUE)
+    endif()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
         add_test(NAME mssv_native_daemon_local COMMAND ${Python3_EXECUTABLE}

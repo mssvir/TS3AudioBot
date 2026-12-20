@@ -21,6 +21,8 @@
 #include "mssv/ts_voice_delivery_window.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
+#include <csignal>
+#include <sys/wait.h>
 #endif
 #include <iostream>
 #include <string>
@@ -365,6 +367,127 @@ struct SharedMediaPeer {
         }
     }
 };
+
+void native_daemon_autoplay(const char* executable,bool matching_channel)
+{
+    using namespace std::chrono_literals;
+    using Clock=InitState::Clock;
+    struct TempFile {
+        char path[40]="/tmp/mssv-native-daemon-XXXXXX";
+        const Fd writer{mkstemp(path)};
+        ~TempFile(){if(writer.fd>=0)(void)unlink(path);}
+        void fill(std::string_view bytes) const
+        {
+            expect(writer.fd>=0,"autoplay temporary file");
+            while(!bytes.empty()){
+                const auto n=write(writer.fd,bytes.data(),bytes.size());
+                if(n<0&&errno==EINTR)continue;
+                expect(n>0,"autoplay write temporary file");
+                bytes.remove_prefix(static_cast<std::size_t>(n));
+            }
+        }
+    } track,credential,config;
+    const unsigned char wave_header[]={
+        'R','I','F','F',0x24,0x2c,1,0,'W','A','V','E','f','m','t',' ',16,0,0,0,
+        1,0,2,0,0x80,0xbb,0,0,0x00,0xee,2,0,4,0,16,0,
+        'd','a','t','a',0,0x2c,1,0};
+    track.fill({reinterpret_cast<const char*>(wave_header),sizeof(wave_header)});
+    std::array<char,48000*4*2/5> pcm{};
+    for(std::size_t i=0;i<pcm.size();i+=4){
+        const auto sample=static_cast<std::uint16_t>((i/4%240<120)?4000:-4000);
+        pcm[i]=pcm[i+2]=static_cast<char>(sample&0xff);
+        pcm[i+1]=pcm[i+3]=static_cast<char>(sample>>8);
+    }
+    track.fill({pcm.data(),pcm.size()});
+    credential.fill("fixture:local-token\n");
+    Identity identity;
+    SharedMediaPeer peer(identity,1,7,42);
+    std::array<char,152> encoded{};
+    const auto identity_size=identity.combined_base64(encoded);
+    expect(identity_size.has_value(),"autoplay synthetic identity");
+    std::string hex;
+    for(const auto byte:peer.pin){
+        constexpr std::string_view digits="0123456789abcdef";
+        hex+=digits[byte>>4];hex+=digits[byte&15];
+    }
+    config.fill(std::string("autoplay\n127.0.0.1\n")+std::to_string(ntohs(peer.local.sin_port))+
+        "\nlegacy\n"+(matching_channel?"42":"43")+"\n"+hex+"\n"+
+        std::string(encoded.data(),*identity_size)+"\nclientinit client_nickname=shared\n"+track.path+"\n");
+    for(const auto fd:{track.writer.fd,credential.writer.fd,config.writer.fd})
+        expect(fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"keep writable descriptors out of daemon");
+    Fd secret{open(credential.path,O_RDONLY)},profile{open(config.path,O_RDONLY)};
+    Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0)};
+    expect(listener.fd>=0&&secret.fd>=0&&profile.fd>=0,"autoplay inherited descriptors");
+    sockaddr_un address{};
+    address.sun_family=AF_UNIX;
+    const auto alias="mssv-daemon-autoplay-"+std::to_string(getpid())+(matching_channel?"-ok":"-deny");
+    std::copy(alias.begin(),alias.end(),address.sun_path+1);
+    expect(bind(listener.fd,reinterpret_cast<const sockaddr*>(&address),
+        static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+alias.size()))==0&&
+        listen(listener.fd,4)==0,"autoplay listen");
+    int pipe[2]{};
+    expect(pipe2(pipe,O_CLOEXEC|O_NONBLOCK)==0,"autoplay event pipe");
+    Fd events{pipe[0]},writer{pipe[1]};
+    const auto ls=std::to_string(listener.fd),cs=std::to_string(secret.fd),ps=std::to_string(profile.fd);
+    struct Child {
+        pid_t pid;
+        ~Child(){
+            if(pid>0){(void)kill(pid,SIGKILL);while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}}
+        }
+    } child{fork()};
+    if(child.pid==0){
+        if(dup2(writer.fd,STDOUT_FILENO)<0)_exit(126);
+        execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
+            "--autoplay-fd",ps.c_str(),static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    expect(child.pid>0,"start actual Native Daemon");
+    (void)close(writer.fd);writer.fd=-1;
+
+    std::string log;
+    const auto read_events=[&]{
+        std::array<char,1024> buffer{};
+        const auto n=read(events.fd,buffer.data(),buffer.size());
+        if(n>0)log.append(buffer.data(),static_cast<std::size_t>(n));
+        else expect(n==0||errno==EAGAIN||errno==EINTR,"read autoplay events");
+        expect(log.size()<4096,"bounded event output");
+    };
+    const std::string_view ready="MSSV_NATIVE_DAEMON_LOCAL_READY\nMSSV_NATIVE_AUTOPLAY_CONNECTING\n"
+        "MSSV_NATIVE_AUTOPLAY_CONNECTED\n";
+    const std::string expected=std::string(ready)+(matching_channel?
+        "MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED\nMSSV_NATIVE_AUTOPLAY_PLAYING\nMSSV_NATIVE_AUTOPLAY_COMPLETED\n":
+        "MSSV_NATIVE_AUTOPLAY_FAILED\n");
+    const auto deadline=Clock::now()+7s;
+    while(log.size()<expected.size()&&Clock::now()<deadline){
+        peer.pump();
+        if(peer.body_acked&&!peer.proof_sent)peer.finish_proof();
+        pollfd fds[]={{peer.fd.fd,POLLIN,0},{events.fd,POLLIN,0}};
+        (void)poll(fds,2,10);
+        read_events();
+    }
+    peer.pump();
+    const auto observed=peer.delivery.receipt();
+    expect(log==expected,"ordered and redacted daemon playback events");
+    expect(matching_channel?(peer.packets==20&&peer.audible&&observed.unique==20&&
+        !observed.missing&&!observed.duplicates&&!observed.reordered):peer.packets==0,
+        "independent Opus decode or wrong-channel denial");
+    expect(kill(child.pid,SIGTERM)==0,"signal daemon after playback decision");
+    const auto shutdown=Clock::now()+3s;
+    int status=0;
+    while(Clock::now()<shutdown){
+        const auto stopped=waitpid(child.pid,&status,WNOHANG);
+        if(stopped==child.pid){
+            child.pid=-1;
+            read_events();
+            expect(WIFEXITED(status)&&WEXITSTATUS(status)==0&&
+                log==expected+"MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n","daemon clean shutdown");
+            return;
+        }
+        expect(stopped==0||errno==EINTR,"wait for daemon exit");
+        (void)poll(nullptr,0,10);
+    }
+    expect(false,"daemon shutdown deadline");
+}
 
 void shared_authenticated_media_reconnect(const char* ffmpeg)
 {
@@ -2872,6 +2995,12 @@ void loopback_command_session()
 int main(int argc,char** argv){try{
 #ifdef MSSV_TEST_OWNED_FFMPEG
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
+if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
+    native_daemon_autoplay(argv[1],true);
+    native_daemon_autoplay(argv[1],false);
+    std::cout<<"Native daemon autoplay: ordered events, 20 decoded packets and wrong-channel denial PASS\n";
+    return 0;
+}
 #endif
 if(argc>2)return 2;
 shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();native_http_local_connection();native_http_local_pool();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}

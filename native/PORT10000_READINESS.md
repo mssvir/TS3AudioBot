@@ -344,6 +344,25 @@ artifact 17348756934, archive SHA-256
 `fa0f9b9fa427a0d9fc82e1a0f1bd7cef92a7b524c3ad3611122a5d44563e41f4`.
 The archive and member digests and the pinned source file were verified.
 
+The Daemon has an opt-in single-track startup path via an inherited
+`--autoplay-fd FD`. The launcher supplies nine LF-terminated lines in an
+owner-private, read-only regular file: bot name, numeric IPv4 address, UDP
+port, `modern` or `legacy` handshake mode, expected numeric channel,
+hex-encoded server public key, encoded bot identity, serialized
+`clientinit` command, and an absolute local WAV path. Keep the identity
+and credentials out of arguments and logs. The launcher controls the
+input, and FFmpeg uses the WAV demuxer with local file/pipe protocols.
+
+The Daemon verifies the authenticated session and channel before
+starting playback. Its fixed stdout events record connecting, connected,
+channel verified, playing, completion, failure and cancellation. The
+existing Unix socket credential can read the single registered bot.
+The process fixture decodes the Opus output independently and exercises
+a denied channel. FFmpeg startup still runs on the owner thread. This
+path does not accept a queue, arbitrary media URLs or mutating HTTP
+commands. The production transition needs the same code tested on
+TeaSpeak 1.5.6 and a verified service/rollback configuration.
+
 ## Managed data to migrate
 
 | Data | Current storage contract | Compatibility fixture |

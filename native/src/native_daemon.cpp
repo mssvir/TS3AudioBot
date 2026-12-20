@@ -1,7 +1,9 @@
 // Licensed under the Open Software License v. 3.0.
-// Experimental local read-only service. Never deploy as port 10000.
+// Experimental local service with opt-in playback from trusted startup data.
 #include "mssv/native_service_poll.h"
 #include "mssv/native_bot_lifecycle.h"
+#include "endpoint_trust.h"
+#include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -33,6 +35,7 @@ struct Credential {
     std::array<char,386> bytes{};
     std::string_view uid,token;
     bool read_templates=false;
+    std::optional<BotRegistration> read_bot;
     ~Credential(){OPENSSL_cleanse(bytes.data(),bytes.size());}
     bool load(int fd) noexcept
     {
@@ -56,8 +59,12 @@ struct Credential {
     {
         const auto& c=*static_cast<const Credential*>(context);
         if(principal.status!=ApiAuthStatus::authenticated||principal.user()!=c.uid)return false;
-        if(scope.kind==ApiReadScope::Kind::active)return false;
+        if(scope.kind==ApiReadScope::Kind::active)
+            return c.read_bot&&scope.registration==c.read_bot&&
+                (command=="cmd.bot.list"||command=="cmd.bot.info"||
+                    (c.read_templates&&command=="cmd.bot.info.template"));
         if(command=="cmd.bot.list"&&scope.kind==ApiReadScope::Kind::global)return true;
+        if(command=="cmd.bot.use"&&scope.kind==ApiReadScope::Kind::global)return c.read_bot.has_value();
         return c.read_templates&&(command=="cmd.bot.list"||command=="cmd.bot.info.template");
     }
 };
@@ -109,9 +116,142 @@ struct Runtime {
     NativeServicePoll<Queue,Reactor,Http> poll{http};
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
 };
-int run(int listen_fd,int credential_fd,int templates_fd)
+
+void report(const char* event) noexcept
 {
-    Fd listener{listen_fd},secret{credential_fd},configuration{templates_fd};
+    std::puts(event);
+    std::fflush(stdout);
+}
+
+template<class Integer>
+bool positive_number(std::string_view text,Integer& number) noexcept
+{
+    if(text.empty())return false;
+    const auto parsed=std::from_chars(text.data(),text.data()+text.size(),number);
+    return parsed.ec==std::errc{}&&parsed.ptr==text.data()+text.size()&&number>0;
+}
+
+struct Autoplay {
+    using Time=Http::Time;
+    std::optional<BotRegistration> bot;
+    Time deadline{};
+    std::array<char,4096> input{};
+    bool connected=false,channel_verified=false,produced=false,finishing=false,completed=false;
+
+    bool launch(int fd,Lifecycle& bots)
+    {
+        struct PrivateInput {
+            std::array<char,8192> bytes{};
+            ~PrivateInput(){OPENSSL_cleanse(bytes.data(),bytes.size());}
+        } config;
+        const auto size=read_startup_file(fd,config.bytes);
+        if(!size||!*size)return false;
+        std::string_view remaining(config.bytes.data(),*size);
+        std::array<std::string_view,9> fields{};
+        for(auto& field:fields){
+            const auto nl=remaining.find('\n');
+            if(nl==std::string_view::npos)return false;
+            field=remaining.substr(0,nl);
+            if(field.empty()||field.find('\0')!=std::string_view::npos||
+                field.find('\r')!=std::string_view::npos)return false;
+            remaining.remove_prefix(nl+1);
+        }
+        if(!remaining.empty())return false;
+        const auto& [name,address,port,profile,channel,pin_text,encoded,clientinit,wav]=fields;
+        sockaddr_in remote{};
+        remote.sin_family=AF_INET;
+        std::uint16_t port_number=0;
+        std::uint64_t channel_id=0;
+        PublicPoint pin{};
+        const bool modern=profile=="modern";
+        if((!modern&&profile!="legacy")||!positive_number(port,port_number)||
+            !positive_number(channel,channel_id)||!decode_server_pin(pin_text,pin)||
+            address.size()>=INET_ADDRSTRLEN||wav.size()>=input.size()||wav.front()!='/')
+            return false;
+        std::array<char,INET_ADDRSTRLEN> host{};
+        std::copy(address.begin(),address.end(),host.begin());
+        if(inet_pton(AF_INET,host.data(),&remote.sin_addr)!=1)return false;
+        remote.sin_port=htons(port_number);
+        std::copy(wav.begin(),wav.end(),input.begin());
+        struct stat st{};
+        if(stat(input.data(),&st)!=0||!S_ISREG(st.st_mode))return false;
+        auto identity=std::make_unique<Identity>();
+        IdentityOffsets offsets{};
+        if(encoded.size()>512||!identity->import_identity_string(encoded,offsets))return false;
+        const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max())
+            return false;
+        std::array<char,INET_ADDRSTRLEN+6> display{};
+        const auto display_size=std::snprintf(display.data(),display.size(),"%s:%u",
+            host.data(),static_cast<unsigned>(port_number));
+        if(display_size<=0||static_cast<std::size_t>(display_size)>=display.size())return false;
+        const auto now=Time::clock::now();
+        bot=bots.create(std::move(identity),pin,ReconnectConfig{},channel_id,name,
+            std::string_view(display.data(),static_cast<std::size_t>(display_size)),now,modern);
+        deadline=now+std::chrono::seconds{30};
+        const ReconnectLaunch parameters{reinterpret_cast<const sockaddr*>(&remote),sizeof(remote),
+            modern?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,
+            static_cast<std::uint32_t>(seconds),deadline,clientinit};
+        return bot&&bots.connect(*bot,now,parameters);
+    }
+
+    bool finish(Lifecycle& bots,Time now)
+    {
+        finishing=true;
+        const auto stopped=bots.erase(*bot,now);
+        if(stopped==Lifecycle::Stop::pending||stopped==Lifecycle::Stop::busy)return true;
+        if(stopped!=Lifecycle::Stop::stopped)return false;
+        report(completed?"MSSV_NATIVE_AUTOPLAY_COMPLETED":"MSSV_NATIVE_AUTOPLAY_FAILED");
+        bot.reset();
+        return true;
+    }
+
+    bool service(Lifecycle& bots,Time now)
+    {
+        if(!bot)return true;
+        if(finishing)return finish(bots,now);
+        const auto handle=bots.registry().transport(*bot);
+        const auto plan=handle?bots.connections().snapshot(*handle,now):std::nullopt;
+        if(now>=deadline||(plan&&plan->phase==ReconnectPhase::stopped))return finish(bots,now);
+        if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport)return true;
+        if(!connected){
+            connected=true;
+            report("MSSV_NATIVE_AUTOPLAY_CONNECTED");
+        }
+        auto& owner=*bots.playback(*bot);
+        if(!owner.guard().permits(plan->epoch))return true;
+        if(!channel_verified){
+            channel_verified=true;
+            report("MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED");
+        }
+        const auto token=owner.token();
+        if(!token){
+            const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
+                "-protocol_whitelist","file,pipe","-f","wav","-i",input.data(),"-map","0:a:0",
+                "-vn","-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+            const auto result=owner.start_media(now,"/usr/bin/ffmpeg",args,std::size(args));
+            if(result==Lifecycle::Owner::Start::not_ready)return true;
+            if(result!=Lifecycle::Owner::Start::started)return finish(bots,now);
+            deadline=now+std::chrono::minutes{5};
+            report("MSSV_NATIVE_AUTOPLAY_PLAYING");
+            return true;
+        }
+        const auto result=bots.reactor().outcome(*token);
+        if(!result||result->state==Reactor::State::failed||result->state==Reactor::State::idle)
+            return finish(bots,now);
+        if(result->player_step.action==mssv::NativePlaybackSession::Action::packet)produced=true;
+        if(result->state==Reactor::State::completed&&!plan->transport->write_interest){
+            completed=produced;
+            return finish(bots,now);
+        }
+        return true;
+    }
+};
+
+int run(int listen_fd,int credential_fd,int templates_fd,int autoplay_fd)
+{
+    Fd listener{listen_fd},secret{credential_fd},configuration{templates_fd},playback{autoplay_fd};
     Credential credentials;
     if(!credentials.load(secret.value))return 2;
     (void)::close(secret.value);secret.value=-1;
@@ -137,7 +277,17 @@ int run(int listen_fd,int credential_fd,int templates_fd)
     if(runtime->bots.queue().wake_error()||
         !runtime->http.adopt_listener(listener.value,geteuid(),std::chrono::milliseconds{5000}))return 2;
     listener.value=-1;
-    std::puts("MSSV_NATIVE_DAEMON_LOCAL_READY");std::fflush(stdout);
+    Autoplay autoplay;
+    if(playback.value>=0){
+        if(!autoplay.launch(playback.value,runtime->bots)){
+            std::fputs("Invalid local daemon autoplay configuration\n",stderr);
+            return 2;
+        }
+        (void)::close(playback.value);playback.value=-1;
+        credentials.read_bot=autoplay.bot;
+    }
+    report("MSSV_NATIVE_DAEMON_LOCAL_READY");
+    if(autoplay.bot)report("MSSV_NATIVE_AUTOPLAY_CONNECTING");
     int status=0;
     for(;;){
         const auto now=Http::Time::clock::now();
@@ -151,7 +301,9 @@ int run(int listen_fd,int credential_fd,int templates_fd)
             if(read(control.value,&signal,sizeof(signal))!=static_cast<ssize_t>(sizeof(signal)))status=3;
             break;
         }
-        if(!runtime->bots.drive(round)){status=3;break;}
+        if(!runtime->bots.drive(round)||!autoplay.service(runtime->bots,Http::Time::clock::now())){
+            status=3;break;
+        }
         const auto fresh=Http::Time::clock::now();
         const auto snapshot=runtime->bots.registry().list(fresh);
         if(!runtime->poll.finish_http<160>(fresh,false,Credential::lookup,&credentials,
@@ -162,6 +314,7 @@ int run(int listen_fd,int credential_fd,int templates_fd)
     runtime->poll.discard_http();
     runtime->http.shutdown();
     if(!runtime->bots.shutdown())status=3;
+    if(!status&&autoplay.bot)report("MSSV_NATIVE_AUTOPLAY_CANCELLED");
     if(!status)std::puts("MSSV_NATIVE_DAEMON_LOCAL_STOPPED");
     return status;
 }
@@ -169,17 +322,23 @@ int run(int listen_fd,int credential_fd,int templates_fd)
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
-        std::puts("Experimental read-only local daemon: --listener-fd FD --credential-fd FD [--templates-fd FD]");
+        std::puts("Experimental local daemon: --listener-fd FD --credential-fd FD [--templates-fd FD] [--autoplay-fd FD]");
         return 0;
     }
-    int listener=-1,credential=-1,templates=-1;
-    if((argc!=5&&argc!=7)||std::string_view(argv[1])!="--listener-fd"||
+    int listener=-1,credential=-1,templates=-1,autoplay=-1;
+    if((argc!=5&&argc!=7&&argc!=9)||std::string_view(argv[1])!="--listener-fd"||
         std::string_view(argv[3])!="--credential-fd"||
-        !parse_fd(argv[2],listener)||!parse_fd(argv[4],credential)||listener==credential||
-        (argc==7&&(std::string_view(argv[5])!="--templates-fd"||
-            !parse_fd(argv[6],templates)||templates==listener||templates==credential))){
+        !parse_fd(argv[2],listener)||!parse_fd(argv[4],credential)||listener==credential){
         std::fputs("Invalid local daemon arguments\n",stderr);return 2;
     }
-    try{return run(listener,credential,templates);}
+    for(int i=5;i<argc;i+=2){
+        const std::string_view option=argv[i];
+        auto* fd=option=="--templates-fd"?&templates:option=="--autoplay-fd"?&autoplay:nullptr;
+        if(!fd||*fd>=0||!parse_fd(argv[i+1],*fd)||*fd==listener||*fd==credential||
+            (templates>=0&&templates==autoplay)){
+            std::fputs("Invalid local daemon arguments\n",stderr);return 2;
+        }
+    }
+    try{return run(listener,credential,templates,autoplay);}
     catch(...){std::fputs("Local daemon initialization failed\n",stderr);return 3;}
 }
