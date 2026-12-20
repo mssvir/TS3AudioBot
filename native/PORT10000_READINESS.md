@@ -2,8 +2,8 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence. The latest isolated
-Daemon build validated source `a0fc73a64ff143d6a3a0bea844c1e810f55c6248`
-on 2026-12-20 in private run 50647821298. The earlier live audio result
+Daemon build validated source `e8648859dbecfdce177e66935f2adf86513da4db`
+on 2026-12-20 in private run 50652689357. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
@@ -439,6 +439,43 @@ uploads completed using the pinned Node.js 24 upload action. Daemon
 artifact 17375445972 has verified archive SHA-256
 `da9ec16f363e4ea98ebf8a85d3ffcbf54e8bfdc5a23a717b10ae753bdf58cc02`,
 member hashes and its exact source pin.
+
+### Verified multi-profile build and remaining live gate
+
+Private run 50652689357 (job 156297595894) completed for source
+`e8648859dbecfdce177e66935f2adf86513da4db`: 32/32 selected CTest
+targets, 8/8 Python receipt tests, Debian 12 ABI and relocated local
+Daemon startup passed. The log explicitly reports distinct identities,
+nicknames, channels and selected FFmpeg passing in the local
+multi-profile fixture. Fanout fixtures for 1, 4 and 8 bots passed.
+The Node.js 24 upload action completed without a Node.js 20 deprecation
+warning in this run.
+
+The Daemon validation artifact 17376873653 is available; GitHub reports
+archive SHA-256
+`ea5946406a29ca9c8ec78e14ec572efa3d49824a29339a1e3ad86b60c8c4cedf`.
+The recorded Daemon member SHA-256 is
+`de39392e46d4e8f677ecc86901b1a310c7d313ce6776c09b1e4d52960209aaca`.
+These are runner and artifact metadata observations, not a fresh download
+and independent verification of the bytes.
+
+The prior live run 50650876812 failed before connection because the
+configured system FFmpeg path did not exist. No subsequent live result
+for this candidate is established by the successful offline build.
+The next approved live validation must use a verified decoder selected
+by the trusted launcher, without weakening any existing preflight or
+endpoint trust gates. Require independent decoded audio for each test
+profile and verify expected public UID, nickname and channel. Confirm
+cleanup on both success and failure. Do not reuse active production
+identities in parallel test sessions.
+
+**Port 10000 remains a no-go.** The current local daemon has only a
+read-only API subset, not the existing panel-compatible command API.
+Presence-driven playback, effective profile inventory, managed data and
+rights compatibility, live multi-bot operation and a tested rollback
+remain unresolved. Keep the existing service and all other listeners
+unchanged until all gates below pass; do not treat artifact availability
+as a release or as a live test receipt.
 
 ## Managed data to migrate
 
