@@ -92,7 +92,12 @@
       <VersionBuildScript Include="build.csx" />
       <VersionBuildOutputFile Include="$(IntermediateOutputPath)Version.g.cs" />
     </ItemGroup>
-    <Exec Command="dotnet script @(VersionBuildScript) -- @(VersionBuildOutputFile) $(Configuration)" />
+    <Exec Condition="'$(MssvPinnedReleaseBuild)' != 'true'" Command="dotnet script @(VersionBuildScript) -- @(VersionBuildOutputFile) $(Configuration)" />
+    <!-- Separate ordinary release path; never relabel a validation build. -->
+    <Exec Condition="'$(MssvPinnedReleaseBuild)' == 'true'"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="MSSV_RELEASE_CONFIGURATION=$(Configuration)"
+          Command="python3 -B ../validation/generate_release_version.py --root .. --output &quot;@(VersionBuildOutputFile)&quot;" />
     <ItemGroup>
       <FileWrites Include="@(VersionBuildOutputFile)" />
       <Compile Include="@(VersionBuildOutputFile)">
@@ -106,6 +111,10 @@
   <ItemGroup Condition="'$(MssvValidationBuild)' == 'true'">
     <Compile Include="..\validation\ValidationBuildData.cs" Link="ValidationBuildData.cs" />
   </ItemGroup>
+  <Target Name="RejectMixedReleaseIdentity" BeforeTargets="BeforeCompile;Publish"
+          Condition="'$(MssvValidationBuild)' == 'true' and '$(MssvPinnedReleaseBuild)' == 'true'">
+    <Error Text="A validation build cannot also request an ordinary release identity." />
+  </Target>
   <Target Name="RejectValidationPublish" BeforeTargets="Publish" Condition="'$(MssvValidationBuild)' == 'true'">
     <Error Text="A source-validation build is not a publishable release." />
   </Target>
