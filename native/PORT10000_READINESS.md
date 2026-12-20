@@ -2,8 +2,8 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence. The latest isolated
-Daemon build validated source `bc0464fd5675b54e17f0397c6c7d6d7f8d10870a`
-on 2026-12-20 in private run 50581193062. The earlier live audio result
+Daemon build validated source `63d90aee773f2213ce7cd2abeb2fa4bf0ae71661`
+on 2026-12-20 in private run 50583814604. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
@@ -334,6 +334,15 @@ isolated validation. It includes no service unit or port 10000 setup.
 The ZIP for the newer source is artifact 17347637348, archive SHA-256
 `3c9dbfa1ea81e88b563b340a58f24c921861eb6eca6bca4463f420169430b2b5`.
 The archive hash, individual file hashes and exact source pin were verified.
+
+Run 50583814604 validated worker-based decoder cleanup, including the
+blocked reconnect and deletion during the lease, continued playback by
+the second bot, and shutdown with decoder cleanup outstanding. It passed
+30 selected CTest targets, eight Python receipt tests, the Debian 12 ABI
+gate and the relocated Daemon smoke test. The validation bundle is
+artifact 17348756934, archive SHA-256
+`fa0f9b9fa427a0d9fc82e1a0f1bd7cef92a7b524c3ad3611122a5d44563e41f4`.
+The archive and member digests and the pinned source file were verified.
 
 ## Managed data to migrate
 
