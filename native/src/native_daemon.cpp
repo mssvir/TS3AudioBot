@@ -162,6 +162,11 @@ const char* select_ffmpeg() noexcept
 struct Autoplay {
     using Time=Http::Time;
     std::optional<BotRegistration> bot;
+    // The same public identity may be used on separate servers, but never
+    // start two profiles with that identity on the same numeric endpoint.
+    ClientUid public_uid{};
+    std::uint32_t endpoint_address=0;
+    std::uint16_t endpoint_port=0;
     std::optional<Time> deadline;
     Time next_probe{};
     std::array<char,4096> input{};
@@ -235,7 +240,8 @@ struct Autoplay {
         return owner.start_media(now,ffmpeg,args.data(),static_cast<std::uint32_t>(count));
     }
 
-    bool launch(int fd,Lifecycle& bots,const char* decoder)
+    bool launch(int fd,Lifecycle& bots,const char* decoder,
+        std::span<const Autoplay> previous)
     {
         if(!decoder)return false;
         ffmpeg=decoder;
@@ -286,11 +292,16 @@ struct Autoplay {
         remote.sin_port=htons(port_number);
         auto identity=std::make_unique<Identity>();
         IdentityOffsets offsets{};
-        if(encoded.size()>512||!identity->import_identity_string(encoded,offsets))return false;
+        if(encoded.size()>512||!identity->import_identity_string(encoded,offsets)||
+            !identity->uid(public_uid))return false;
+        endpoint_address=remote.sin_addr.s_addr;
+        endpoint_port=remote.sin_port;
+        if(std::ranges::any_of(previous,[&](const auto& other){
+            return other.endpoint_address==endpoint_address&&other.endpoint_port==endpoint_port&&
+                other.public_uid==public_uid;
+        }))return false;
         std::string_view clientinit=init_or_fields;
         if(init_or_fields=="fields"){
-            ClientUid uid{};
-            if(!identity->uid(uid))return false;
             ClientInitFields payload{};
             payload.nickname=launch_fields[0];
             payload.version=launch_fields[1];
@@ -300,7 +311,7 @@ struct Autoplay {
             payload.default_channel_password_hash=launch_fields[5];
             payload.server_password_hash=launch_fields[6];
             payload.key_offset=offsets.valid;
-            payload.hwid={uid.data(),uid.size()};
+            payload.hwid={public_uid.data(),public_uid.size()};
             const auto length=build_clientinit_command(payload,config.command);
             if(!length)return false;
             clientinit={config.command.data(),*length};
@@ -424,7 +435,7 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
     std::array<Autoplay,bot_capacity> autoplay{};
     auto active=std::span{autoplay}.first(autoplay_fds.size());
     for(std::size_t i=0;i<active.size();++i){
-        if(!active[i].launch(playback[i].value,runtime->bots,decoder)){
+        if(!active[i].launch(playback[i].value,runtime->bots,decoder,active.first(i))){
             std::fputs("Invalid local daemon autoplay configuration\n",stderr);
             return 2;
         }
