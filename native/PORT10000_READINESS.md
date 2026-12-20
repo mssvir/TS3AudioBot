@@ -482,6 +482,19 @@ dependencies. The trusted launcher still owns those checks.
 These source/test changes have not yet passed a new pinned build;
 run 50652689357 remains the latest independently observed build.
 
+The next startup admission increment `c491d0b` derives the public UID
+from each imported identity and rejects a repeated UID on the same
+numeric IPv4/UDP endpoint among configured autoplay profiles. Different
+profile names or identity offsets do not bypass this check. Distinct
+endpoints are not rejected by this rule. This is a conservative local
+configuration check; it does not detect aliases or identities already
+connected by other processes. No identity is regenerated or modified.
+The synthetic loopback regression in `90e1bc2` uses a second profile
+with the same identity and endpoint but different name and offset,
+requiring an exit before the daemon advertises readiness or playback.
+The existing distinct-profile fixture remains in the suite. This new
+source and regression still require a pinned build and execution.
+
 **Port 10000 remains a no-go.** The current local daemon has only a
 read-only API subset, not the existing panel-compatible command API.
 Presence-driven playback, effective profile inventory, managed data and
