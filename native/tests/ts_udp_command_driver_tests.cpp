@@ -24,6 +24,9 @@
 #include <csignal>
 #include <sys/wait.h>
 #endif
+#ifdef MSSV_TEST_DAEMON_HTTPS
+#include <openssl/ssl.h>
+#endif
 #include <iostream>
 #include <string>
 #include <poll.h>
@@ -371,7 +374,7 @@ struct SharedMediaPeer {
     }
 };
 
-enum class DaemonSource { wav,mp3,http,radio };
+enum class DaemonSource { wav,mp3,http,radio,https,https_wrong_name,https_untrusted };
 
 void native_daemon_autoplay(const char* executable,bool matching_channel,
     DaemonSource source=DaemonSource::wav)
@@ -379,7 +382,9 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     using namespace std::chrono_literals;
     using Clock=InitState::Clock;
     const bool live=source==DaemonSource::radio;
-    const bool remote=source==DaemonSource::http||live;
+    const bool deny_tls=source==DaemonSource::https_wrong_name||source==DaemonSource::https_untrusted;
+    const bool tls=source==DaemonSource::https||deny_tls;
+    const bool remote=source==DaemonSource::http||live||tls;
     struct TempFile {
         char path[40]="/tmp/mssv-native-daemon-XXXXXX";
         const Fd writer{mkstemp(path)};
@@ -410,6 +415,13 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     for(const auto fd:{track.writer.fd,credential.writer.fd,config.writer.fd})
         expect(fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"keep writable descriptors out of daemon");
 
+    const auto wait_fixture_child=[](pid_t pid,const char* message){
+        expect(pid>0,message);
+        int status=0;
+        pid_t finished;
+        do {finished=waitpid(pid,&status,0);} while(finished<0&&errno==EINTR);
+        expect(finished==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,message);
+    };
     std::string input=track.path;
     std::optional<TempFile> encoded_track;
     if(source==DaemonSource::mp3){
@@ -422,17 +434,42 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
                 "-c:a","libmp3lame","-f","mp3",encoded_track->path,static_cast<char*>(nullptr));
             _exit(127);
         }
-        expect(pid>0,"start MP3 fixture encoder");
-        int status=0;
-        pid_t finished;
-        do {finished=waitpid(pid,&status,0);} while(finished<0&&errno==EINTR);
-        expect(finished==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"encode a gapless local MP3 fixture");
+        wait_fixture_child(pid,"encode a gapless local MP3 fixture");
         input=encoded_track->path;
     }
 
     Fd http_listener{-1},http_client{-1};
     std::string http_request,http_response;
     std::size_t http_sent=0;
+    bool origin_contacted=false;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+    std::optional<TempFile> certificate,key;
+    std::unique_ptr<SSL_CTX,decltype(&SSL_CTX_free)> tls_context(nullptr,&SSL_CTX_free);
+    std::unique_ptr<SSL,decltype(&SSL_free)> session(nullptr,&SSL_free);
+    if(tls){
+        certificate.emplace();
+        key.emplace();
+        for(const auto fd:{certificate->writer.fd,key->writer.fd})
+            expect(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"private TLS fixture files");
+        const auto pid=fork();
+        if(pid==0){
+            const Fd quiet{open("/dev/null",O_WRONLY|O_CLOEXEC)};
+            if(quiet.fd<0||dup2(quiet.fd,STDERR_FILENO)<0)_exit(126);
+            const bool wrong_name=source==DaemonSource::https_wrong_name;
+            execl("/usr/bin/openssl","openssl","req","-x509","-newkey","ec",
+                "-pkeyopt","ec_paramgen_curve:prime256v1","-noenc","-days","1",
+                "-subj",wrong_name?"/CN=127.0.0.2":"/CN=127.0.0.1",
+                "-addext",wrong_name?"subjectAltName=IP:127.0.0.2":"subjectAltName=IP:127.0.0.1",
+                "-keyout",key->path,"-out",certificate->path,static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        wait_fixture_child(pid,"create disposable TLS origin certificate");
+        tls_context.reset(SSL_CTX_new(TLS_server_method()));
+        expect(tls_context&&SSL_CTX_use_certificate_file(tls_context.get(),certificate->path,SSL_FILETYPE_PEM)==1&&
+            SSL_CTX_use_PrivateKey_file(tls_context.get(),key->path,SSL_FILETYPE_PEM)==1,
+            "load TLS origin certificate");
+    }
+#endif
     if(remote){
         http_listener.fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
         sockaddr_in local{};
@@ -442,7 +479,8 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         expect(http_listener.fd>=0&&bind(http_listener.fd,reinterpret_cast<const sockaddr*>(&local),len)==0&&
             listen(http_listener.fd,1)==0&&getsockname(http_listener.fd,reinterpret_cast<sockaddr*>(&local),&len)==0,
             "local HTTP audio origin");
-        input="http://127.0.0.1:"+std::to_string(ntohs(local.sin_port))+"/audio";
+        input=std::string(tls?"https://127.0.0.1:":"http://127.0.0.1:")+
+            std::to_string(ntohs(local.sin_port))+"/audio";
         http_response="HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nConnection: close\r\n";
         if(live){
             // Advertise a long stream. Keep the connection open after
@@ -462,21 +500,63 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         if(http_client.fd<0){
             http_client.fd=accept4(http_listener.fd,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
             if(http_client.fd<0){expect(errno==EAGAIN||errno==EINTR,"accept HTTP fixture");return;}
+            origin_contacted=true;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+            if(tls){
+                session.reset(SSL_new(tls_context.get()));
+                expect(session&&SSL_set_fd(session.get(),http_client.fd)==1,"start local TLS origin");
+                SSL_set_accept_state(session.get());
+            }
+#endif
         }
+#ifdef MSSV_TEST_DAEMON_HTTPS
+        const auto handle_tls_wait=[&](int result){
+            const int error=SSL_get_error(session.get(),result);
+            if(error==SSL_ERROR_WANT_READ||error==SSL_ERROR_WANT_WRITE)return;
+            expect(deny_tls&&http_request.empty(),"TLS origin closed before the HTTP request");
+            session.reset();
+            (void)close(http_client.fd);http_client.fd=-1;
+            (void)close(http_listener.fd);http_listener.fd=-1;
+        };
+#endif
         if(!http_request.ends_with("\r\n\r\n")){
             std::array<char,4096> request{};
-            const auto n=recv(http_client.fd,request.data(),request.size(),0);
-            if(n<0){expect(errno==EAGAIN||errno==EINTR,"read HTTP fixture");return;}
+            ssize_t n=0;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+            if(session){
+                const int result=SSL_read(session.get(),request.data(),static_cast<int>(request.size()));
+                if(result<=0){handle_tls_wait(result);return;}
+                n=result;
+            }else
+#endif
+            {
+                n=recv(http_client.fd,request.data(),request.size(),0);
+                if(n<0){expect(errno==EAGAIN||errno==EINTR,"read HTTP fixture");return;}
+            }
             expect(n>0,"decoder sent an HTTP request");
             http_request.append(request.data(),static_cast<std::size_t>(n));
             expect(http_request.size()<=4096,"bounded HTTP request");
             if(!http_request.ends_with("\r\n\r\n"))return;
             expect(http_request.starts_with("GET /audio HTTP/1.1\r\n"),"fetch selected radio URL");
         }
-        const auto n=send(http_client.fd,http_response.data()+http_sent,http_response.size()-http_sent,MSG_NOSIGNAL);
-        if(n<0){expect(errno==EAGAIN||errno==EINTR,"send HTTP audio");return;}
+        ssize_t n=0;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+        if(session){
+            const int result=SSL_write(session.get(),http_response.data()+http_sent,
+                static_cast<int>(http_response.size()-http_sent));
+            if(result<=0){handle_tls_wait(result);return;}
+            n=result;
+        }else
+#endif
+        {
+            n=send(http_client.fd,http_response.data()+http_sent,http_response.size()-http_sent,MSG_NOSIGNAL);
+            if(n<0){expect(errno==EAGAIN||errno==EINTR,"send HTTP audio");return;}
+        }
         http_sent+=static_cast<std::size_t>(n);
         if(http_sent==http_response.size()&&!live){
+#ifdef MSSV_TEST_DAEMON_HTTPS
+            if(session){(void)SSL_shutdown(session.get());session.reset();}
+#endif
             (void)close(http_client.fd);http_client.fd=-1;
             (void)close(http_listener.fd);http_listener.fd=-1;
         }
@@ -518,6 +598,13 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     } child{fork()};
     if(child.pid==0){
         if(dup2(writer.fd,STDOUT_FILENO)<0)_exit(126);
+#ifdef MSSV_TEST_DAEMON_HTTPS
+        if(tls){
+            const int configured=source==DaemonSource::https_untrusted?unsetenv("SSL_CERT_FILE"):
+                setenv("SSL_CERT_FILE",certificate->path,1);
+            if(configured!=0)_exit(126);
+        }
+#endif
         execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
             "--autoplay-fd",ps.c_str(),static_cast<char*>(nullptr));
         _exit(127);
@@ -538,7 +625,8 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     const std::string expected=std::string(ready)+(matching_channel?
         "MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED\nMSSV_NATIVE_AUTOPLAY_PLAYING\n":
         "MSSV_NATIVE_AUTOPLAY_FAILED\n")+
-        (matching_channel&&!live?"MSSV_NATIVE_AUTOPLAY_COMPLETED\n":"");
+        (deny_tls?"MSSV_NATIVE_AUTOPLAY_FAILED\n":
+            matching_channel&&!live?"MSSV_NATIVE_AUTOPLAY_COMPLETED\n":"");
     const auto deadline=Clock::now()+7s;
     while((log.size()<expected.size()||(live&&peer.packets<20))&&Clock::now()<deadline){
         peer.pump(live?std::optional<unsigned>{20}:std::nullopt);
@@ -550,15 +638,19 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     }
     if(!live)peer.pump();
     const auto observed=peer.delivery.receipt();
-    const char* case_name=live?"radio":remote?"http":source==DaemonSource::mp3?"mp3":
+    const char* case_name=tls?(source==DaemonSource::https?"https":
+        source==DaemonSource::https_wrong_name?"wrong-name":"untrusted-ca"):
+        live?"radio":remote?"http":source==DaemonSource::mp3?"mp3":
         matching_channel?"wav":"denied";
     std::cout<<"Native daemon fixture source="<<case_name<<" packets="<<peer.packets
         <<" expected_events="<<(log==expected)<<'\n';
     expect(log==expected,"ordered and redacted daemon playback events");
-    expect(matching_channel?(peer.packets==20&&peer.audible&&observed.unique==20&&
+    expect(matching_channel&&!deny_tls?(peer.packets==20&&peer.audible&&observed.unique==20&&
         !observed.missing&&!observed.duplicates&&!observed.reordered):peer.packets==0,
-        "independent Opus decode or wrong-channel denial");
-    if(remote)
+        "independent Opus decode or denied source");
+    if(deny_tls)
+        expect(origin_contacted&&http_request.empty()&&http_sent==0,"reject TLS before requesting audio");
+    else if(remote)
         expect(live?(http_sent>=sizeof(wave_header)+pcm.size()&&http_client.fd>=0):
             http_sent==http_response.size(),"HTTP origin served audio and radio stayed open");
     expect(kill(child.pid,SIGTERM)==0,"signal daemon after playback decision");
@@ -3096,6 +3188,16 @@ if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
     std::cout<<"Native daemon sources: local WAV, local MP3, HTTP and open radio stream decoded PASS\n";
     return 0;
 }
+#ifdef MSSV_TEST_DAEMON_HTTPS
+if(argc==3&&std::string_view(argv[2])=="--daemon-https"){
+    std::signal(SIGPIPE,SIG_IGN);
+    native_daemon_autoplay(argv[1],true,DaemonSource::https);
+    native_daemon_autoplay(argv[1],true,DaemonSource::https_wrong_name);
+    native_daemon_autoplay(argv[1],true,DaemonSource::https_untrusted);
+    std::cout<<"Native daemon HTTPS: decoded Opus, wrong hostname and untrusted CA rejected PASS\n";
+    return 0;
+}
+#endif
 #endif
 if(argc>2)return 2;
 shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();native_http_local_connection();native_http_local_pool();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}

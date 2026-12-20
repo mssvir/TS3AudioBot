@@ -359,7 +359,11 @@ configuration.
 FFmpeg probes the input format and sends the first audio stream to the
 existing Opus pipeline. Local sources use file/pipe protocols. HTTP and
 HTTPS use their corresponding network protocols, with certificate
-verification and the Debian CA bundle for HTTPS. The production package
+verification and the Debian CA bundle for HTTPS. A trusted service
+launcher may set `SSL_CERT_FILE` to an absolute, regular CA bundle file.
+The isolated HTTPS fixture exercises the Daemon with a trusted
+certificate, a certificate for a different hostname, and an untrusted
+certificate. The production package
 must use a Debian FFmpeg build with hostname validation and verify the
 actual Master Server radio endpoint. Cross-protocol redirects require
 specifying the final URL in the launch configuration.

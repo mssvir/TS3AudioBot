@@ -8,6 +8,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <initializer_list>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
@@ -139,6 +140,7 @@ struct Autoplay {
     Time next_probe{};
     std::array<char,4096> input{};
     enum class Input { file,http,https } kind=Input::file;
+    const char* ca_file="/etc/ssl/certs/ca-certificates.crt";
     bool radio=false;
     bool connected=false,channel_verified=false,produced=false,finishing=false,completed=false;
 
@@ -160,6 +162,13 @@ struct Autoplay {
         }
         std::copy(source.begin(),source.end(),input.begin());
         struct stat st{};
+        if(kind==Input::https){
+            // The service launcher may supply a private trust bundle.
+            // The media URL cannot set trust policy.
+            if(const auto* bundle=std::getenv("SSL_CERT_FILE");bundle&&*bundle)
+                ca_file=bundle;
+            return ca_file[0]=='/'&&stat(ca_file,&st)==0&&S_ISREG(st.st_mode);
+        }
         return kind!=Input::file||(stat(input.data(),&st)==0&&S_ISREG(st.st_mode));
     }
 
@@ -177,7 +186,7 @@ struct Autoplay {
             append({"-protocol_whitelist",kind==Input::https?"https,tls,tcp":"http,tcp",
                 "-rw_timeout","10000000","-icy","1"});
             if(kind==Input::https)
-                append({"-tls_verify","1","-ca_file","/etc/ssl/certs/ca-certificates.crt"});
+                append({"-tls_verify","1","-ca_file",ca_file});
             if(radio)
                 append({"-probesize","65536","-analyzeduration","1000000",
                     "-reconnect","1","-reconnect_streamed","1","-reconnect_at_eof","1",

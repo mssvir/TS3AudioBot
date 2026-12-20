@@ -305,6 +305,12 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
         add_test(NAME mssv_native_daemon_autoplay COMMAND mssv_ts_udp_command_driver_tests
             $<TARGET_FILE:mssv_native_daemon> --daemon-autoplay)
         set_tests_properties(mssv_native_daemon_autoplay PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+        find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
+        target_compile_definitions(mssv_ts_udp_command_driver_tests PRIVATE MSSV_TEST_DAEMON_HTTPS)
+        target_link_libraries(mssv_ts_udp_command_driver_tests PRIVATE OpenSSL::SSL)
+        add_test(NAME mssv_native_daemon_https COMMAND mssv_ts_udp_command_driver_tests
+            $<TARGET_FILE:mssv_native_daemon> --daemon-https)
+        set_tests_properties(mssv_native_daemon_https PROPERTIES TIMEOUT 25 RUN_SERIAL TRUE)
     endif()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
