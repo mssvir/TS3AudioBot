@@ -495,6 +495,22 @@ requiring an exit before the daemon advertises readiness or playback.
 The existing distinct-profile fixture remains in the suite. This new
 source and regression still require a pinned build and execution.
 
+The two-phase startup increment `39b785b` registers stopped profiles
+and validates the entire configured batch before opening any voice
+transport. Startup-only copies of serialized clientinit commands are
+cleansed when leaving the admission scope; inherited profile descriptors
+are closed after preparation. On admission or transport-start failure,
+the owner explicitly shuts down its registered bots and returns a
+failure status before publishing readiness. The duplicate-profile
+loopback regression in `b0856fc` additionally requires zero datagrams
+at the first fixture peer. This is not a live migration or a
+transactional remote login: transport-start failures after admission
+can still occur, and production identities, configuration, and
+rollback require independent verification. New source and tests remain
+uncompiled/unexecuted. The local chat container could not resolve
+github.com to obtain the exact source checkout; the private build
+workflow has not been repinned in this increment.
+
 **Port 10000 remains a no-go.** The current local daemon has only a
 read-only API subset, not the existing panel-compatible command API.
 Presence-driven playback, effective profile inventory, managed data and
