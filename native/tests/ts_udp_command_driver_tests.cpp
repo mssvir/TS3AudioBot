@@ -403,7 +403,8 @@ struct SharedMediaPeer {
 enum class DaemonSource { wav,mp3,http,radio,https,https_wrong_name,https_untrusted };
 
 void native_daemon_autoplay(const char* executable,bool matching_channel,
-    DaemonSource source=DaemonSource::wav,bool structured_init=false,bool multiple=false)
+    DaemonSource source=DaemonSource::wav,bool structured_init=false,bool multiple=false,
+    bool duplicate_identity=false)
 {
     using namespace std::chrono_literals;
     using Clock=InitState::Clock;
@@ -625,7 +626,10 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         decoder_marker.emplace();
         for(const auto fd:{second_config->writer.fd,decoder->writer.fd,decoder_marker->writer.fd})
             expect(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"private multi-profile fixture files");
-        configure(*second_config,*second,second_identity,"second",43,true,59);
+        if(duplicate_identity)
+            configure(*second_config,peer,identity,"second",42,true,59);
+        else
+            configure(*second_config,*second,second_identity,"second",43,true,59);
         second_profile.fd=open(second_config->path,O_RDONLY);
         expect(second_profile.fd>=0,"open second profile");
         decoder->fill(std::string("#!/bin/sh\nprintf ffmpeg > '")+decoder_marker->path+
@@ -684,6 +688,23 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         else expect(n==0||errno==EAGAIN||errno==EINTR,"read autoplay events");
         expect(log.size()<4096,"bounded event output");
     };
+    if(duplicate_identity){
+        int status=0;
+        pid_t finished=0;
+        const auto limit=Clock::now()+3s;
+        while(Clock::now()<limit){
+            finished=waitpid(child.pid,&status,WNOHANG);
+            if(finished<0&&errno==EINTR)continue;
+            if(finished!=0)break;
+            poll(nullptr,0,10);
+        }
+        const bool rejected=finished==child.pid&&WIFEXITED(status)&&WEXITSTATUS(status)==2;
+        if(finished==child.pid)child.pid=-1;
+        expect(rejected,"duplicate endpoint identity rejected before daemon readiness");
+        read_events();
+        expect(log.empty(),"duplicate endpoint identity cannot publish readiness or playback");
+        return;
+    }
     const std::string_view ready="MSSV_NATIVE_DAEMON_LOCAL_READY\nMSSV_NATIVE_AUTOPLAY_CONNECTING\n"
         "MSSV_NATIVE_AUTOPLAY_CONNECTED\n";
     const std::string expected=std::string(ready)+(matching_channel?
@@ -3286,6 +3307,8 @@ if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
     std::cout<<"Native daemon sources: local WAV, local MP3, HTTP and open radio stream decoded PASS\n";
     native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true);
     std::cout<<"Native daemon multi-profile: distinct identities, nicknames, channels and selected FFmpeg PASS\n";
+    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true,true);
+    std::cout<<"Native daemon duplicate endpoint identity rejected before readiness PASS\n";
     return 0;
 }
 #ifdef MSSV_TEST_DAEMON_HTTPS
