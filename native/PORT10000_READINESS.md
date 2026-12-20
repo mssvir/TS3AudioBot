@@ -308,10 +308,14 @@ owner-supplied launch. A failed membership proof or authenticated channel
 revocation retires the affected transport and media before the next poll.
 The two-peer fixture exercises this same owner path. The HTTP listener
 still uses the read-only credential and accepts no bot mutations.
-Socket dispatch and media ticks share the nonblocking poll. The existing
-decoder stop can still wait for bounded process-tree cleanup on the
-owner thread. Move that wait out of the owner loop before enabling
-operational playback or claiming nonblocking lifecycle handling.
+Socket dispatch and media ticks share the nonblocking poll. When a bot
+disconnects or loses channel proof, the owner immediately detaches its
+media and closes its socket. Bounded decoder termination and reaping
+use the existing shared worker queue and wake the same poll descriptor.
+The cleanup lease fences the slot and suppresses its retry deadline
+until the owner observes completion. Shutdown joins workers before
+reaping any cancelled cleanup jobs. Decoder startup and the remaining
+media management operations still need an owner-thread latency review.
 
 Private run 50581193062 passed all 30 selected CTest targets and eight
 Python receipt tests. The two-peer fixture confirmed that authenticated

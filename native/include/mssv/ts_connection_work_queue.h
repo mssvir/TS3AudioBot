@@ -19,6 +19,8 @@ public:
     using PollSet=ConnectionPollSet<Connections,SendCapacity,AckCapacity>;
     using Time=typename PollSet::Time;
     using Lease=typename PollSet::WorkLease;
+    using CleanupWork=int(*)(void*) noexcept;
+    static constexpr bool has_slot_per_connection=Jobs==Connections;
     struct ClockSample {Time steady;std::uint64_t unix_seconds;};
     using SampleClock=ClockSample(*)(void*) noexcept;
     enum class WorkAdmission { not_requested,submitted,not_admitted,invalid_budget };
@@ -32,6 +34,7 @@ public:
         WorkerCompletionState state;
         std::optional<OwnedHandshakeStep> step;
         bool released;
+        std::optional<int> cleanup_result{};
     };
     explicit ConnectionWorkQueue(PollSet& set,SampleClock clock=nullptr,void* context=nullptr)
         :set_(set),clock_(clock?clock:&sample_system),clock_context_(context),
@@ -59,12 +62,22 @@ public:
         const auto lease=set_.acquire_work(item,now);
         if(!lease)return false;
         auto& pending=slots_[lease->handle.slot];
-        if(pending.lease){(void)set_.release_work(*lease);return false;}
         pending={lease,budget,clock_,clock_context_,{}};
-        if(!pool_.submit({lease->ticket,&execute,&pending})){
-            (void)set_.release_work(*lease);pending={};return false;
-        }
-        ++outstanding_;return true;
+        return submit_pending(pending);
+    }
+    // The target has been detached from the reactor. The owner must wait
+    // for the completion before reusing or destroying its media storage.
+    [[nodiscard]] bool submit_cleanup(ConnectionPollHandle handle,Time now,
+        CleanupWork cleanup,void* context)
+    {
+        if(!cleanup||!can_submit())return false;
+        const auto lease=set_.acquire_cleanup(handle,now);
+        if(!lease)return false;
+        auto& pending=slots_[handle.slot];
+        pending.lease=lease;
+        pending.cleanup=cleanup;
+        pending.context=context;
+        return submit_pending(pending);
     }
     // Route one captured item through the same owner dispatch boundary.
     // Only explicit handshake work can acquire a lease. A rejected job
@@ -93,7 +106,7 @@ public:
             const auto lease=*pending.lease;
             const bool released=set_.release_work(lease);
             const Completion result{lease.handle,lease.epoch,lease.attempt,
-                done->state,pending.step,released};
+                done->state,pending.step,released,pending.cleanup_result};
             pending={};--outstanding_;return result;
         }
         // Unreachable with sole ownership of the private pool.
@@ -218,7 +231,18 @@ private:
         SampleClock clock=nullptr;
         void* context=nullptr;
         std::optional<OwnedHandshakeStep> step;
+        CleanupWork cleanup=nullptr;
+        void* context=nullptr;
+        std::optional<int> cleanup_result{};
     };
+    [[nodiscard]] bool submit_pending(Pending& pending)
+    {
+        const auto lease=*pending.lease;
+        if(!pool_.submit({lease.ticket,&execute,&pending})){
+            (void)set_.release_work(lease);pending={};return false;
+        }
+        ++outstanding_;return true;
+    }
     static ClockSample sample_system(void*) noexcept
     {
         const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
@@ -228,6 +252,10 @@ private:
     static void execute(void* context,std::stop_token stop) noexcept
     {
         auto& pending=*static_cast<Pending*>(context);
+        if(pending.cleanup){
+            pending.cleanup_result=pending.cleanup(pending.context);
+            return;
+        }
         const auto now=pending.clock(pending.context);
         pending.step=pending.lease->run(now.steady,now.unix_seconds,pending.budget,stop);
     }

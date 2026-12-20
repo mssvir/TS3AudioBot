@@ -93,17 +93,13 @@ public:
         return token_?Start::started:Start::attach_failed;
     }
     // Explicit reason chosen by the caller; never infer timeout/kick/ban
-    // from a generic I/O result. Stop/revoke the matching transport before
-    // decoder cleanup. A cleanup failure blocks retry until explicitly reaped.
-    [[nodiscard]] Retire fail(std::uint64_t epoch,Time now,ReconnectReason reason) noexcept
-    {return retire(epoch,now,reason);}
-    [[nodiscard]] Retire stop(std::uint64_t epoch,Time now) noexcept
-    {return retire(epoch,now,std::nullopt);}
-    [[nodiscard]] bool cleanup_media() noexcept
+    // from a generic I/O result. The transport is closed and the decoder
+    // detached before the caller submits any process cleanup.
+    [[nodiscard]] bool media_clean() const noexcept {return !active_&&!token_&&!cleanup_pending_;}
+    [[nodiscard]] bool media_cleanup_pending() const noexcept {return !active_&&!token_&&cleanup_pending_;}
+    [[nodiscard]] bool finish_media_cleanup() noexcept
     {
-        if(active_||token_)return false;
-        if(!cleanup_pending_)return true;
-        if(media_.stop(100,1000)!=0)return false;
+        if(!media_cleanup_pending())return false;
         cleanup_pending_=false;return true;
     }
     [[nodiscard]] bool retry(std::uint64_t old_epoch,Time now,const ReconnectLaunch& launch) noexcept
@@ -119,11 +115,7 @@ public:
         return false;
     }
 
-private:
-    [[nodiscard]] bool matches(const ConnectionPollItem& item) const noexcept
-    {return active_&&item.handle==handle_&&item.plan.epoch==epoch_&&item.plan.transport&&
-        item.plan.transport->attempt==attempt_;}
-    [[nodiscard]] Retire retire(std::uint64_t epoch,Time now,
+    [[nodiscard]] Retire retire_transport(std::uint64_t epoch,Time now,
         std::optional<ReconnectReason> reason) noexcept
     {
         const auto p=set_.snapshot(handle_,now);
@@ -139,9 +131,13 @@ private:
         const bool closed=reason?set_.fail(handle_,epoch_,*reason,now):set_.stop(handle_,epoch_);
         if(!closed)return Retire::transport_failed;
         active_=false;
-        if(!detached||!cleanup_media())return Retire::cleanup_failed;
+        if(!detached)return Retire::cleanup_failed;
         return Retire::retired;
     }
+private:
+    [[nodiscard]] bool matches(const ConnectionPollItem& item) const noexcept
+    {return active_&&item.handle==handle_&&item.plan.epoch==epoch_&&item.plan.transport&&
+        item.plan.transport->attempt==attempt_;}
     PollSet& set_;
     Bindings& bindings_;
     NativePlaybackSession& media_;

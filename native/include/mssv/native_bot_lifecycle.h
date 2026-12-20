@@ -13,13 +13,15 @@ namespace mssv::ts {
 // collects the worker completion. A failed cleanup retains the registration.
 template<class Queue,class Reactor,std::size_t Capacity>
 class NativeBotLifecycle final {
+    static_assert(Queue::has_slot_per_connection,
+        "A retired transport must always have a slot for its decoder cleanup");
 public:
     using PollSet=typename Queue::PollSet;
     using Time=typename PollSet::Time;
     using Bot=typename PollSet::Bot;
     using Owner=GuardedPlaybackOwner<Queue,Reactor>;
     using Registry=NativeBotRegistry<PollSet,Capacity>;
-    enum class Stop { stopped,missing,busy,cleanup_failed };
+    enum class Stop { stopped,pending,missing,stale,busy,cleanup_failed };
     using RetryLaunch=std::optional<ReconnectLaunch>(*)(void*,BotRegistration,Time);
 
     [[nodiscard]] PollSet& connections() noexcept {return connections_;}
@@ -53,7 +55,7 @@ public:
     [[nodiscard]] bool connect(BotRegistration bot,Time now,const ReconnectLaunch& launch) noexcept
     {
         auto* owner=playback(bot);
-        if(!owner||registry_.closing()||!owner->cleanup_media()||
+        if(!owner||registry_.closing()||!owner->media_clean()||
             !registry_.start(bot,now,launch))return false;
         if(owner->adopt(now))return true;
         const auto handle=*registry_.transport(bot);
@@ -69,25 +71,25 @@ public:
         return owner&&!registry_.closing()&&owner->retry(old_epoch,now,launch);
     }
 
-    [[nodiscard]] Stop disconnect(BotRegistration bot,Time now) noexcept
+    [[nodiscard]] Stop disconnect(BotRegistration bot,Time now)
+    {
+        const auto status=disconnect_transport(bot,now);
+        return status==Stop::stopped?submit_cleanup(bot,now):status;
+    }
+
+    [[nodiscard]] Stop fail(BotRegistration bot,std::uint64_t epoch,Time now,ReconnectReason reason)
     {
         const auto handle=registry_.transport(bot);
         if(!handle)return Stop::missing;
         const auto plan=connections_.snapshot(*handle,now);
         if(!plan)return Stop::busy;
         auto& owner=*playback(bot);
-        if(plan->phase==ReconnectPhase::attempt||plan->phase==ReconnectPhase::connected){
-            if(owner.stop(plan->epoch,now)!=Owner::Retire::retired)return Stop::cleanup_failed;
-        }else if(plan->phase==ReconnectPhase::waiting&&!connections_.stop(*handle,plan->epoch)){
-            return Stop::cleanup_failed;
-        }
-        // Explicit disconnect cancels any in-flight request after closing
-        // the socket. Retry handling may instead consume it separately.
-        (void)connections_.recover(*handle,plan->epoch);
-        return owner.cleanup_media()?Stop::stopped:Stop::cleanup_failed;
+        const auto status=owner.retire_transport(epoch,now,reason);
+        if(status==Owner::Retire::stale)return Stop::stale;
+        return status==Owner::Retire::retired?submit_cleanup(bot,now):Stop::cleanup_failed;
     }
 
-    [[nodiscard]] Stop erase(BotRegistration bot,Time now) noexcept
+    [[nodiscard]] Stop erase(BotRegistration bot,Time now)
     {
         const auto status=disconnect(bot,now);
         if(status!=Stop::stopped)return status;
@@ -106,8 +108,13 @@ public:
         using H=OwnedHandshakeStep;
         for(std::size_t i=0;i<round.completed.count;++i){
             const auto& completion=round.completed.items[i];
-            if(!completion.released||completion.state!=WorkerCompletionState::finished||!completion.step)
+            if(!completion.released||completion.state!=WorkerCompletionState::finished)
                 return false;
+            if(!completion.attempt){
+                if(!finish_cleanup(completion))return false;
+                continue;
+            }
+            if(!completion.step)return false;
             if(*completion.step==H::failed||*completion.step==H::invalid){
                 if(!retire(completion.handle,completion.epoch,Time::clock::now()))return false;
             }
@@ -127,7 +134,7 @@ public:
             case TrackedSendStatus::busy:
             case TrackedSendStatus::not_ready:break;
             default:
-                if(disconnect(*bot,now)!=Stop::stopped)return false;
+                if(!accepted(disconnect(*bot,now)))return false;
             }
         }
         const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
@@ -140,14 +147,69 @@ public:
         queue_.shutdown();
         const auto completed=queue_.collect();
         bool clean=completed.wake_ok&&queue_.outstanding()==0;
-        for(std::size_t i=0;i<completed.count;++i)clean=completed.items[i].released&&clean;
-        for(std::size_t id=0;id<Capacity;++id)
-            if(const auto bot=registry_.by_id(id))
-                clean=(erase(*bot,Time::clock::now())==Stop::stopped)&&clean;
+        for(std::size_t i=0;i<completed.count;++i){
+            const auto& result=completed.items[i];
+            clean=result.released&&clean;
+            if(result.released&&!result.attempt&&result.cleanup_result==0)
+                clean=finish_cleanup(result)&&clean;
+        }
+        for(std::size_t id=0;id<Capacity;++id){
+            const auto bot=registry_.by_id(id);
+            if(!bot)continue;
+            const auto now=Time::clock::now();
+            if(disconnect_transport(*bot,now)!=Stop::stopped){clean=false;continue;}
+            auto& owner=*playback(*bot);
+            // The poll has stopped. Reap any unfinished or cancelled jobs
+            // after joining workers and before releasing their storage.
+            if(owner.media_cleanup_pending()&&stop_decoder(&slots_[id]->media)==0)
+                (void)owner.finish_media_cleanup();
+            if(!owner.media_clean()||!registry_.release(*bot,now,true)){clean=false;continue;}
+            slots_[id].reset();
+        }
         return clean;
     }
 
 private:
+    [[nodiscard]] static bool accepted(Stop result) noexcept
+    {return result==Stop::stopped||result==Stop::pending;}
+
+    [[nodiscard]] Stop disconnect_transport(BotRegistration bot,Time now) noexcept
+    {
+        const auto handle=registry_.transport(bot);
+        if(!handle)return Stop::missing;
+        const auto plan=connections_.snapshot(*handle,now);
+        if(!plan)return Stop::busy;
+        auto& owner=*playback(bot);
+        if(plan->phase==ReconnectPhase::attempt||plan->phase==ReconnectPhase::connected){
+            if(owner.retire_transport(plan->epoch,now,std::nullopt)!=Owner::Retire::retired)
+                return Stop::cleanup_failed;
+        }else if(plan->phase==ReconnectPhase::waiting&&!connections_.stop(*handle,plan->epoch)){
+            return Stop::cleanup_failed;
+        }
+        // Explicit disconnect cancels any in-flight request after closing
+        // the socket. Classified failures can recover the request separately.
+        (void)connections_.recover(*handle,plan->epoch);
+        return Stop::stopped;
+    }
+
+    static int stop_decoder(void* context) noexcept
+    {return static_cast<NativePlaybackSession*>(context)->stop(100,1000);}
+
+    [[nodiscard]] Stop submit_cleanup(BotRegistration bot,Time now)
+    {
+        auto& owner=*playback(bot);
+        if(owner.media_clean())return Stop::stopped;
+        if(!owner.media_cleanup_pending())return Stop::cleanup_failed;
+        return queue_.submit_cleanup(*registry_.transport(bot),now,&stop_decoder,&slots_[bot.id]->media)
+            ?Stop::pending:Stop::cleanup_failed;
+    }
+
+    [[nodiscard]] bool finish_cleanup(const typename Queue::Completion& result) noexcept
+    {
+        const auto bot=registration(result.handle);
+        return bot&&result.cleanup_result==0&&playback(*bot)->finish_media_cleanup();
+    }
+
     [[nodiscard]] std::optional<BotRegistration> registration(ConnectionPollHandle handle) const noexcept
     {
         for(std::size_t id=0;id<Capacity;++id)
@@ -155,12 +217,12 @@ private:
         return {};
     }
 
-    [[nodiscard]] bool retire(ConnectionPollHandle handle,std::uint64_t epoch,Time now) noexcept
+    [[nodiscard]] bool retire(ConnectionPollHandle handle,std::uint64_t epoch,Time now)
     {
         const auto bot=registration(handle);
         const auto plan=connections_.snapshot(handle,now);
         // A terminal result from an old epoch cannot close a fresh socket.
-        return !bot||!plan||plan->epoch!=epoch||disconnect(*bot,now)==Stop::stopped;
+        return !bot||!plan||plan->epoch!=epoch||accepted(disconnect(*bot,now));
     }
 
     [[nodiscard]] typename Queue::CommandDrain drain(Owner& owner,const ConnectionPollItem& item)

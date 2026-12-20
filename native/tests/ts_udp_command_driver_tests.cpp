@@ -458,12 +458,13 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             first_packets=pa.packets;other_at_failure=pb.packets;
             // The test injects a classified timeout; the owner retires the
             // matching guard, attachment, transport and decoder in order.
-            expect(first.fail(2,now,ReconnectReason::timeout)==Owner::Retire::stale&&first.token()&&
-                first.fail(1,now,ReconnectReason::timeout)==Owner::Retire::retired,
-                "shared isolated transport and decoder failure cleanup");
-            const auto closed=set.snapshot(*ha,Clock::now());
-            expect(!first.token()&&closed&&!closed->transport&&second.guard().permits(1),
-                "other authenticated session remains permitted");
+            expect(bots.fail(*a,2,now,ReconnectReason::timeout)==Stop::stale&&first.token()&&
+                bots.fail(*a,1,now,ReconnectReason::timeout)==Stop::pending,
+                "classified timeout detaches media and queues process cleanup");
+            expect(!first.token()&&!first.guard().permits(1)&&!set.snapshot(*ha,Clock::now())&&
+                bots.erase(*a,now)==Stop::busy&&!bots.retry(*a,1,now,launch(0))&&
+                second.guard().permits(1),
+                "cleanup lease blocks reuse while the other session remains permitted");
             injected=true;
         }
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
@@ -532,6 +533,14 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
         expect(bots.drive(round),"shared daemon owner applies incoming channel revocation");
     }
+    expect(!first.token()&&!first.guard().permits(2)&&!set.snapshot(*ha,Clock::now())&&
+        bots.disconnect(*a,Clock::now())==Stop::busy&&second.token(),
+        "revocation closes audio immediately while decoder cleanup owns the slot");
+    const auto cleanup_deadline=Clock::now()+2s;
+    while(!set.snapshot(*ha,Clock::now())&&Clock::now()<cleanup_deadline){
+        const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
+        expect(bots.drive(round),"owner keeps polling during detached decoder cleanup");
+    }
     const auto revoked=set.snapshot(*ha,Clock::now());
     expect(revoked&&revoked->phase==ReconnectPhase::stopped&&!revoked->transport&&
         !first.token()&&second.token()&&second.guard().permits(1),
@@ -551,9 +560,11 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
         bots.erase(*a,Clock::now())==Stop::missing&&!bots.playback(*a)&&
         bots.registry().view(*replacement,Clock::now()).has_value(),
         "stale generation cannot operate on replacement");
-    expect(bots.shutdown()&&queue.outstanding()==0&&bots.registry().size()==0&&
+    expect(bots.disconnect(*b,Clock::now())==Stop::pending&&
+        bots.shutdown()&&queue.outstanding()==0&&bots.registry().size()==0&&
         !set.snapshot(*hb,Clock::now())&&mssv_session_active_count()==0&&
         !bots.connect(*replacement,Clock::now(),launch(0)),"shutdown closes workers, transports and decoders");
+    std::cout<<"Native decoder cleanup: shared worker, fenced bot reuse and shutdown PASS\n";
     std::cout<<"Native bot lifecycle: leased ownership, reconnect, generation reuse and shutdown PASS\n";
     std::cout<<"shared authenticated UDP: two independent audible streams, fresh retry, 20/100 packets, cleanup PASS\n";
 }
