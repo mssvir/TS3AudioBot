@@ -262,6 +262,22 @@ for the existing service and not yet included in release artifacts.
 Actual bot ownership, storage, media policy and compatible API remain
 release blockers.
 
+The pinned Daemon bootstrap (`9ca61814a7a83ed666c2045a06c986e31e96e234`,
+private run 50577153208) passed 30 CTest targets, including the executable
+usage and local process tests, and eight Python receipt tests. The ELF
+version gate covered the playback bundle and probe in that run.
+
+The Daemon accepts an optional `--templates-fd FD` pointing to an inherited
+owner-private, read-only regular file containing at most 32 offline template
+records. Each UTF-8 line is a name (1–128 bytes), optionally followed by
+a tab and a redacted display server (1–256 bytes). An absent server is
+serialized as JSON null. Names are case-sensitive and unique. An invalid
+file aborts startup before readiness. With this file, the local credential
+grants read-only list and lookup of those records. Without it, the existing
+empty catalog and deny-by-default behavior remain. The snapshot is read
+once before the event loop. It has no launch parameters or secrets and
+does not read or modify the managed service's profile store.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and

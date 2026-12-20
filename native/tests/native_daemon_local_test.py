@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """Isolated local process smoke test; no public socket or real credentials."""
+import json
 import os
+import select
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import ExitStack, contextmanager
+
+
+AUTH = b"Authorization: Basic dGVzdDp0b2tlbg==\r\n"
+LIST = b"/api/bot/list"
 
 def request(address, text):
     with socket.socket(socket.AF_UNIX) as s:
@@ -20,7 +27,13 @@ def request(address, text):
             result += part
             assert len(result) <= 8192
 
-def main():
+def get(address, target, authorization=AUTH):
+    return request(address, b"GET " + target + b" HTTP/1.1\r\nHost: test.invalid\r\n"
+                   + authorization + b"\r\n")
+
+
+@contextmanager
+def daemon(templates=None, mode=0o600):
     address = "\0mssv-daemon-fixture-" + str(os.getpid())
     with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(address)
@@ -30,36 +43,84 @@ def main():
         with open(filename, "wb") as file:
             file.write(b"test:token\n")
         os.chmod(filename, 0o600)
-        with open(filename, "rb") as credential:
+        with ExitStack() as stack:
+            credential = stack.enter_context(open(filename, "rb"))
             cmd = [sys.argv[1], "--listener-fd", str(listener.fileno()),
                    "--credential-fd", str(credential.fileno())]
-            with subprocess.Popen(cmd, pass_fds=(listener.fileno(), credential.fileno()),
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            fds = [listener.fileno(), credential.fileno()]
+            if templates is not None:
+                path = os.path.join(root, "templates")
+                with open(path, "wb") as file:
+                    file.write(templates)
+                os.chmod(path, mode)
+                file = stack.enter_context(open(path, "rb"))
+                fds.append(file.fileno())
+                cmd.extend(["--templates-fd", str(file.fileno())])
+            with subprocess.Popen(cmd, pass_fds=fds, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE) as proc:
                 try:
-                    import select
-                    assert select.select([proc.stdout], [], [], 5)[0]
-                    assert proc.stdout.readline() == b"MSSV_NATIVE_DAEMON_LOCAL_READY\n"
-                    prefix = b"GET /api/bot/list HTTP/1.1\r\nHost: test.invalid\r\n"
-                    denied = request(address, prefix + b"\r\n")
-                    assert denied.startswith(b"HTTP/1.1 401 Unauthorized\r\n")
-                    auth = b"Authorization: Basic dGVzdDp0b2tlbg==\r\n\r\n"
-                    ok = request(address, prefix + auth)
-                    assert ok.startswith(b"HTTP/1.1 200 OK\r\n") and ok.endswith(b"\r\n\r\n[]")
-                    forbidden = request(address, b"GET /api/bot/use/0/(/bot/info) HTTP/1.1\r\nHost: x\r\n" + auth)
-                    assert forbidden.startswith(b"HTTP/1.1 403 Forbidden\r\n")
-                    # An incomplete client must not delay graceful shutdown.
-                    with socket.socket(socket.AF_UNIX) as stalled:
-                        stalled.connect(address)
-                        stalled.sendall(b"GET ")
-                        proc.send_signal(signal.SIGTERM)
-                        output, error = proc.communicate(timeout=5)
-                        assert proc.returncode == 0 and not error
-                        assert output == b"MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n"
+                    yield address, proc
                 finally:
                     if proc.poll() is None:
                         proc.kill()
                         proc.communicate()
+
+
+def ready(proc):
+    assert select.select([proc.stdout], [], [], 5)[0]
+    assert proc.stdout.readline() == b"MSSV_NATIVE_DAEMON_LOCAL_READY\n"
+
+
+def stop(proc):
+    proc.send_signal(signal.SIGTERM)
+    output, error = proc.communicate(timeout=5)
+    assert proc.returncode == 0 and not error
+    assert output == b"MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n"
+
+
+def json_response(response):
+    head, body = response.split(b"\r\n\r\n", 1)
+    assert head.startswith(b"HTTP/1.1 200 OK\r\n")
+    return json.loads(body)
+
+
+def main():
+    with daemon() as (address, proc):
+        ready(proc)
+        assert get(address, LIST, b"").startswith(b"HTTP/1.1 401 Unauthorized\r\n")
+        assert json_response(get(address, LIST)) == []
+        assert get(address, b"/api/bot/use/0/(/bot/info)").startswith(b"HTTP/1.1 403 Forbidden\r\n")
+        # An incomplete client must not delay graceful shutdown.
+        with socket.socket(socket.AF_UNIX) as stalled:
+            stalled.connect(address)
+            stalled.sendall(b"GET ")
+            stop(proc)
     print("Native daemon local process: auth, JSON, denied scope and graceful signal shutdown PASS")
+
+    expected = [
+        {"Id": None, "Name": "music (one)", "Server": "fixture.invalid:9987", "Status": 0},
+        {"Id": None, "Name": "رادیو", "Server": None, "Status": 0},
+    ]
+    with daemon("music (one)\tfixture.invalid:9987\nرادیو".encode()) as (address, proc):
+        ready(proc)
+        template = b"/api/bot/info/template/music%20%28one%29"
+        assert json_response(get(address, LIST)) == expected
+        assert json_response(get(address, template)) == expected[0]
+        assert get(address, template, b"").startswith(b"HTTP/1.1 401 Unauthorized\r\n")
+        missing = get(address, b"/api/bot/info/template/unknown")
+        assert missing == get(address, b"/api/bot/use/0/(/bot/info)")
+        assert get(address, b"/api/bot/connect/template/music").startswith(b"HTTP/1.1 404 ")
+        stop(proc)
+
+    invalid = [b"a\na\n", b"a\t\n", b"a\tserver\textra", b"\n", b"\xff", b"n" * 129,
+               b"a\t" + b"s" * 257, b"\n".join(str(i).encode() for i in range(33)),
+               b"x" * (32 * 386 + 1)]
+    for metadata, mode in [(value, 0o600) for value in invalid] + [(b"one", 0o644)]:
+        with daemon(metadata, mode) as (_, proc):
+            output, error = proc.communicate(timeout=5)
+            assert proc.returncode == 2 and not output
+            assert error == b"Invalid local daemon template metadata\n"
+    print("Native daemon offline templates: authorized list and lookup, rejected invalid startup metadata PASS")
 
 if __name__ == "__main__":
     main()
