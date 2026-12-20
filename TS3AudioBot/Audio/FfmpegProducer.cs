@@ -53,7 +53,7 @@ namespace TS3AudioBot.Audio
 		public int BitsPerSample { get; } = 16;
 
 		public FfmpegProducer(ConfToolsFfmpeg config, DedicatedTaskScheduler scheduler, Id id)
-			: this(config, scheduler, id, () => FfmpegProcessFactory.Create(FfmpegProcessMode.Managed)) { }
+			: this(config, scheduler, id, FfmpegProcessFactory.CreateConfigured) { }
 
 		internal FfmpegProducer(ConfToolsFfmpeg config, DedicatedTaskScheduler scheduler, Id id, Func<IFfmpegProcess> createProcess)
 		{

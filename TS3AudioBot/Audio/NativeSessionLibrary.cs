@@ -10,14 +10,16 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TS3AudioBot.Audio
 {
-	// Validation-only loader. The runner must supply a trusted, immutable
-	// staged image and an independently pinned digest. This is not a
-	// production deployment policy or a sandbox for untrusted ELF code.
+	// Explicit validation and service loader. The launcher must supply a
+	// trusted immutable image, dependencies and independent digest. This is
+	// not a sandbox for untrusted ELF code.
 	internal static class NativeSessionLibrary
 	{
 		internal const string ImportName = "mssv_pinned_process_session_v1";
 		internal const string PathVariable = "MSSV_TEST_NATIVE_LIBRARY";
 		internal const string DigestVariable = "MSSV_TEST_NATIVE_SHA256";
+		internal const string ServicePathVariable = "MSSV_NATIVE_SESSION_LIBRARY";
+		internal const string ServiceDigestVariable = "MSSV_NATIVE_SESSION_SHA256";
 		private const long MaxImageBytes = 64 * 1024 * 1024;
 		private static readonly Lazy<LoadedImage> Image = new Lazy<LoadedImage>(Load);
 
@@ -39,8 +41,11 @@ namespace TS3AudioBot.Audio
 
 		private static LoadedImage Load()
 		{
-			var file = OpenVerified(System.Environment.GetEnvironmentVariable(PathVariable),
-				System.Environment.GetEnvironmentVariable(DigestVariable));
+			bool service = FfmpegProcessFactory.ConfiguredMode == FfmpegProcessMode.NativeCanary;
+			var file = OpenVerified(
+				System.Environment.GetEnvironmentVariable(service ? ServicePathVariable : PathVariable),
+				System.Environment.GetEnvironmentVariable(service ? ServiceDigestVariable : DigestVariable),
+				requireServiceImage: service);
 			IntPtr handle = IntPtr.Zero;
 			try
 			{
@@ -64,12 +69,14 @@ namespace TS3AudioBot.Audio
 			}
 		}
 
-		internal static FileStream OpenVerified(string? path, string? expectedSha256)
+		internal static FileStream OpenVerified(string? path, string? expectedSha256, bool requireServiceImage = false)
 		{
 			if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ||
 				(RuntimeInformation.ProcessArchitecture != Architecture.X64 &&
 				 RuntimeInformation.ProcessArchitecture != Architecture.Arm64))
 				throw new PlatformNotSupportedException("Pinned native sessions require Linux x64 or arm64");
+			if (requireServiceImage && GetEffectiveUid() == 0)
+				throw new IOException("Native service requires an unprivileged process");
 
 			if (string.IsNullOrEmpty(path) || path[0] != '/' || path.IndexOf('\0') >= 0 ||
 				!string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal))
@@ -100,7 +107,7 @@ namespace TS3AudioBot.Audio
 			FileStream? file = null;
 			try
 			{
-				var before = CheckFile(fd);
+				var before = CheckFile(fd, requireServiceImage);
 				file = new FileStream(owner, FileAccess.Read, 65536, false);
 				using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 				var buffer = new byte[65536];
@@ -113,7 +120,7 @@ namespace TS3AudioBot.Audio
 						throw new IOException("Native library size changed during verification");
 					hash.AppendData(buffer, 0, count);
 				}
-				var after = CheckFile(fd);
+				var after = CheckFile(fd, requireServiceImage);
 				if ((ulong)total != before.Size || before.Size != after.Size ||
 					before.Mode != after.Mode || before.Uid != after.Uid ||
 					before.ChangeSeconds != after.ChangeSeconds ||
@@ -134,14 +141,14 @@ namespace TS3AudioBot.Audio
 			}
 		}
 
-		private static Statx CheckFile(int fd)
+		private static Statx CheckFile(int fd, bool requireServiceImage)
 		{
 			const uint required = 0x0001 | 0x0002 | 0x0008 | 0x0040 | 0x0080 | 0x0200;
 			if (StatFile(fd, "", 0x1000, required, out var data) != 0)
 				throw new Win32Exception(Marshal.GetLastWin32Error(), "Cannot inspect pinned native library");
 			if ((data.Mask & required) != required ||
 				(data.Mode & 0xF000) != 0x8000 || (data.Mode & 0x0012) != 0 ||
-				(data.Uid != 0 && data.Uid != GetEffectiveUid()) ||
+				(data.Uid != 0 && (requireServiceImage || data.Uid != GetEffectiveUid())) ||
 				data.Size == 0 || data.Size > MaxImageBytes)
 				throw new IOException("Native library must be a bounded regular file owned by root or the runner, without group/other write permission");
 			return data;

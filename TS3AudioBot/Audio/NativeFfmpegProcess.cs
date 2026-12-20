@@ -9,7 +9,7 @@ using System.Threading;
 
 namespace TS3AudioBot.Audio
 {
-	// Experimental explicit canary adapter. No production constructor selects it.
+	// Explicit opt-in native adapter; the managed backend remains the default.
 	// Only the currently consumed Duration metadata is forwarded; raw stderr is
 	// deliberately not part of the native ABI.
 	internal sealed class NativeFfmpegProcess : IFfmpegProcess

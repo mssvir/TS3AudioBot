@@ -30,6 +30,7 @@ namespace TS3AudioBot
 		public const int ExitCodeOk = 0;
 		public const int ExitCodeMalformedArguments = 1;
 		public const int ExitCodeLibopusLoadError = 2;
+		public const int ExitCodeFfmpegBackendError = 3;
 
 		public static int Main(string[] args)
 		{
@@ -73,7 +74,20 @@ namespace TS3AudioBot
 				return ExitCodeOk;
 			}
 
+			Audio.FfmpegProcessMode ffmpegMode;
+			try
+			{
+				ffmpegMode = Audio.FfmpegProcessFactory.PreflightConfigured();
+			}
+			catch (Exception)
+			{
+				// Do not expose paths, environment values or loader details.
+				Console.Error.WriteLine("FFmpeg backend preflight failed");
+				return ExitCodeFfmpegBackendError;
+			}
+
 			SetupLog();
+			Log.Info("FFmpeg process backend: {0}", ffmpegMode == Audio.FfmpegProcessMode.Managed ? "managed" : "native");
 			if (!SetupLibopus())
 				return ExitCodeLibopusLoadError;
 

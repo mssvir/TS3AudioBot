@@ -11,6 +11,24 @@ namespace TS3ABotUnitTests
 	[TestFixture]
 	public class FfmpegProcessFactoryTests
 	{
+		[TestCase(null, false)]
+		[TestCase("managed", false)]
+		[TestCase("native", true)]
+		public void ExplicitServiceBackendSelection(string? value, bool native)
+		{
+			Assert.AreEqual(native ? FfmpegProcessMode.NativeCanary : FfmpegProcessMode.Managed,
+				FfmpegProcessFactory.ParseConfiguredMode(value));
+		}
+
+		[TestCase("")]
+		[TestCase("Native")]
+		[TestCase("native ")]
+		[TestCase("fallback")]
+		public void InvalidServiceBackendSelectionFailsClosed(string value)
+		{
+			Assert.Throws<ArgumentException>(() => FfmpegProcessFactory.ParseConfiguredMode(value));
+		}
+
 		[Test]
 		public void ManagedModeDoesNotEvaluateNativeFactory()
 		{

@@ -11,8 +11,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TS3AudioBot.Audio
 {
-	// Experimental interop only. No production factory calls this class yet.
-	// The explicit validation path requires a pinned native library image.
+	// Native session interop requires a pinned library image. The service
+	// selection and preflight are explicit and fail closed.
 	internal sealed class NativeFfmpegSession : IDisposable
 	{
 		private const int MaxArguments = 256;
@@ -22,14 +22,19 @@ namespace TS3AudioBot.Audio
 
 		private NativeFfmpegSession(SessionHandle handle) => this.handle = handle;
 
-		public static NativeFfmpegSession Open(string executable, IReadOnlyList<string> arguments)
+		internal static void Preflight()
 		{
-			ValidateArguments(executable, arguments);
 			if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
 				throw new PlatformNotSupportedException("Native FFmpeg sessions require Linux");
 			NativeMethods.EnsureLoaded();
 			if (NativeMethods.Version() != 1)
 				throw new NotSupportedException("Unsupported native FFmpeg session ABI");
+		}
+
+		public static NativeFfmpegSession Open(string executable, IReadOnlyList<string> arguments)
+		{
+			ValidateArguments(executable, arguments);
+			Preflight();
 
 			// Marshal argv directly, with no command-line or shell parser.
 			var strings = new IntPtr[arguments.Count + 1];
