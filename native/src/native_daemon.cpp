@@ -146,6 +146,19 @@ bool valid_password_hash(std::string_view text) noexcept
     });
 }
 
+// Validate the service-wide decoder before any autoplay worker or
+// transport is started. Never print the launcher-supplied path.
+const char* select_ffmpeg() noexcept
+{
+    const char* decoder="/usr/bin/ffmpeg";
+    if(const auto* chosen=std::getenv("MSSV_NATIVE_FFMPEG");chosen&&*chosen)
+        decoder=chosen;
+    struct stat st{};
+    if(decoder[0]!='/'||stat(decoder,&st)!=0||!S_ISREG(st.st_mode)||
+        access(decoder,X_OK)!=0)return nullptr;
+    return decoder;
+}
+
 struct Autoplay {
     using Time=Http::Time;
     std::optional<BotRegistration> bot;
@@ -154,7 +167,7 @@ struct Autoplay {
     std::array<char,4096> input{};
     enum class Input { file,http,https } kind=Input::file;
     const char* ca_file="/etc/ssl/certs/ca-certificates.crt";
-    const char* ffmpeg="/usr/bin/ffmpeg";
+    const char* ffmpeg=nullptr;
     bool radio=false;
     bool tagged_events=false;
     bool connected=false,channel_verified=false,produced=false,finishing=false,completed=false;
@@ -222,12 +235,10 @@ struct Autoplay {
         return owner.start_media(now,ffmpeg,args.data(),static_cast<std::uint32_t>(count));
     }
 
-    bool launch(int fd,Lifecycle& bots)
+    bool launch(int fd,Lifecycle& bots,const char* decoder)
     {
-        if(const auto* chosen=std::getenv("MSSV_NATIVE_FFMPEG");chosen&&*chosen)ffmpeg=chosen;
-        struct stat decoder{};
-        if(ffmpeg[0]!='/'||stat(ffmpeg,&decoder)!=0||!S_ISREG(decoder.st_mode)||
-            access(ffmpeg,X_OK)!=0)return false;
+        if(!decoder)return false;
+        ffmpeg=decoder;
         struct PrivateInput {
             std::array<char,8192> bytes{};
             std::array<char,normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> command{};
@@ -392,6 +403,11 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
         (void)::close(configuration.value);configuration.value=-1;
         credentials.read_templates=true;
     }
+    const auto* decoder=autoplay_fds.empty()?nullptr:select_ffmpeg();
+    if(!autoplay_fds.empty()&&!decoder){
+        std::fputs("Invalid local daemon FFmpeg executable\n",stderr);
+        return 2;
+    }
     sigset_t mask{};
     if(sigemptyset(&mask)!=0||sigaddset(&mask,SIGINT)!=0||sigaddset(&mask,SIGTERM)!=0||
         sigprocmask(SIG_BLOCK,&mask,nullptr)!=0)return 2;
@@ -408,7 +424,7 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
     std::array<Autoplay,bot_capacity> autoplay{};
     auto active=std::span{autoplay}.first(autoplay_fds.size());
     for(std::size_t i=0;i<active.size();++i){
-        if(!active[i].launch(playback[i].value,runtime->bots)){
+        if(!active[i].launch(playback[i].value,runtime->bots,decoder)){
             std::fputs("Invalid local daemon autoplay configuration\n",stderr);
             return 2;
         }
