@@ -703,6 +703,9 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         expect(rejected,"duplicate endpoint identity rejected before daemon readiness");
         read_events();
         expect(log.empty(),"duplicate endpoint identity cannot publish readiness or playback");
+        pollfd first_peer{peer.fd.fd,POLLIN,0};
+        expect(poll(&first_peer,1,0)==0,
+            "rejected startup sends no datagrams to the first loopback peer");
         return;
     }
     const std::string_view ready="MSSV_NATIVE_DAEMON_LOCAL_READY\nMSSV_NATIVE_AUTOPLAY_CONNECTING\n"
