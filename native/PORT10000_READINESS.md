@@ -469,6 +469,19 @@ profile and verify expected public UID, nickname and channel. Confirm
 cleanup on both success and failure. Do not reuse active production
 identities in parallel test sessions.
 
+The development increment `e79274b3` moves decoder selection into one
+service-wide preflight before constructing the runtime or starting any
+autoplay connection. Invalid relative, missing, non-regular or
+non-executable paths produce a fixed diagnostic without exposing the
+configured path. Read-only startup without autoplay remains independent
+of the decoder. Local process regression cases (including an accepted
+executable path followed by invalid profile data) are added in
+`df324a74` and corrected in `6c84e490`. This is a path/executability
+check, not verification of the decoder's hash, version or runtime
+dependencies. The trusted launcher still owns those checks.
+These source/test changes have not yet passed a new pinned build;
+run 50652689357 remains the latest independently observed build.
+
 **Port 10000 remains a no-go.** The current local daemon has only a
 read-only API subset, not the existing panel-compatible command API.
 Presence-driven playback, effective profile inventory, managed data and
