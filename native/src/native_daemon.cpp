@@ -159,6 +159,16 @@ const char* select_ffmpeg() noexcept
     return decoder;
 }
 
+// Startup-only copy: keep launch command storage alive until connect()
+// consumes its borrowed view, then cleanse it before entering the poll loop.
+struct PreparedAutoplay {
+    sockaddr_in remote{};
+    bool modern=false;
+    std::array<char,8192> command{};
+    std::size_t length=0;
+    ~PreparedAutoplay(){OPENSSL_cleanse(command.data(),command.size());}
+};
+
 struct Autoplay {
     using Time=Http::Time;
     std::optional<BotRegistration> bot;
@@ -240,8 +250,8 @@ struct Autoplay {
         return owner.start_media(now,ffmpeg,args.data(),static_cast<std::uint32_t>(count));
     }
 
-    bool launch(int fd,Lifecycle& bots,const char* decoder,
-        std::span<const Autoplay> previous)
+    bool prepare(int fd,Lifecycle& bots,const char* decoder,
+        std::span<const Autoplay> previous,PreparedAutoplay& prepared)
     {
         if(!decoder)return false;
         ffmpeg=decoder;
@@ -316,10 +326,11 @@ struct Autoplay {
             if(!length)return false;
             clientinit={config.command.data(),*length};
         }
-        const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
-            std::chrono::system_clock::now().time_since_epoch()).count();
-        if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max())
-            return false;
+        if(clientinit.empty()||clientinit.size()>prepared.command.size())return false;
+        std::copy(clientinit.begin(),clientinit.end(),prepared.command.begin());
+        prepared.length=clientinit.size();
+        prepared.remote=remote;
+        prepared.modern=modern;
         std::array<char,INET_ADDRSTRLEN+6> display{};
         const auto display_size=std::snprintf(display.data(),display.size(),"%s:%u",
             host.data(),static_cast<unsigned>(port_number));
@@ -327,11 +338,24 @@ struct Autoplay {
         const auto now=Time::clock::now();
         bot=bots.create(std::move(identity),pin,ReconnectConfig{},channel_id,name,
             std::string_view(display.data(),static_cast<std::size_t>(display_size)),now,modern);
+        return bot.has_value();
+    }
+
+    bool start(Lifecycle& bots,const PreparedAutoplay& prepared)
+    {
+        if(!bot||!prepared.length)return false;
+        const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max())
+            return false;
+        const auto now=Time::clock::now();
         deadline=now+std::chrono::seconds{30};
-        const ReconnectLaunch parameters{reinterpret_cast<const sockaddr*>(&remote),sizeof(remote),
-            modern?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,
-            static_cast<std::uint32_t>(seconds),*deadline,clientinit};
-        return bot&&bots.connect(*bot,now,parameters);
+        const ReconnectLaunch parameters{reinterpret_cast<const sockaddr*>(&prepared.remote),
+            sizeof(prepared.remote),
+            prepared.modern?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,
+            static_cast<std::uint32_t>(seconds),*deadline,
+            std::string_view(prepared.command.data(),prepared.length)};
+        return bots.connect(*bot,now,parameters);
     }
 
     bool finish(Lifecycle& bots,Time now)
@@ -434,14 +458,24 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
     listener.value=-1;
     std::array<Autoplay,bot_capacity> autoplay{};
     auto active=std::span{autoplay}.first(autoplay_fds.size());
-    for(std::size_t i=0;i<active.size();++i){
-        if(!active[i].launch(playback[i].value,runtime->bots,decoder,active.first(i))){
-            std::fputs("Invalid local daemon autoplay configuration\n",stderr);
-            return 2;
+    {
+        std::array<PreparedAutoplay,bot_capacity> prepared{};
+        // Admit every profile before opening any voice transport.
+        for(std::size_t i=0;i<active.size();++i){
+            if(!active[i].prepare(playback[i].value,runtime->bots,decoder,active.first(i),prepared[i])){
+                std::fputs("Invalid local daemon autoplay configuration\n",stderr);
+                return runtime->bots.shutdown()?2:3;
+            }
+            (void)::close(playback[i].value);playback[i].value=-1;
+            credentials.read_bots[i]=active[i].bot;
+            active[i].tagged_events=active.size()>1;
         }
-        (void)::close(playback[i].value);playback[i].value=-1;
-        credentials.read_bots[i]=active[i].bot;
-        active[i].tagged_events=active.size()>1;
+        for(std::size_t i=0;i<active.size();++i){
+            if(!active[i].start(runtime->bots,prepared[i])){
+                std::fputs("Local daemon autoplay startup failed\n",stderr);
+                return runtime->bots.shutdown()?2:3;
+            }
+        }
     }
     report("MSSV_NATIVE_DAEMON_LOCAL_READY");
     for(const auto& bot:active)bot.event("MSSV_NATIVE_AUTOPLAY_CONNECTING");
