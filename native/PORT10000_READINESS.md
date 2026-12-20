@@ -1,10 +1,10 @@
 # Native service: port 10000 release gates
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
-compatibility requirements and a release sequence, not a new HTTP API or a
-production configuration. The latest isolated-build-validated native runtime source is
-`3d7561fd20d580c55969c01443226d6db696ac68` (2026-12-19, private Actions
-run 50516420317). Subsequent source changes need their own validation.
+compatibility requirements and a release sequence. The latest isolated
+Daemon build validated source `bc0464fd5675b54e17f0397c6c7d6d7f8d10870a`
+on 2026-12-20 in private run 50581193062. The earlier live audio result
+applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
 
@@ -71,7 +71,10 @@ than introducing an incompatible new JSON-only endpoint.
 | /api/bot/info/template/{name} | Running or offline template info |
 | Status | Browser enum: Offline=0, Connecting=1, Connected=2 |
 | /api/bot/use/{id}/(/song) | Title, Source, Length, Position, Paused; exact no-song representation and time units require baseline fixtures |
-| Playback commands | play, pause, stop, seek, volume, repeat, random; characterize overloads and output before porting |
+| Play and pause | Argumentless `play` resumes an existing playback or asks the playback manager to play the queue. `pause` toggles. `play` also accepts URLs or resolved resources with attributes. |
+| Seek | Accepts seconds, minute/second notation and hour/minute/second notation. The player rejects positions outside zero through the current duration. |
+| Repeat and random | Repeat modes are off, one and all. Random has on/off controls and string or integer seed inputs. |
+| Stop and volume | Characterize response bodies, state transitions and volume permission limits with managed fixtures. |
 | Lifecycle and settings | bot connect template/to, bot disconnect, bot move/name/save; settings get/set/create/delete; characterize actual panel use and rights |
 | Nested commands | xecute and json merge are used by browser helper functions; characterize ordering, error and result semantics |
 | Auth | BASIC user UID:token, anonymous requests governed by config and command rights; preserve authorization, not merely token parsing |
@@ -305,6 +308,43 @@ owner-supplied launch. A failed membership proof or authenticated channel
 revocation retires the affected transport and media before the next poll.
 The two-peer fixture exercises this same owner path. The HTTP listener
 still uses the read-only credential and accepts no bot mutations.
+Socket dispatch and media ticks share the nonblocking poll. The existing
+decoder stop can still wait for bounded process-tree cleanup on the
+owner thread. Move that wait out of the owner loop before enabling
+operational playback or claiming nonblocking lifecycle handling.
+
+Private run 50581193062 passed all 30 selected CTest targets and eight
+Python receipt tests. The two-peer fixture confirmed that authenticated
+channel revocation closes the matching transport and media while the
+second bot retains its channel proof. Both local receive counts matched
+the prior lifecycle run. The Daemon passed the ELF version gate and the
+relocated local process test on the dedicated runner.
+
+The Debian 12 x64 validation ZIP includes `mssv_native_daemon`,
+`libmssv_process_session.so.1`, `SOURCE_COMMIT` and `SHA256SUMS`. Private
+run 50580760101 tested the relocated executable beside its bundled
+library with its `$ORIGIN` runpath and the same Unix socket process
+fixture. The archive and member hashes for artifact 17348085189 were
+verified against the run metadata and manifest. This archive is for
+isolated validation. It includes no service unit or port 10000 setup.
+The ZIP for the newer source is artifact 17347637348, archive SHA-256
+`3c9dbfa1ea81e88b563b340a58f24c921861eb6eca6bca4463f420169430b2b5`.
+The archive hash, individual file hashes and exact source pin were verified.
+
+## Managed data to migrate
+
+| Data | Current storage contract | Compatibility fixture |
+|---|---|---|
+| Bot profiles | `ConfRoot` enumerates directories under `configs.bots_path`. Each `bot.toml` inherits root bot defaults and takes its name from the directory. | Compare effective profile metadata when values are inherited, overridden or absent. |
+| Connection identity | `ConfConnect.Identity` stores the private key, offset and requested security level. Server and channel passwords are separate fields. | Use synthetic identities to verify that import preserves the derived public UID and offset. Keep keys, passwords and endpoint trust data out of output and logs. |
+| Tokens | `TokenManager` uses LiteDB `apiToken` with UID, token and expiration. UID and token indexes are unique. | Verify UID association, expiry and rotation using temporary data. Opening the existing managed manager can create indexes and delete expired tokens. |
+| History | `HistoryManager` uses LiteDB `audioLogEntries` and the `dbmeta` schema version. Opening the managed manager can restore or upgrade data. | Compare IDs, playback timestamps, resource data and search using a consistent copy with legacy and current versions. |
+| Playlists | `PlaylistIO` resolves list IDs in the bot's playlist directory. File version 3 uses `rsj` resource records, and the reader also recognizes older `rs` records. | Preserve list metadata, entry order and resource references from both formats. |
+| Rights | Managed rule parsing and matchers live in `TS3AudioBot/Rights` and use API identity, command rights and bot scope. | Cover authorization and denial across anonymous, active, expired and rotated credentials. Exercise panel calls through the intended proxy configuration. |
+
+Use a consistent, disposable copy for migrations. The offline template
+snapshot is an initial metadata input, with credential, history, playlist
+and rights import still pending.
 
 ## Implementation and verification sequence
 
