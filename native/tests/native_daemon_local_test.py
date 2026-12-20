@@ -33,7 +33,7 @@ def get(address, target, authorization=AUTH):
 
 
 @contextmanager
-def daemon(templates=None, mode=0o600):
+def daemon(templates=None, mode=0o600, autoplay=None, decoder=None):
     address = "\0mssv-daemon-fixture-" + str(os.getpid())
     with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(address)
@@ -56,8 +56,19 @@ def daemon(templates=None, mode=0o600):
                 file = stack.enter_context(open(path, "rb"))
                 fds.append(file.fileno())
                 cmd.extend(["--templates-fd", str(file.fileno())])
+            if autoplay is not None:
+                path = os.path.join(root, "autoplay")
+                with open(path, "wb") as file:
+                    file.write(autoplay)
+                os.chmod(path, 0o600)
+                file = stack.enter_context(open(path, "rb"))
+                fds.append(file.fileno())
+                cmd.extend(["--autoplay-fd", str(file.fileno())])
+            env = os.environ.copy()
+            if decoder is not None:
+                env["MSSV_NATIVE_FFMPEG"] = decoder
             with subprocess.Popen(cmd, pass_fds=fds, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE) as proc:
+                                  stderr=subprocess.PIPE, env=env) as proc:
                 try:
                     yield address, proc
                 finally:
@@ -121,6 +132,31 @@ def main():
             assert proc.returncode == 2 and not output
             assert error == b"Invalid local daemon template metadata\n"
     print("Native daemon offline templates: authorized list and lookup, rejected invalid startup metadata PASS")
+
+    # Decoder selection must fail before profile parsing or connection.
+    # An executable fixture is only inspected, never launched.
+    with tempfile.TemporaryDirectory() as root:
+        missing = os.path.join(root, "missing")
+        non_executable = os.path.join(root, "not-executable")
+        with open(non_executable, "wb") as file:
+            file.write(b"fixture")
+        os.chmod(non_executable, 0o600)
+        for decoder in ("relative-decoder", missing, root, non_executable):
+            with daemon(autoplay=b"invalid\\n", decoder=decoder) as (_, proc):
+                output, error = proc.communicate(timeout=5)
+                assert proc.returncode == 2 and not output
+                assert error == b"Invalid local daemon FFmpeg executable\\n"
+        with daemon(autoplay=b"invalid\\n",
+                    decoder=os.path.abspath(sys.executable)) as (_, proc):
+            output, error = proc.communicate(timeout=5)
+            assert proc.returncode == 2 and not output
+            assert error == b"Invalid local daemon autoplay configuration\\n"
+        with daemon(decoder=missing) as (address, proc):
+            ready(proc)
+            assert json_response(get(address, LIST)) == []
+            stop(proc)
+    print("Native daemon decoder preflight: invalid paths rejected, local-only startup preserved PASS")
+
 
 if __name__ == "__main__":
     main()
