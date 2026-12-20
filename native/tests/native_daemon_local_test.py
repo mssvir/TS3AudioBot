@@ -142,15 +142,15 @@ def main():
             file.write(b"fixture")
         os.chmod(non_executable, 0o600)
         for decoder in ("relative-decoder", missing, root, non_executable):
-            with daemon(autoplay=b"invalid\\n", decoder=decoder) as (_, proc):
+            with daemon(autoplay=b"invalid\n", decoder=decoder) as (_, proc):
                 output, error = proc.communicate(timeout=5)
                 assert proc.returncode == 2 and not output
-                assert error == b"Invalid local daemon FFmpeg executable\\n"
-        with daemon(autoplay=b"invalid\\n",
+                assert error == b"Invalid local daemon FFmpeg executable\n"
+        with daemon(autoplay=b"invalid\n",
                     decoder=os.path.abspath(sys.executable)) as (_, proc):
             output, error = proc.communicate(timeout=5)
             assert proc.returncode == 2 and not output
-            assert error == b"Invalid local daemon autoplay configuration\\n"
+            assert error == b"Invalid local daemon autoplay configuration\n"
         with daemon(decoder=missing) as (address, proc):
             ready(proc)
             assert json_response(get(address, LIST)) == []
