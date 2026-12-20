@@ -22,6 +22,7 @@
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
 #include <csignal>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #endif
 #ifdef MSSV_TEST_DAEMON_HTTPS
@@ -230,6 +231,7 @@ struct SharedMediaPeer {
     const std::size_t expected_packets;
     bool audible=false,body_acked=false,proof_sent=false;
     bool structured_init=false;
+    std::string_view structured_nickname="shared bot",structured_offset="37";
 
     SharedMediaPeer(Identity& client,std::uint8_t key,std::uint16_t id,std::uint64_t cid)
         :client_id(id),channel(cid),expected_packets(id==7?20:100)
@@ -367,14 +369,14 @@ struct SharedMediaPeer {
                     };
                     expect(
                         p.row_count==1&&p.field_count==14&&
-                        matches("client_nickname","shared bot")&&
+                        matches("client_nickname",structured_nickname)&&
                         matches("client_version","3.5.3 [Fixture]")&&
                         matches("client_platform","Linux")&&
                         matches("client_version_sign","fixture-signature")&&
-                        matches("client_default_channel","/42")&&
+                        matches("client_default_channel","/"+std::to_string(channel))&&
                         matches("client_default_channel_password","")&&
                         matches("client_server_password","AAAAAAAAAAAAAAAAAAAAAAAAAAA=")&&
-                        matches("client_key_offset","37")&&matches("hwid",{uid.data(),uid.size()}),
+                        matches("client_key_offset",structured_offset)&&matches("hwid",{uid.data(),uid.size()}),
                         "daemon assembled clientinit from fields and the selected identity");
                 }else{
                     expect(text=="clientinit client_nickname=shared","shared clientinit");
@@ -401,7 +403,7 @@ struct SharedMediaPeer {
 enum class DaemonSource { wav,mp3,http,radio,https,https_wrong_name,https_untrusted };
 
 void native_daemon_autoplay(const char* executable,bool matching_channel,
-    DaemonSource source=DaemonSource::wav,bool structured_init=false)
+    DaemonSource source=DaemonSource::wav,bool structured_init=false,bool multiple=false)
 {
     using namespace std::chrono_literals;
     using Clock=InitState::Clock;
@@ -411,8 +413,9 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     const bool remote=source==DaemonSource::http||live||tls;
     struct TempFile {
         char path[40]="/tmp/mssv-native-daemon-XXXXXX";
-        const Fd writer{mkstemp(path)};
-        ~TempFile(){if(writer.fd>=0)(void)unlink(path);}
+        Fd writer{mkstemp(path)};
+        const bool created=writer.fd>=0;
+        ~TempFile(){if(created)(void)unlink(path);}
         void fill(std::string_view bytes) const
         {
             expect(writer.fd>=0,"autoplay temporary file");
@@ -588,23 +591,48 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     credential.fill("fixture:local-token\n");
     Identity identity;
     SharedMediaPeer peer(identity,1,7,42);
-    peer.structured_init=structured_init;
-    std::array<char,225> encoded{};
-    const auto identity_size=structured_init?identity.official_identity(37,encoded):
-        identity.combined_base64(encoded);
-    expect(identity_size.has_value(),"autoplay synthetic identity");
-    std::string hex;
-    for(const auto byte:peer.pin){
-        constexpr std::string_view digits="0123456789abcdef";
-        hex+=digits[byte>>4];hex+=digits[byte&15];
+    const auto configure=[&](const TempFile& target,SharedMediaPeer& server,const Identity& key,
+        std::string_view name,std::uint64_t channel,bool structured,std::uint64_t offset){
+        server.structured_init=structured;
+        std::array<char,225> encoded{};
+        const auto size=structured?key.official_identity(offset,encoded):key.combined_base64(encoded);
+        expect(size.has_value(),"autoplay synthetic identity");
+        std::string hex;
+        for(const auto byte:server.pin){
+            constexpr std::string_view digits="0123456789abcdef";
+            hex+=digits[byte>>4];hex+=digits[byte&15];
+        }
+        std::string body=std::string(name)+"\n127.0.0.1\n"+std::to_string(ntohs(server.local.sin_port))+
+            "\nlegacy\n"+std::to_string(channel)+"\n"+hex+"\n"+std::string(encoded.data(),*size)+
+            (structured?"\nfields\n":"\nclientinit client_nickname=shared\n")+input+"\n";
+        if(structured)
+            body+=std::string(server.structured_nickname)+"\n3.5.3 [Fixture]\nLinux\nfixture-signature\n/"+
+                std::to_string(channel)+"\n\nAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n";
+        if(live)body+="radio\n";
+        target.fill(body);
+    };
+    configure(config,peer,identity,"autoplay",matching_channel?42:43,structured_init,37);
+    Identity second_identity;
+    std::optional<SharedMediaPeer> second;
+    std::optional<TempFile> second_config,decoder,decoder_marker;
+    Fd second_profile{-1};
+    if(multiple){
+        second.emplace(second_identity,2,7,43);
+        second->structured_nickname="another bot";
+        second->structured_offset="59";
+        second_config.emplace();
+        decoder.emplace();
+        decoder_marker.emplace();
+        for(const auto fd:{second_config->writer.fd,decoder->writer.fd,decoder_marker->writer.fd})
+            expect(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"private multi-profile fixture files");
+        configure(*second_config,*second,second_identity,"second",43,true,59);
+        second_profile.fd=open(second_config->path,O_RDONLY);
+        expect(second_profile.fd>=0,"open second profile");
+        decoder->fill(std::string("#!/bin/sh\nprintf ffmpeg > '")+decoder_marker->path+
+            "'\nexec /usr/bin/ffmpeg \"$@\"\n");
+        expect(fchmod(decoder->writer.fd,0700)==0,"make test decoder launcher executable");
+        (void)close(decoder->writer.fd);decoder->writer.fd=-1;
     }
-    config.fill(std::string("autoplay\n127.0.0.1\n")+std::to_string(ntohs(peer.local.sin_port))+
-        "\nlegacy\n"+(matching_channel?"42":"43")+"\n"+hex+"\n"+
-        std::string(encoded.data(),*identity_size)+(structured_init?"\nfields\n":
-            "\nclientinit client_nickname=shared\n")+input+"\n"+
-        (structured_init?"shared bot\n3.5.3 [Fixture]\nLinux\nfixture-signature\n/42\n\n"
-            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=\n":"")+
-        (live?"radio\n":""));
     Fd secret{open(credential.path,O_RDONLY)},profile{open(config.path,O_RDONLY)};
     Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0)};
     expect(listener.fd>=0&&secret.fd>=0&&profile.fd>=0,"autoplay inherited descriptors");
@@ -618,7 +646,8 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     int pipe[2]{};
     expect(pipe2(pipe,O_CLOEXEC|O_NONBLOCK)==0,"autoplay event pipe");
     Fd events{pipe[0]},writer{pipe[1]};
-    const auto ls=std::to_string(listener.fd),cs=std::to_string(secret.fd),ps=std::to_string(profile.fd);
+    const auto ls=std::to_string(listener.fd),cs=std::to_string(secret.fd),ps=std::to_string(profile.fd),
+        extra=std::to_string(second_profile.fd);
     struct Child {
         pid_t pid;
         ~Child(){
@@ -634,6 +663,12 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
             if(configured!=0)_exit(126);
         }
 #endif
+        if(multiple){
+            if(setenv("MSSV_NATIVE_FFMPEG",decoder->path,1)!=0)_exit(126);
+            execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
+                "--autoplay-fd",ps.c_str(),"--autoplay-fd",extra.c_str(),static_cast<char*>(nullptr));
+            _exit(127);
+        }
         execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
             "--autoplay-fd",ps.c_str(),static_cast<char*>(nullptr));
         _exit(127);
@@ -657,26 +692,61 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         (deny_tls?"MSSV_NATIVE_AUTOPLAY_FAILED\n":
             matching_channel&&!live?"MSSV_NATIVE_AUTOPLAY_COMPLETED\n":"");
     const auto deadline=Clock::now()+7s;
-    while((log.size()<expected.size()||(live&&peer.packets<20))&&Clock::now()<deadline){
+    const auto events_match=[&](bool stopped){
+        constexpr std::string_view stop="MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n";
+        const std::string_view actual=log;
+        if(!multiple)
+            return actual==(stopped?expected+(live?"MSSV_NATIVE_AUTOPLAY_CANCELLED\n":"")+
+                std::string(stop):expected);
+        constexpr std::string_view local="MSSV_NATIVE_DAEMON_LOCAL_READY\n";
+        if(!actual.starts_with(local)||(stopped&&!actual.ends_with(stop)))return false;
+        auto lines=actual.substr(local.size(),actual.size()-local.size()-(stopped?stop.size():0));
+        std::array<std::string,2> sequence{};
+        while(!lines.empty()){
+            const auto nl=lines.find('\n');
+            if(nl==std::string_view::npos)return false;
+            const auto line=lines.substr(0,nl);
+            const auto bot=line.ends_with(" bot=0")?0u:line.ends_with(" bot=1")?1u:2u;
+            if(bot==sequence.size())return false;
+            sequence[bot].append(line.substr(0,line.size()-6));
+            sequence[bot]+='\n';
+            lines.remove_prefix(nl+1);
+        }
+        const auto wanted=std::string_view(expected).substr(local.size());
+        return sequence[0]==wanted&&sequence[1]==wanted;
+    };
+    while((!events_match(false)||(live&&peer.packets<20))&&Clock::now()<deadline){
         peer.pump(live?std::optional<unsigned>{20}:std::nullopt);
         if(peer.body_acked&&!peer.proof_sent)peer.finish_proof();
+        if(second){
+            second->pump();
+            if(second->body_acked&&!second->proof_sent)second->finish_proof();
+        }
         serve_http();
         pollfd fds[]={{peer.fd.fd,POLLIN,0},{events.fd,POLLIN,0}};
         (void)poll(fds,2,10);
         read_events();
     }
     if(!live)peer.pump();
+    if(second)second->pump();
     const auto observed=peer.delivery.receipt();
     const char* case_name=tls?(source==DaemonSource::https?"https":
         source==DaemonSource::https_wrong_name?"wrong-name":"untrusted-ca"):
         live?"radio":remote?"http":source==DaemonSource::mp3?"mp3":
         matching_channel?"wav":"denied";
     std::cout<<"Native daemon fixture source="<<case_name<<" packets="<<peer.packets
-        <<" expected_events="<<(log==expected)<<'\n';
-    expect(log==expected,"ordered and redacted daemon playback events");
+        <<" expected_events="<<events_match(false)<<'\n';
+    expect(events_match(false),"ordered and redacted daemon playback events");
     expect(matching_channel&&!deny_tls?(peer.packets==20&&peer.audible&&observed.unique==20&&
         !observed.missing&&!observed.duplicates&&!observed.reordered):peer.packets==0,
         "independent Opus decode or denied source");
+    if(second){
+        std::array<char,6> marker{};
+        expect(second->packets==20&&second->audible&&second->delivery.receipt().unique==20&&
+            pread(decoder_marker->writer.fd,marker.data(),marker.size(),0)==6&&
+            std::string_view(marker.data(),marker.size())=="ffmpeg",
+            "second bot retained its identity, nickname and channel and used the selected decoder");
+    }
     if(deny_tls)
         expect(origin_contacted&&http_request.empty()&&http_sent==0,"reject TLS before requesting audio");
     else if(remote)
@@ -690,9 +760,7 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         if(stopped==child.pid){
             child.pid=-1;
             read_events();
-            expect(WIFEXITED(status)&&WEXITSTATUS(status)==0&&
-                log==expected+(live?"MSSV_NATIVE_AUTOPLAY_CANCELLED\n":"")+
-                    "MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n","daemon clean shutdown");
+            expect(WIFEXITED(status)&&WEXITSTATUS(status)==0&&events_match(true),"daemon clean shutdown");
             return;
         }
         expect(stopped==0||errno==EINTR,"wait for daemon exit");
@@ -3216,6 +3284,8 @@ if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
     native_daemon_autoplay(argv[1],true,DaemonSource::http);
     native_daemon_autoplay(argv[1],true,DaemonSource::radio);
     std::cout<<"Native daemon sources: local WAV, local MP3, HTTP and open radio stream decoded PASS\n";
+    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true);
+    std::cout<<"Native daemon multi-profile: distinct identities, nicknames, channels and selected FFmpeg PASS\n";
     return 0;
 }
 #ifdef MSSV_TEST_DAEMON_HTTPS

@@ -414,6 +414,23 @@ artifact 17374860872 and its SHA-256 manifest and source pin were verified.
 The current Master Server radio URLs and the exact Daemon candidate on
 TeaSpeak 1.5.6 still need verification in the authorized test environment.
 
+The initial channel 401 Daemon run, 50650876812, stopped before opening
+the test sessions because the runner had no `/usr/bin/ffmpeg`. A trusted
+launcher can supply an absolute, executable decoder path through
+`MSSV_NATIVE_FFMPEG`, so the test can use the existing hash-pinned
+decoder in its run directory. The default Debian path remains
+`/usr/bin/ffmpeg`.
+
+The Daemon accepts up to eight separate inherited autoplay profiles.
+Each profile carries a bot's existing identity, signed client fields,
+nickname, default channel and independently configured expected channel
+ID. The local API credential can read each owned registration. A
+multi-profile run tags playback events with the registration ID.
+No live identity or profile is imported automatically. Before cutover,
+verify the effective configuration of every bot assigned to 10000 and
+prove that each replacement login preserves its public UID, nickname and
+default channel. Abort on any mismatch.
+
 Run 50647821298 also passed 32 selected CTest targets and eight Python
 receipt tests. The structured startup fixture verified the assembled
 clientinit fields, identity offset and channel proof. The Daemon passed

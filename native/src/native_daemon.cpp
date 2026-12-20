@@ -17,6 +17,7 @@
 
 namespace {
 using namespace mssv::ts;
+constexpr std::size_t bot_capacity=8;
 struct Fd {
     int value=-1;
     ~Fd(){if(value>=0)(void)::close(value);}
@@ -39,7 +40,7 @@ struct Credential {
     std::array<char,386> bytes{};
     std::string_view uid,token;
     bool read_templates=false;
-    std::optional<BotRegistration> read_bot;
+    std::array<std::optional<BotRegistration>,bot_capacity> read_bots{};
     ~Credential(){OPENSSL_cleanse(bytes.data(),bytes.size());}
     bool load(int fd) noexcept
     {
@@ -64,11 +65,12 @@ struct Credential {
         const auto& c=*static_cast<const Credential*>(context);
         if(principal.status!=ApiAuthStatus::authenticated||principal.user()!=c.uid)return false;
         if(scope.kind==ApiReadScope::Kind::active)
-            return c.read_bot&&scope.registration==c.read_bot&&
+            return scope.registration&&std::ranges::find(c.read_bots,scope.registration)!=c.read_bots.end()&&
                 (command=="cmd.bot.list"||command=="cmd.bot.info"||
                     (c.read_templates&&command=="cmd.bot.info.template"));
         if(command=="cmd.bot.list"&&scope.kind==ApiReadScope::Kind::global)return true;
-        if(command=="cmd.bot.use"&&scope.kind==ApiReadScope::Kind::global)return c.read_bot.has_value();
+        if(command=="cmd.bot.use"&&scope.kind==ApiReadScope::Kind::global)
+            return std::ranges::any_of(c.read_bots,[](const auto& bot){return bot.has_value();});
         return c.read_templates&&(command=="cmd.bot.list"||command=="cmd.bot.info.template");
     }
 };
@@ -110,9 +112,9 @@ bool parse_fd(std::string_view text,int& value) noexcept
     const auto r=std::from_chars(text.data(),text.data()+text.size(),value);
     return r.ec==std::errc{}&&r.ptr==text.data()+text.size()&&value>=3;
 }
-using Queue=ConnectionWorkQueue<8,2,8,2,2>;
-using Reactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,8>;
-using Lifecycle=NativeBotLifecycle<Queue,Reactor,8>;
+using Queue=ConnectionWorkQueue<bot_capacity,2,bot_capacity,2,2>;
+using Reactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,bot_capacity>;
+using Lifecycle=NativeBotLifecycle<Queue,Reactor,bot_capacity>;
 using Http=NativeHttpLocalPool<8,65536>;
 struct Runtime {
     Lifecycle bots{};
@@ -152,8 +154,20 @@ struct Autoplay {
     std::array<char,4096> input{};
     enum class Input { file,http,https } kind=Input::file;
     const char* ca_file="/etc/ssl/certs/ca-certificates.crt";
+    const char* ffmpeg="/usr/bin/ffmpeg";
     bool radio=false;
+    bool tagged_events=false;
     bool connected=false,channel_verified=false,produced=false,finishing=false,completed=false;
+
+    void event(const char* marker) const noexcept
+    {
+        if(tagged_events){
+            std::printf("%s bot=%zu\n",marker,bot->id);
+            std::fflush(stdout);
+        }else{
+            report(marker);
+        }
+    }
 
     bool configure_media(std::string_view source,std::string_view mode) noexcept
     {
@@ -205,11 +219,15 @@ struct Autoplay {
         }
         append({"-i",input.data(),"-map","0:a:0","-vn","-sn","-dn","-ac","2","-ar","48000",
             "-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"});
-        return owner.start_media(now,"/usr/bin/ffmpeg",args.data(),static_cast<std::uint32_t>(count));
+        return owner.start_media(now,ffmpeg,args.data(),static_cast<std::uint32_t>(count));
     }
 
     bool launch(int fd,Lifecycle& bots)
     {
+        if(const auto* chosen=std::getenv("MSSV_NATIVE_FFMPEG");chosen&&*chosen)ffmpeg=chosen;
+        struct stat decoder{};
+        if(ffmpeg[0]!='/'||stat(ffmpeg,&decoder)!=0||!S_ISREG(decoder.st_mode)||
+            access(ffmpeg,X_OK)!=0)return false;
         struct PrivateInput {
             std::array<char,8192> bytes{};
             std::array<char,normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> command{};
@@ -300,7 +318,7 @@ struct Autoplay {
         const auto stopped=bots.erase(*bot,now);
         if(stopped==Lifecycle::Stop::pending||stopped==Lifecycle::Stop::busy)return true;
         if(stopped!=Lifecycle::Stop::stopped)return false;
-        report(completed?"MSSV_NATIVE_AUTOPLAY_COMPLETED":"MSSV_NATIVE_AUTOPLAY_FAILED");
+        event(completed?"MSSV_NATIVE_AUTOPLAY_COMPLETED":"MSSV_NATIVE_AUTOPLAY_FAILED");
         bot.reset();
         return true;
     }
@@ -316,14 +334,14 @@ struct Autoplay {
         if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport)return true;
         if(!connected){
             connected=true;
-            report("MSSV_NATIVE_AUTOPLAY_CONNECTED");
+            event("MSSV_NATIVE_AUTOPLAY_CONNECTED");
         }
         auto& owner=*bots.playback(*bot);
         if(!owner.guard().permits(plan->epoch))return true;
         if(!channel_verified){
             channel_verified=true;
             next_probe=now+std::chrono::seconds{12};
-            report("MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED");
+            event("MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED");
         }
         const auto token=owner.token();
         if(!token){
@@ -331,7 +349,7 @@ struct Autoplay {
             if(result==Lifecycle::Owner::Start::not_ready)return true;
             if(result!=Lifecycle::Owner::Start::started)return finish(bots,now);
             deadline=now+std::chrono::seconds{30};
-            report("MSSV_NATIVE_AUTOPLAY_PLAYING");
+            event("MSSV_NATIVE_AUTOPLAY_PLAYING");
             return true;
         }
         const auto result=bots.reactor().outcome(*token);
@@ -357,9 +375,11 @@ struct Autoplay {
     }
 };
 
-int run(int listen_fd,int credential_fd,int templates_fd,int autoplay_fd)
+int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> autoplay_fds)
 {
-    Fd listener{listen_fd},secret{credential_fd},configuration{templates_fd},playback{autoplay_fd};
+    Fd listener{listen_fd},secret{credential_fd},configuration{templates_fd};
+    std::array<Fd,bot_capacity> playback{};
+    for(std::size_t i=0;i<autoplay_fds.size();++i)playback[i].value=autoplay_fds[i];
     Credential credentials;
     if(!credentials.load(secret.value))return 2;
     (void)::close(secret.value);secret.value=-1;
@@ -385,17 +405,19 @@ int run(int listen_fd,int credential_fd,int templates_fd,int autoplay_fd)
     if(runtime->bots.queue().wake_error()||
         !runtime->http.adopt_listener(listener.value,geteuid(),std::chrono::milliseconds{5000}))return 2;
     listener.value=-1;
-    Autoplay autoplay;
-    if(playback.value>=0){
-        if(!autoplay.launch(playback.value,runtime->bots)){
+    std::array<Autoplay,bot_capacity> autoplay{};
+    auto active=std::span{autoplay}.first(autoplay_fds.size());
+    for(std::size_t i=0;i<active.size();++i){
+        if(!active[i].launch(playback[i].value,runtime->bots)){
             std::fputs("Invalid local daemon autoplay configuration\n",stderr);
             return 2;
         }
-        (void)::close(playback.value);playback.value=-1;
-        credentials.read_bot=autoplay.bot;
+        (void)::close(playback[i].value);playback[i].value=-1;
+        credentials.read_bots[i]=active[i].bot;
+        active[i].tagged_events=active.size()>1;
     }
     report("MSSV_NATIVE_DAEMON_LOCAL_READY");
-    if(autoplay.bot)report("MSSV_NATIVE_AUTOPLAY_CONNECTING");
+    for(const auto& bot:active)bot.event("MSSV_NATIVE_AUTOPLAY_CONNECTING");
     int status=0;
     for(;;){
         const auto now=Http::Time::clock::now();
@@ -409,7 +431,9 @@ int run(int listen_fd,int credential_fd,int templates_fd,int autoplay_fd)
             if(read(control.value,&signal,sizeof(signal))!=static_cast<ssize_t>(sizeof(signal)))status=3;
             break;
         }
-        if(!runtime->bots.drive(round)||!autoplay.service(runtime->bots,Http::Time::clock::now())){
+        if(!runtime->bots.drive(round)||!std::ranges::all_of(active,[&](auto& bot){
+            return bot.service(runtime->bots,Http::Time::clock::now());
+        })){
             status=3;break;
         }
         const auto fresh=Http::Time::clock::now();
@@ -422,7 +446,8 @@ int run(int listen_fd,int credential_fd,int templates_fd,int autoplay_fd)
     runtime->poll.discard_http();
     runtime->http.shutdown();
     if(!runtime->bots.shutdown())status=3;
-    if(!status&&autoplay.bot)report("MSSV_NATIVE_AUTOPLAY_CANCELLED");
+    if(!status)
+        for(const auto& bot:active)if(bot.bot)bot.event("MSSV_NATIVE_AUTOPLAY_CANCELLED");
     if(!status)std::puts("MSSV_NATIVE_DAEMON_LOCAL_STOPPED");
     return status;
 }
@@ -430,23 +455,32 @@ int run(int listen_fd,int credential_fd,int templates_fd,int autoplay_fd)
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
-        std::puts("Experimental local daemon: --listener-fd FD --credential-fd FD [--templates-fd FD] [--autoplay-fd FD]");
+        std::puts("Experimental local daemon: --listener-fd FD --credential-fd FD [--templates-fd FD] [--autoplay-fd FD]...");
         return 0;
     }
-    int listener=-1,credential=-1,templates=-1,autoplay=-1;
-    if((argc!=5&&argc!=7&&argc!=9)||std::string_view(argv[1])!="--listener-fd"||
+    int listener=-1,credential=-1,templates=-1;
+    std::array<int,bot_capacity> autoplay{};
+    std::size_t count=0;
+    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+1)||
+        std::string_view(argv[1])!="--listener-fd"||
         std::string_view(argv[3])!="--credential-fd"||
         !parse_fd(argv[2],listener)||!parse_fd(argv[4],credential)||listener==credential){
         std::fputs("Invalid local daemon arguments\n",stderr);return 2;
     }
     for(int i=5;i<argc;i+=2){
         const std::string_view option=argv[i];
-        auto* fd=option=="--templates-fd"?&templates:option=="--autoplay-fd"?&autoplay:nullptr;
-        if(!fd||*fd>=0||!parse_fd(argv[i+1],*fd)||*fd==listener||*fd==credential||
-            (templates>=0&&templates==autoplay)){
+        int fd=-1;
+        const auto configured=std::span{autoplay}.first(count);
+        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==templates||
+            std::ranges::find(configured,fd)!=configured.end()){
+            std::fputs("Invalid local daemon arguments\n",stderr);return 2;
+        }
+        if(option=="--templates-fd"&&templates<0)templates=fd;
+        else if(option=="--autoplay-fd"&&count<autoplay.size())autoplay[count++]=fd;
+        else {
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
         }
     }
-    try{return run(listener,credential,templates,autoplay);}
+    try{return run(listener,credential,templates,std::span{autoplay}.first(count));}
     catch(...){std::fputs("Local daemon initialization failed\n",stderr);return 3;}
 }
