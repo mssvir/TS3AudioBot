@@ -242,7 +242,25 @@ The shared connection driver fixture combines actual UDP readiness, a
 media pipe and an AF_UNIX listener in the same wait, then exercises
 control priority and an authorized HTTP response. This is a local
 integration fixture, not a fully owned service or live concurrent
-audio/HTTP load benchmark. No daemon or production listener is configured.
+audio/HTTP load benchmark. The unified wait passed the pinned isolated
+run 50530094875 (source d76968ff2ecedc6e88a9c821a890c2568f65a898,
+28 selected CTests and eight Python tests).
+
+The experimental mssv_native_daemon executable now owns a poll set,
+worker queue, playback reactor, registry and local HTTP pool. It requires
+an inherited nonblocking AF_UNIX listener and a separate inherited
+read-only owner-private credential file descriptor; no token in argv,
+no TCP bind, no anonymous access, no implicit admin. The single static
+credential authorizes only the global empty bot/list catalog, not real
+bot access or mutation. It is not the managed token/rights store and
+does not load or start bots. SIGTERM/SIGINT are handled with signalfd in
+the shared wait; shutdown closes HTTP and joins workers. A separate
+process smoke test uses synthetic credentials and an abstract local
+socket to exercise authentication, JSON, denied scope and shutdown.
+The executable is an isolated control-plane bootstrap, NOT a replacement
+for the existing service and not yet included in release artifacts.
+Actual bot ownership, storage, media policy and compatible API remain
+release blockers.
 
 ## Implementation and verification sequence
 
