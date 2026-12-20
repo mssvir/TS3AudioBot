@@ -2,8 +2,8 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence. The latest isolated
-Daemon build validated source `e8648859dbecfdce177e66935f2adf86513da4db`
-on 2026-12-20 in private run 50652689357. The earlier live audio result
+Daemon build validated source `f7a664e26cbd9396210e6a68a853c3eb0e6cf00d`
+on 2026-12-20 in private run 50671498250. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
@@ -479,8 +479,8 @@ executable path followed by invalid profile data) are added in
 `df324a74` and corrected in `6c84e490`. This is a path/executability
 check, not verification of the decoder's hash, version or runtime
 dependencies. The trusted launcher still owns those checks.
-These source/test changes have not yet passed a new pinned build;
-run 50652689357 remains the latest independently observed build.
+These source/test changes subsequently passed the pinned build in
+run 50671498250 (see the exact-source receipt below).
 
 The next startup admission increment `c491d0b` derives the public UID
 from each imported identity and rejects a repeated UID on the same
@@ -493,7 +493,8 @@ The synthetic loopback regression in `90e1bc2` uses a second profile
 with the same identity and endpoint but different name and offset,
 requiring an exit before the daemon advertises readiness or playback.
 The existing distinct-profile fixture remains in the suite. This new
-source and regression still require a pinned build and execution.
+source and regression passed the selected daemon autoplay test in
+run 50671498250.
 
 The two-phase startup increment `39b785b` registers stopped profiles
 and validates the entire configured batch before opening any voice
@@ -506,10 +507,59 @@ loopback regression in `b0856fc` additionally requires zero datagrams
 at the first fixture peer. This is not a live migration or a
 transactional remote login: transport-start failures after admission
 can still occur, and production identities, configuration, and
-rollback require independent verification. New source and tests remain
-uncompiled/unexecuted. The local chat container could not resolve
-github.com to obtain the exact source checkout; the private build
-workflow has not been repinned in this increment.
+rollback require independent verification. The subsequent pinned run 50671498250 compiled this source and passed
+the daemon autoplay target, whose duplicate-profile case includes the
+zero-datagram assertion. This does not prove live production cleanup.
+
+### Exact-source isolated build receipt — 2026-12-20
+
+GitHub Actions run 50671498250, job 156356487058, completed successfully
+at 19:52:43 UTC. The actual checkout and OBSERVER_SOURCE both identify
+`f7a664e26cbd9396210e6a68a853c3eb0e6cf00d`. The build/test phase was
+network-isolated. Reviewed runner logs establish:
+
+- 32/32 selected CTest targets and 8/8 Python receipt tests passed.
+- Decoder path preflight, local-only startup, multi-profile startup,
+  WAV/MP3/HTTP/open-radio/HTTPS decoded audio, wrong-channel rejection,
+  and relocated daemon startup passed. The pinned autoplay test source
+  includes the duplicate identity rejection and zero first-peer datagrams.
+- Debian 12 playback ABI gate passed. Daemon requirements reported:
+  GLIBC 2.34, GLIBCXX 3.4.30, CXXABI 1.3.9.
+- All three uploads used actions/upload-artifact pinned at
+  `cf430e030ddbb5b0abf93d22962f4752f3646cd9`; no Node.js 20 deprecation
+  warning was observed in this job. Other workflows are not certified.
+
+| Validation artifact | GitHub archive SHA-256 |
+|---|---|
+| 17384616637 (session probe) | `5c6dba366fe94cbf9f6065a8f277327138150e1ce353f539d28b36707cda72d0` |
+| 17384671424 (playback) | `45727b5a0ca164f183f6cf0b05e51c2bb2b547c66321b25a022aed056496b50a` |
+| 17383684295 (daemon) | `44684d6dff7458b7723d72d7a9a7ae1bc8d1906c7e63e07020ba2d17693008a3` |
+
+Runner-reported daemon member SHA-256:
+`77b1121c83760daea574ff1749246836889f9eb7e8e6798828b3333c90721453`.
+These digests match the upload log/metadata where applicable; independent
+download and archive/member-byte verification have not been completed.
+These are validation bundles, not stable releases.
+
+Measured local fanout (100 packets per bot):
+
+| Bots | Elapsed us | Owner CPU us | Reaped child CPU us | Owner peak RSS KiB | Largest child peak RSS KiB |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 2117429 | 37918 | 132489 | 5000 | 49712 |
+| 4 | 2364402 | 136893 | 536509 | 5256 | 49904 |
+| 8 | 2972960 | 202812 | 1194814 | 5384 | 49840 |
+
+All three reported fd cleanup PASS. Largest child peak is not total
+concurrent FFmpeg RSS; no matched managed baseline, PSS or full-service
+resource comparison is established. Shared local voice delivery reported
+20/20 restarted and 100/100 uninterrupted packets, zero missing, duplicate
+or reordered packets. No new live TeaSpeak result was established.
+
+Do not replay this successful isolated build simply to update documentation.
+The next runtime gate remains the approved non-customer live fixture
+using a verified launcher-selected FFmpeg and this exact artifact; panel,
+persistent data, rights, presence behavior, actual profile parity and
+rollback remain mandatory. No service switch or release was performed.
 
 **Port 10000 remains a no-go.** The current local daemon has only a
 read-only API subset, not the existing panel-compatible command API.
