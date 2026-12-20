@@ -20,6 +20,7 @@ public:
     using Owner=GuardedPlaybackOwner<Queue,Reactor>;
     using Registry=NativeBotRegistry<PollSet,Capacity>;
     enum class Stop { stopped,missing,busy,cleanup_failed };
+    using RetryLaunch=std::optional<ReconnectLaunch>(*)(void*,BotRegistration,Time);
 
     [[nodiscard]] PollSet& connections() noexcept {return connections_;}
     [[nodiscard]] Queue& queue() noexcept {return queue_;}
@@ -95,6 +96,44 @@ public:
         return Stop::stopped;
     }
 
+    // Apply the owner policy before processing HTTP or starting another
+    // poll. An optional provider supplies trusted data only for a due retry.
+    // Its views need to survive until retry() returns and must not reenter.
+    [[nodiscard]] bool drive(const typename Queue::Iteration& round,
+        RetryLaunch prepare_retry=nullptr,void* context=nullptr)
+    {
+        if(round.error||round.polled.control_events||!round.completed.wake_ok)return false;
+        using H=OwnedHandshakeStep;
+        for(std::size_t i=0;i<round.completed.count;++i){
+            const auto& completion=round.completed.items[i];
+            if(!completion.released||completion.state!=WorkerCompletionState::finished||!completion.step)
+                return false;
+            if(*completion.step==H::failed||*completion.step==H::invalid){
+                if(!retire(completion.handle,completion.epoch,Time::clock::now()))return false;
+            }
+        }
+        for(std::size_t i=0;i<round.count;++i)
+            if(!dispatch(round.polled.items[i],round.dispatched[i],prepare_retry,context))return false;
+
+        const auto now=Time::clock::now();
+        for(std::size_t id=0;id<Capacity;++id){
+            const auto bot=registry_.by_id(id);
+            if(!bot)continue;
+            auto& owner=*playback(*bot);
+            if(owner.pending()||owner.guard().state()!=ChannelPlaybackState::awaiting_snapshot)continue;
+            std::array<char,normal_outgoing_limit> command{};
+            switch(owner.request(now,command)){
+            case TrackedSendStatus::staged:
+            case TrackedSendStatus::busy:
+            case TrackedSendStatus::not_ready:break;
+            default:
+                if(disconnect(*bot,now)!=Stop::stopped)return false;
+            }
+        }
+        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+        return bindings_.run_ready(static_cast<std::uint64_t>(ns),now);
+    }
+
     [[nodiscard]] bool shutdown()
     {
         registry_.close_admission();
@@ -109,6 +148,78 @@ public:
     }
 
 private:
+    [[nodiscard]] std::optional<BotRegistration> registration(ConnectionPollHandle handle) const noexcept
+    {
+        for(std::size_t id=0;id<Capacity;++id)
+            if(const auto bot=registry_.by_id(id);bot&&registry_.transport(*bot)==handle)return bot;
+        return {};
+    }
+
+    [[nodiscard]] bool retire(ConnectionPollHandle handle,std::uint64_t epoch,Time now) noexcept
+    {
+        const auto bot=registration(handle);
+        const auto plan=connections_.snapshot(handle,now);
+        // A terminal result from an old epoch cannot close a fresh socket.
+        return !bot||!plan||plan->epoch!=epoch||disconnect(*bot,now)==Stop::stopped;
+    }
+
+    [[nodiscard]] typename Queue::CommandDrain drain(Owner& owner,const ConnectionPollItem& item)
+    {
+        // Allocated once for the owner, only when a command arrives.
+        if(!commands_)commands_=std::make_unique<CommandBuffers>();
+        return owner.drain(queue_,item,8,commands_->assembled,commands_->text);
+    }
+
+    [[nodiscard]] bool dispatch(const ConnectionPollItem& item,const typename Queue::Dispatch& event,
+        RetryLaunch prepare_retry,void* context)
+    {
+        using K=ConnectionDispatchKind;
+        using H=OwnedHandshakeStep;
+        using D=typename Queue::DrainStatus;
+        const auto now=Time::clock::now();
+        const auto bot=registration(item.handle);
+        if(!bot)return true;
+        auto& owner=*playback(*bot);
+        const auto abort_attempt=[&]{return retire(item.handle,item.plan.epoch,now);};
+        switch(event.connection.kind){
+        case K::idle:
+        case K::stale:return true;
+        case K::work:return event.admission!=Queue::WorkAdmission::invalid_budget;
+        case K::invalid:return false;
+        case K::recover:(void)connections_.recover(item.handle,item.plan.epoch);return true;
+        case K::transport_error:
+        case K::report_failure:return abort_attempt();
+        case K::confirm:return !connections_.current(item,now)||owner.confirm(item,now)||abort_attempt();
+        case K::command:{
+            const auto result=drain(owner,item);
+            // A refused application message can revoke channel proof.
+            if(result.status==D::stopped||result.status==D::invalid||result.status==D::failed)
+                return retire(item.handle,item.plan.epoch,Time::clock::now());
+            return true;
+        }
+        case K::io:{
+            const auto& result=event.connection.io;
+            if(!result)return false;
+            if(result->step==H::failed||result->step==H::invalid)return abort_attempt();
+            (void)bindings_.notify_after_send(item,event.connection);
+            return true;
+        }
+        case K::retry:{
+            if(!connections_.current(item,now))return true;
+            if(prepare_retry)
+                if(const auto launch=prepare_retry(context,*bot,now))
+                    return retry(*bot,item.plan.epoch,now,*launch)||abort_attempt();
+            return abort_attempt();
+        }
+        }
+        return false;
+    }
+
+    struct CommandBuffers {
+        std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+        std::array<std::uint8_t,command_text_limit> text{};
+    };
+
     struct Slot {
         Slot(std::unique_ptr<Identity> key,const PublicPoint& pin,const ReconnectConfig& reconnect,
             bool keepalive)
@@ -127,6 +238,7 @@ private:
     Registry registry_{connections_};
     typename Owner::Bindings bindings_{connections_,reactor_};
     std::array<std::unique_ptr<Slot>,Capacity> slots_{};
+    std::unique_ptr<CommandBuffers> commands_;
     // On exception/destruction, join the workers before destroying their
     // borrowed transport and identity storage.
     Queue queue_{connections_};

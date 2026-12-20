@@ -373,8 +373,6 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     using Clock=InitState::Clock;
     using Q=ConnectionWorkQueue<2,2,2,2,2>;
     using R=PlaybackReactor<NativePlaybackSession,2>;
-    using K=ConnectionDispatchKind;
-    using H=OwnedHandshakeStep;
     auto ia=std::make_unique<Identity>(),ib=std::make_unique<Identity>();
     SharedMediaPeer pa(*ia,1,7,42),pb(*ib,2,8,43);
     std::array<SharedMediaPeer*,2> peers{&pa,&pb};
@@ -400,9 +398,6 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     std::array<Owner*,2> owners{&first,&second};
     RuntimePoll<Q,R> runtime;
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
-    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
-    std::array<std::uint8_t,command_text_limit> text{};
-    std::array<char,normal_outgoing_limit> request{};
     const auto launch=[&](std::size_t i){
         const auto now=Clock::now();
         return ReconnectLaunch{reinterpret_cast<const sockaddr*>(&peers[i]->local),sizeof(sockaddr_in),
@@ -427,6 +422,22 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     std::optional<R::Token> stale_token;
     unsigned other_at_failure=0,first_packets=0;
     bool injected=false,retried=false,done=false,observed_lease=false;
+    struct RetryFixture {
+        SharedMediaPeer& peer;
+        BotRegistration bot;
+        bool& expected;
+        bool launched=false;
+    } retry_fixture{pa,*a,injected};
+    const auto prepare_retry=[](void* context,BotRegistration bot,Clock::time_point now)
+        ->std::optional<ReconnectLaunch>{
+        auto& fixture=*static_cast<RetryFixture*>(context);
+        expect(bot==fixture.bot&&fixture.expected&&!fixture.launched,"only the failed bot retries");
+        fixture.peer.pump();
+        fixture.peer.reset_attempt();
+        fixture.launched=true;
+        return ReconnectLaunch{reinterpret_cast<const sockaddr*>(&fixture.peer.local),sizeof(sockaddr_in),
+            ClientHandshakeMode::legacy,1,now+5s,"clientinit client_nickname=shared"};
+    };
     while(Clock::now()<deadline){
         for(auto* peer:peers)peer->pump();
         // Hold both terminal replies until a body ACK proves the
@@ -457,16 +468,10 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
         }
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
         expect(!round.error&&!round.polled.control_events,"shared owner poll");
-        for(std::size_t j=0;j<round.completed.count;++j){
-            const auto& c=round.completed.items[j];
-            expect(c.released&&c.state==WorkerCompletionState::finished&&c.step&&
-                *c.step!=H::failed&&*c.step!=H::invalid&&*c.step!=H::stale,"shared handshake work completion");
-        }
         for(std::size_t j=0;j<round.count;++j){
             const auto& item=round.polled.items[j];
             const auto i=item.handle.slot;
             expect(i<2&&item.handle==handles[i],"shared dispatch routes by handle");
-            const auto& dispatch=round.dispatched[j].connection;
             if(!observed_lease&&round.dispatched[j].admission==Q::WorkAdmission::submitted){
                 const auto bot=i==0?*a:*b;
                 expect(bots.disconnect(bot,Clock::now())==Stop::busy&&
@@ -474,47 +479,25 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
                     "leased bot cannot be closed or released");
                 observed_lease=true;
             }
-            if(dispatch.kind==K::command){
-                const auto drained=owners[i]->drain(queue,item,8,assembled,text);
-                expect(drained.status==Q::DrainStatus::idle||drained.status==Q::DrainStatus::confirmed||
-                    drained.status==Q::DrainStatus::budget_exhausted||drained.status==Q::DrainStatus::deferred,
-                    "shared admitted command policy");
-            }else if(dispatch.kind==K::confirm){
-                expect(owners[i]->confirm(item,Clock::now()),
-                    "shared independent authenticated initserver");
-            }else if(dispatch.kind==K::io){
-                expect(dispatch.io&&dispatch.io->step!=H::failed&&dispatch.io->step!=H::invalid,
-                    "shared independent UDP progress");
-                (void)bindings.notify_after_send(item,dispatch);
-            }else if(dispatch.kind==K::retry){
-                expect(i==0&&injected&&!retried&&item.plan.epoch==1,"shared only failed bot retry");
-                pa.pump();pa.reset_attempt();
-                expect(bots.retry(*a,1,Clock::now(),launch(0))&&
-                    !bots.retry(*a,1,Clock::now(),launch(0)),"shared fresh transport retry exactly once");
-                retried=true;
-                const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
-                expect(stale_context&&!PlaybackProbe::receive(&*stale_context,Type::command,confirmation,"initserver aclid=7")&&
-                    stale_token&&!bindings.detach(*ha,*stale_token)&&!first.guard().permits(2),
-                    "shared stale callback and token rejected across actual retry");
-            }else if(dispatch.kind==K::recover){
-                expect(i==0&&injected&&set.recover(*ha,item.plan.epoch).has_value(),"shared old request recovered");
-            }else expect(dispatch.kind==K::idle||dispatch.kind==K::work||dispatch.kind==K::stale,
-                "shared unexpected lifecycle event");
+        }
+        expect(bots.drive(round,prepare_retry,&retry_fixture),"shared daemon owner drives the round");
+        if(retry_fixture.launched&&!retried){
+            const auto fresh=set.snapshot(*ha,Clock::now());
+            const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
+            expect(fresh&&fresh->epoch==2&&fresh->transport&&
+                !bots.retry(*a,1,Clock::now(),launch(0))&&
+                stale_context&&!PlaybackProbe::receive(&*stale_context,Type::command,confirmation,"initserver aclid=7")&&
+                stale_token&&!bindings.detach(*ha,*stale_token)&&!first.guard().permits(2),
+                "shared stale callback and token rejected across actual retry");
+            retried=true;
         }
         for(std::size_t i=0;i<2;++i){
             const auto p=set.snapshot(handles[i],Clock::now());
             if(!p||p->phase!=ReconnectPhase::connected||!p->transport)continue;
             if(p->transport->normal_command||p->transport->low_command)continue;
-            if(owners[i]->guard().state()==ChannelPlaybackState::awaiting_snapshot&&!owners[i]->pending()){
-                const auto status=owners[i]->request(Clock::now(),request);
-                expect(status==TrackedSendStatus::staged||status==TrackedSendStatus::busy,"shared self query staged");
-            }
             if(!owners[i]->token()&&owners[i]->guard().permits(p->epoch)&&!p->transport->write_interest)
                 start_media(i);
         }
-        // A pending command only defers its own connection's media.
-        const auto media_now=Clock::now();
-        expect(bindings.run_ready(nanos(media_now),media_now),"shared eligible reactor dispatch");
         bool complete=retried;
         for(std::size_t i=0;i<2;++i){
             const auto token=owners[i]->token();
@@ -543,6 +526,17 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     const auto connected=bots.registry().list(Clock::now());
     expect(connected.count==2&&connected.items[0].status==PanelBotStatus::connected&&
         connected.items[1].status==PanelBotStatus::connected,"lifecycle reports confirmed bot status");
+    pa.command(4,"notifyclientmoved clid=7 ctid=84 reasonid=0");
+    const auto revocation_deadline=Clock::now()+1s;
+    while(first.token()&&Clock::now()<revocation_deadline){
+        const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
+        expect(bots.drive(round),"shared daemon owner applies incoming channel revocation");
+    }
+    const auto revoked=set.snapshot(*ha,Clock::now());
+    expect(revoked&&revoked->phase==ReconnectPhase::stopped&&!revoked->transport&&
+        !first.token()&&second.token()&&second.guard().permits(1),
+        "channel revocation closes only the matching transport and media");
+    std::cout<<"Native daemon owner: shared poll dispatch and isolated channel revocation PASS\n";
     expect(bots.disconnect(*a,Clock::now())==Stop::stopped&&
         bots.disconnect(*a,Clock::now())==Stop::stopped&&!first.token()&&second.token()&&
         bots.connect(*a,Clock::now(),launch(0))&&bots.erase(*a,Clock::now())==Stop::stopped&&

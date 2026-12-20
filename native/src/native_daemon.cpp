@@ -151,9 +151,7 @@ int run(int listen_fd,int credential_fd,int templates_fd)
             if(read(control.value,&signal,sizeof(signal))!=static_cast<ssize_t>(sizeof(signal)))status=3;
             break;
         }
-        // No real bot creation yet. Unexpected active work is a failure,
-        // never silently discarded as if a production runtime were ready.
-        if(round.count||round.completed.count){status=3;break;}
+        if(!runtime->bots.drive(round)){status=3;break;}
         const auto fresh=Http::Time::clock::now();
         const auto snapshot=runtime->bots.registry().list(fresh);
         if(!runtime->poll.finish_http<160>(fresh,false,Credential::lookup,&credentials,

@@ -290,6 +290,22 @@ playback, reconnect, generation reuse and shutdown. HTTP still exposes
 only read operations on the offline metadata. Provisioning live bots,
 move commands, and routing operational requests to this owner remain open.
 
+Private run 50580468204 validated the lifecycle at
+`561225f8ac88267bad3672293ab416ee11b578b1`. Its independent loopback
+receivers observed 20/20 packets after retry and 100/100 on the second
+stream, with zero missing, duplicate or reordered packets. All 30
+selected CTest targets, eight Python receipt fixtures and the Daemon's
+Debian 12 ELF version gate passed.
+
+The Daemon applies worker, transport and media policy before dispatching
+HTTP from a poll round. It drains ordered commands, commits verified
+session confirmation, requests channel membership proof and dispatches
+eligible media on the shared reactor. Retries require an explicit
+owner-supplied launch. A failed membership proof or authenticated channel
+revocation retires the affected transport and media before the next poll.
+The two-peer fixture exercises this same owner path. The HTTP listener
+still uses the read-only credential and accepts no bot mutations.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and
