@@ -2,8 +2,8 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence. The latest isolated
-Daemon build validated source `ac4c2a4339edbbc09297c89c42f2bdedca003757`
-on 2026-12-20 in private run 50646492484. The earlier live audio result
+Daemon build validated source `a0fc73a64ff143d6a3a0bea844c1e810f55c6248`
+on 2026-12-20 in private run 50647821298. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
@@ -413,6 +413,15 @@ wrong hostname and an untrusted CA before requesting audio. Daemon
 artifact 17374860872 and its SHA-256 manifest and source pin were verified.
 The current Master Server radio URLs and the exact Daemon candidate on
 TeaSpeak 1.5.6 still need verification in the authorized test environment.
+
+Run 50647821298 also passed 32 selected CTest targets and eight Python
+receipt tests. The structured startup fixture verified the assembled
+clientinit fields, identity offset and channel proof. The Daemon passed
+the Debian 12 ABI and relocated startup checks. All three artifact
+uploads completed using the pinned Node.js 24 upload action. Daemon
+artifact 17375445972 has verified archive SHA-256
+`da9ec16f363e4ea98ebf8a85d3ffcbf54e8bfdc5a23a717b10ae753bdf58cc02`,
+member hashes and its exact source pin.
 
 ## Managed data to migrate
 
