@@ -9,12 +9,41 @@ using System.Threading;
 
 namespace TS3AudioBot.Audio
 {
+	// Serialize admission against explicit cleanup. Once a stop fails, no new
+	// native child may be started in this process, even if a later best-effort
+	// destroy succeeds. Recovery requires verified service-group cleanup.
+	internal sealed class NativeFfmpegAdmissionFence
+	{
+		private readonly object sync = new object();
+		private bool closed;
+
+		internal T Start<T>(Func<T> start)
+		{
+			lock (sync)
+			{
+				if (closed)
+					throw new InvalidOperationException("Native FFmpeg admission closed after unconfirmed cleanup");
+				return start();
+			}
+		}
+
+		internal void Stop(Action stop)
+		{
+			lock (sync)
+			{
+				try { stop(); }
+				catch { closed = true; throw; }
+			}
+		}
+	}
+
 	// Explicit opt-in native adapter; the managed backend remains the default.
 	// Only the currently consumed Duration metadata is forwarded; raw stderr is
 	// deliberately not part of the native ABI.
 	internal sealed class NativeFfmpegProcess : IFfmpegProcess
 	{
 		private static readonly NLog.Logger Log = NLog.LogManager.GetCurrentClassLogger();
+		private static readonly NativeFfmpegAdmissionFence Admission = new NativeFfmpegAdmissionFence();
 		private readonly object sync = new object();
 		private NativeFfmpegSession? session;
 		private Stream? input;
@@ -68,26 +97,30 @@ namespace TS3AudioBot.Audio
 					throw new InvalidOperationException("A native FFmpeg session can only be started once");
 				startAttempted = true;
 
-				var opened = NativeFfmpegSession.Open(executable, arguments);
-				Stream? stdin = null;
-				Stream? stdout = null;
-				try
+				Admission.Start(() =>
 				{
-					stdin = opened.TakeInput();
-					stdout = opened.TakeOutput();
-					session = opened;
-					input = stdin;
-					output = stdout;
-					onDuration = onErrorLine;
-				}
-				catch
-				{
-					// Stop the child before closing the independently owned streams.
-					try { opened.Dispose(); } catch { }
-					try { stdin?.Dispose(); } catch { }
-					try { stdout?.Dispose(); } catch { }
-					throw;
-				}
+					var opened = NativeFfmpegSession.Open(executable, arguments);
+					Stream? stdin = null;
+					Stream? stdout = null;
+					try
+					{
+						stdin = opened.TakeInput();
+						stdout = opened.TakeOutput();
+						session = opened;
+						input = stdin;
+						output = stdout;
+						onDuration = onErrorLine;
+						return true;
+					}
+					catch
+					{
+						// Observe cleanup before discarding a partially opened session.
+						StopOwned(opened);
+						try { stdin?.Dispose(); } catch { }
+						try { stdout?.Dispose(); } catch { }
+						throw;
+					}
+				});
 			}
 		}
 
@@ -176,14 +209,17 @@ namespace TS3AudioBot.Audio
 			}
 			// Do not hold the adapter lock while stopping the native process.
 			// Stop the owned group first so blocked pipe readers/writers can finish.
-			try { owned?.Stop(); }
-			catch (Exception) { Log.Warn("Native FFmpeg cleanup was not confirmed"); }
-			finally
-			{
-				try { owned?.Dispose(); } catch { }
-				try { stdin?.Dispose(); } catch { }
-				try { stdout?.Dispose(); } catch { }
-			}
+			if (owned != null)
+				StopOwned(owned);
+			try { stdin?.Dispose(); } catch { }
+			try { stdout?.Dispose(); } catch { }
+		}
+
+		private static void StopOwned(NativeFfmpegSession owned)
+		{
+			try { Admission.Stop(() => owned.Stop()); }
+			catch (Exception) { Log.Error("Native FFmpeg cleanup was not confirmed; new native starts are blocked"); }
+			finally { try { owned.Dispose(); } catch { } }
 		}
 	}
 }
