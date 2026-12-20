@@ -2,7 +2,9 @@
 // Experimental local service with opt-in playback from trusted startup data.
 #include "mssv/native_service_poll.h"
 #include "mssv/native_bot_lifecycle.h"
+#include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
@@ -133,6 +135,15 @@ bool positive_number(std::string_view text,Integer& number) noexcept
     return parsed.ec==std::errc{}&&parsed.ptr==text.data()+text.size()&&number>0;
 }
 
+bool valid_password_hash(std::string_view text) noexcept
+{
+    if(text.empty())return true;
+    if(text.size()!=28||text.back()!='=')return false;
+    return std::ranges::all_of(text.substr(0,27),[](char c){
+        return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='+'||c=='/';
+    });
+}
+
 struct Autoplay {
     using Time=Http::Time;
     std::optional<BotRegistration> bot;
@@ -201,22 +212,34 @@ struct Autoplay {
     {
         struct PrivateInput {
             std::array<char,8192> bytes{};
-            ~PrivateInput(){OPENSSL_cleanse(bytes.data(),bytes.size());}
+            std::array<char,normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> command{};
+            ~PrivateInput(){
+                OPENSSL_cleanse(bytes.data(),bytes.size());
+                OPENSSL_cleanse(command.data(),command.size());
+            }
         } config;
         const auto size=read_startup_file(fd,config.bytes);
         if(!size||!*size)return false;
         std::string_view remaining(config.bytes.data(),*size);
-        std::array<std::string_view,9> fields{};
-        for(auto& field:fields){
+        const auto read_field=[&](std::string_view& field,bool allow_empty){
             const auto nl=remaining.find('\n');
             if(nl==std::string_view::npos)return false;
             field=remaining.substr(0,nl);
-            if(field.empty()||field.find('\0')!=std::string_view::npos||
+            if((field.empty()&&!allow_empty)||field.find('\0')!=std::string_view::npos||
                 field.find('\r')!=std::string_view::npos)return false;
             remaining.remove_prefix(nl+1);
+            return true;
+        };
+        std::array<std::string_view,9> fields{};
+        for(auto& field:fields)if(!read_field(field,false))return false;
+        const auto& [name,address,port,profile,channel,pin_text,encoded,init_or_fields,source]=fields;
+        std::array<std::string_view,7> launch_fields{};
+        if(init_or_fields=="fields"){
+            for(std::size_t n=0;n<launch_fields.size();++n)
+                if(!read_field(launch_fields[n],n>=5))return false;
+            if(!valid_password_hash(launch_fields[5])||!valid_password_hash(launch_fields[6]))return false;
         }
         if(!remaining.empty()&&remaining!="radio\n")return false;
-        const auto& [name,address,port,profile,channel,pin_text,encoded,clientinit,source]=fields;
         sockaddr_in remote{};
         remote.sin_family=AF_INET;
         std::uint16_t port_number=0;
@@ -235,6 +258,24 @@ struct Autoplay {
         auto identity=std::make_unique<Identity>();
         IdentityOffsets offsets{};
         if(encoded.size()>512||!identity->import_identity_string(encoded,offsets))return false;
+        std::string_view clientinit=init_or_fields;
+        if(init_or_fields=="fields"){
+            ClientUid uid{};
+            if(!identity->uid(uid))return false;
+            ClientInitFields payload{};
+            payload.nickname=launch_fields[0];
+            payload.version=launch_fields[1];
+            payload.platform=launch_fields[2];
+            payload.version_sign=launch_fields[3];
+            payload.default_channel=launch_fields[4];
+            payload.default_channel_password_hash=launch_fields[5];
+            payload.server_password_hash=launch_fields[6];
+            payload.key_offset=offsets.valid;
+            payload.hwid={uid.data(),uid.size()};
+            const auto length=build_clientinit_command(payload,config.command);
+            if(!length)return false;
+            clientinit={config.command.data(),*length};
+        }
         const auto seconds=std::chrono::duration_cast<std::chrono::seconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
         if(seconds<0||static_cast<std::uint64_t>(seconds)>std::numeric_limits<std::uint32_t>::max())

@@ -229,6 +229,7 @@ struct SharedMediaPeer {
     VoiceDeliveryWindow<128> delivery;
     const std::size_t expected_packets;
     bool audible=false,body_acked=false,proof_sent=false;
+    bool structured_init=false;
 
     SharedMediaPeer(Identity& client,std::uint8_t key,std::uint16_t id,std::uint64_t cid)
         :client_id(id),channel(cid),expected_packets(id==7?20:100)
@@ -354,7 +355,30 @@ struct SharedMediaPeer {
             expect(opened->header.type==Type::command,"shared peer command lane");
             const std::string_view text(reinterpret_cast<const char*>(scratch.data()),opened->size);
             if(phase==4){
-                expect(opened->header.packet_id==1&&text=="clientinit client_nickname=shared","shared clientinit");
+                expect(opened->header.packet_id==1,"shared clientinit sequence");
+                if(structured_init){
+                    ParsedCommandText p{};
+                    expect(parse_command_text(text,CommandTextKind::named,p)&&p.name=="clientinit",
+                        "parse structured clientinit");
+                    const auto matches=[&](std::string_view key,std::string_view value){
+                        std::array<char,128> decoded{};
+                        const auto n=unescape_command_value(handshake_detail::field(p,key),decoded);
+                        return n&&std::string_view(decoded.data(),*n)==value;
+                    };
+                    expect(
+                        p.row_count==1&&p.field_count==14&&
+                        matches("client_nickname","shared bot")&&
+                        matches("client_version","3.5.3 [Fixture]")&&
+                        matches("client_platform","Linux")&&
+                        matches("client_version_sign","fixture-signature")&&
+                        matches("client_default_channel","/42")&&
+                        matches("client_default_channel_password","")&&
+                        matches("client_server_password","AAAAAAAAAAAAAAAAAAAAAAAAAAA=")&&
+                        matches("client_key_offset","37")&&matches("hwid",{uid.data(),uid.size()}),
+                        "daemon assembled clientinit from fields and the selected identity");
+                }else{
+                    expect(text=="clientinit client_nickname=shared","shared clientinit");
+                }
                 ack(0,1);command(1,"initserver aclid="+std::to_string(client_id));++phase;
             }else{
                 expect(phase==5&&opened->header.packet_id==2&&opened->header.client_id==client_id,"shared self query");
@@ -377,7 +401,7 @@ struct SharedMediaPeer {
 enum class DaemonSource { wav,mp3,http,radio,https,https_wrong_name,https_untrusted };
 
 void native_daemon_autoplay(const char* executable,bool matching_channel,
-    DaemonSource source=DaemonSource::wav)
+    DaemonSource source=DaemonSource::wav,bool structured_init=false)
 {
     using namespace std::chrono_literals;
     using Clock=InitState::Clock;
@@ -564,8 +588,10 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     credential.fill("fixture:local-token\n");
     Identity identity;
     SharedMediaPeer peer(identity,1,7,42);
-    std::array<char,152> encoded{};
-    const auto identity_size=identity.combined_base64(encoded);
+    peer.structured_init=structured_init;
+    std::array<char,225> encoded{};
+    const auto identity_size=structured_init?identity.official_identity(37,encoded):
+        identity.combined_base64(encoded);
     expect(identity_size.has_value(),"autoplay synthetic identity");
     std::string hex;
     for(const auto byte:peer.pin){
@@ -574,7 +600,10 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     }
     config.fill(std::string("autoplay\n127.0.0.1\n")+std::to_string(ntohs(peer.local.sin_port))+
         "\nlegacy\n"+(matching_channel?"42":"43")+"\n"+hex+"\n"+
-        std::string(encoded.data(),*identity_size)+"\nclientinit client_nickname=shared\n"+input+"\n"+
+        std::string(encoded.data(),*identity_size)+(structured_init?"\nfields\n":
+            "\nclientinit client_nickname=shared\n")+input+"\n"+
+        (structured_init?"shared bot\n3.5.3 [Fixture]\nLinux\nfixture-signature\n/42\n\n"
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=\n":"")+
         (live?"radio\n":""));
     Fd secret{open(credential.path,O_RDONLY)},profile{open(config.path,O_RDONLY)};
     Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0)};
@@ -3179,7 +3208,8 @@ int main(int argc,char** argv){try{
 #ifdef MSSV_TEST_OWNED_FFMPEG
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
 if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
-    native_daemon_autoplay(argv[1],true);
+    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true);
+    std::cout<<"Native daemon clientinit: private fields, identity offset and channel proof PASS\n";
     native_daemon_autoplay(argv[1],false);
     std::cout<<"Native daemon autoplay: ordered events, 20 decoded packets and wrong-channel denial PASS\n";
     native_daemon_autoplay(argv[1],true,DaemonSource::mp3);

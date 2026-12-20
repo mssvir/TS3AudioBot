@@ -2,8 +2,8 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence. The latest isolated
-Daemon build validated source `e2fe1118240d1e02cd2d15571a367b4f5d2b52e3`
-on 2026-12-20 in private run 50645218974. The earlier live audio result
+Daemon build validated source `ac4c2a4339edbbc09297c89c42f2bdedca003757`
+on 2026-12-20 in private run 50646492484. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
@@ -356,6 +356,15 @@ Regular files and finite HTTP sources retain natural EOF. The launcher
 controls the source. Keep media credentials and signed URLs out of this
 configuration.
 
+For the structured form, put `fields` in place of the serialized
+`clientinit` command and append seven LF-terminated lines after the
+source: nickname, client version, platform, version signature, default
+channel, channel password hash, and server password hash. The two hash
+lines may be empty. Put the optional `radio` line after these fields.
+The Daemon builds the command with the selected identity's UID and key
+offset using the shared Native serializer. The launcher keeps private
+input in the inherited file.
+
 FFmpeg probes the input format and sends the first audio stream to the
 existing Opus pipeline. Local sources use file/pipe protocols. HTTP and
 HTTPS use their corresponding network protocols, with certificate
@@ -397,8 +406,13 @@ kept its HTTP connection open. The wrong-channel case sent zero voice
 packets. Artifact 17373373264 is the validated Daemon bundle, archive
 SHA-256 `b2a86c991c327b3086676ac2480fc211aab043a0a8f2466cf30324072b93b8fe`.
 The archive digest, member hashes and exact source pin were verified.
-HTTPS playback and the current Master Server radio URLs still need
-verification in the authorized test environment.
+Run 50646492484 passed 32 selected CTest targets, eight Python receipt
+tests, the Debian 12 ABI gate and relocated Daemon startup. Its HTTPS
+fixture decoded Opus with the trusted certificate and rejected both a
+wrong hostname and an untrusted CA before requesting audio. Daemon
+artifact 17374860872 and its SHA-256 manifest and source pin were verified.
+The current Master Server radio URLs and the exact Daemon candidate on
+TeaSpeak 1.5.6 still need verification in the authorized test environment.
 
 ## Managed data to migrate
 
