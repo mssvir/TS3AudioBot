@@ -2,8 +2,8 @@
 
 Status: **NOT READY FOR DEPLOYMENT**. This document records source-derived
 compatibility requirements and a release sequence. The latest isolated
-Daemon build validated source `63d90aee773f2213ce7cd2abeb2fa4bf0ae71661`
-on 2026-12-20 in private run 50583814604. The earlier live audio result
+Daemon build validated source `e2fe1118240d1e02cd2d15571a367b4f5d2b52e3`
+on 2026-12-20 in private run 50645218974. The earlier live audio result
 applies to source `3d7561fd20d580c55969c01443226d6db696ac68`.
 
 ## What exists
@@ -375,6 +375,26 @@ long playback the owner periodically requests fresh channel proof.
 FFmpeg startup still runs on the owner thread. The production transition
 needs the same code tested on
 TeaSpeak 1.5.6 and a verified service/rollback configuration.
+
+The managed radio checkpoint records that `onconnect` and `onparty`
+enable Channel Commander, start the Radio playlist, and select Repeat
+All. `onalone` stops playback. Confirm the effective configuration of
+10000 before the cutover. The Native startup events cover connection and
+playback progress. Presence-driven playback needs an admitted snapshot
+of channel clients, ordered member changes, and cancellable event
+delays. Validate the first-join and last-leave transitions before
+switching the listener.
+
+Run 50645218974 passed 31 selected CTest targets, eight Python receipt
+tests, the Debian 12 ABI gate and the relocated Daemon smoke test.
+The actual Daemon process produced the expected events and independently
+decoded Opus output for WAV, MP3, finite HTTP, and a radio source that
+kept its HTTP connection open. The wrong-channel case sent zero voice
+packets. Artifact 17373373264 is the validated Daemon bundle, archive
+SHA-256 `b2a86c991c327b3086676ac2480fc211aab043a0a8f2466cf30324072b93b8fe`.
+The archive digest, member hashes and exact source pin were verified.
+HTTPS playback and the current Master Server radio URLs still need
+verification in the authorized test environment.
 
 ## Managed data to migrate
 
