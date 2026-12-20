@@ -10,7 +10,7 @@ namespace mssv::ts {
 // Serialized owner adapter. The poll set, registered bots, identity and
 // their borrowed storage outlive this queue. Never release a lease or
 // access a leased bot externally. Shared identities need independent
-// serialization. No worker calls the poll set or application callbacks.
+// serialization. Workers never call the poll set or command sinks.
 template<std::size_t Connections=32,std::size_t Workers=2,std::size_t Jobs=32,
     std::size_t SendCapacity=128,std::size_t AckCapacity=128>
 class ConnectionWorkQueue final {
@@ -232,7 +232,6 @@ private:
         void* context=nullptr;
         std::optional<OwnedHandshakeStep> step;
         CleanupWork cleanup=nullptr;
-        void* context=nullptr;
         std::optional<int> cleanup_result{};
     };
     [[nodiscard]] bool submit_pending(Pending& pending)
