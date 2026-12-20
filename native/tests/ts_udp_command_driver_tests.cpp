@@ -273,7 +273,8 @@ struct SharedMediaPeer {
         expect(phase==6&&body_acked&&!proof_sent,"shared terminal response after body ACK");
         command(3,"error id=0 msg=ok return_code=1");proof_sent=true;
     }
-    void pump(){
+    void pump(std::optional<unsigned> stop_after={}){
+        if(stop_after&&packets>=*stop_after)return;
         for(unsigned budget=0;budget<32;++budget){
             sockaddr_in source{};socklen_t len=sizeof(source);
             const auto n=recvfrom(fd.fd,raw.data(),raw.size(),MSG_DONTWAIT,
@@ -334,7 +335,9 @@ struct SharedMediaPeer {
                 audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto value){return value>100||value< -100;});
                 expect(delivery.observe(v->header.packet_id)==VoiceDeliveryWindow<128>::Input::unique,
                     "shared receiver unique voice packet");
-                ++packets;continue;
+                ++packets;
+                if(stop_after&&packets>=*stop_after)return;
+                continue;
             }
             const auto opened=open_encrypted_packet(material,Direction::client_to_server,0,bytes,scratch);
             expect(opened.has_value(),"shared peer encrypted command or ACK");
@@ -368,10 +371,15 @@ struct SharedMediaPeer {
     }
 };
 
-void native_daemon_autoplay(const char* executable,bool matching_channel)
+enum class DaemonSource { wav,mp3,http,radio };
+
+void native_daemon_autoplay(const char* executable,bool matching_channel,
+    DaemonSource source=DaemonSource::wav)
 {
     using namespace std::chrono_literals;
     using Clock=InitState::Clock;
+    const bool live=source==DaemonSource::radio;
+    const bool remote=source==DaemonSource::http||live;
     struct TempFile {
         char path[40]="/tmp/mssv-native-daemon-XXXXXX";
         const Fd writer{mkstemp(path)};
@@ -387,7 +395,7 @@ void native_daemon_autoplay(const char* executable,bool matching_channel)
             }
         }
     } track,credential,config;
-    const unsigned char wave_header[]={
+    unsigned char wave_header[]={
         'R','I','F','F',0x24,0x2c,1,0,'W','A','V','E','f','m','t',' ',16,0,0,0,
         1,0,2,0,0x80,0xbb,0,0,0x00,0xee,2,0,4,0,16,0,
         'd','a','t','a',0,0x2c,1,0};
@@ -399,6 +407,80 @@ void native_daemon_autoplay(const char* executable,bool matching_channel)
         pcm[i+1]=pcm[i+3]=static_cast<char>(sample>>8);
     }
     track.fill({pcm.data(),pcm.size()});
+    for(const auto fd:{track.writer.fd,credential.writer.fd,config.writer.fd})
+        expect(fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"keep writable descriptors out of daemon");
+
+    std::string input=track.path;
+    std::optional<TempFile> encoded_track;
+    if(source==DaemonSource::mp3){
+        encoded_track.emplace();
+        expect(encoded_track->writer.fd>=0&&fcntl(encoded_track->writer.fd,F_SETFD,FD_CLOEXEC)==0,
+            "MP3 output file");
+        const auto pid=fork();
+        if(pid==0){
+            execl("/usr/bin/ffmpeg","ffmpeg","-v","error","-nostdin","-y","-i",track.path,
+                "-c:a","libmp3lame","-f","mp3",encoded_track->path,static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        expect(pid>0,"start MP3 fixture encoder");
+        int status=0;
+        pid_t finished;
+        do {finished=waitpid(pid,&status,0);} while(finished<0&&errno==EINTR);
+        expect(finished==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,"encode a gapless local MP3 fixture");
+        input=encoded_track->path;
+    }
+
+    Fd http_listener{-1},http_client{-1};
+    std::string http_request,http_response;
+    std::size_t http_sent=0;
+    if(remote){
+        http_listener.fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+        sockaddr_in local{};
+        local.sin_family=AF_INET;
+        local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        socklen_t len=sizeof(local);
+        expect(http_listener.fd>=0&&bind(http_listener.fd,reinterpret_cast<const sockaddr*>(&local),len)==0&&
+            listen(http_listener.fd,1)==0&&getsockname(http_listener.fd,reinterpret_cast<sockaddr*>(&local),&len)==0,
+            "local HTTP audio origin");
+        input="http://127.0.0.1:"+std::to_string(ntohs(local.sin_port))+"/audio";
+        http_response="HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nConnection: close\r\n";
+        if(live){
+            // Advertise a long stream. Keep the connection open after
+            // the initial burst so playback must begin before EOF.
+            wave_header[6]=wave_header[42]=64;
+        }else{
+            http_response+="Content-Length: "+std::to_string(sizeof(wave_header)+pcm.size())+"\r\n";
+        }
+        http_response+="\r\n";
+        http_response.append(reinterpret_cast<const char*>(wave_header),sizeof(wave_header));
+        http_response.append(pcm.data(),pcm.size());
+        if(live)
+            for(unsigned i=0;i<3;++i)http_response.append(pcm.data(),pcm.size());
+    }
+    const auto serve_http=[&]{
+        if(http_listener.fd<0||http_sent==http_response.size())return;
+        if(http_client.fd<0){
+            http_client.fd=accept4(http_listener.fd,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
+            if(http_client.fd<0){expect(errno==EAGAIN||errno==EINTR,"accept HTTP fixture");return;}
+        }
+        if(!http_request.ends_with("\r\n\r\n")){
+            std::array<char,4096> request{};
+            const auto n=recv(http_client.fd,request.data(),request.size(),0);
+            if(n<0){expect(errno==EAGAIN||errno==EINTR,"read HTTP fixture");return;}
+            expect(n>0,"decoder sent an HTTP request");
+            http_request.append(request.data(),static_cast<std::size_t>(n));
+            expect(http_request.size()<=4096,"bounded HTTP request");
+            if(!http_request.ends_with("\r\n\r\n"))return;
+            expect(http_request.starts_with("GET /audio HTTP/1.1\r\n"),"fetch selected radio URL");
+        }
+        const auto n=send(http_client.fd,http_response.data()+http_sent,http_response.size()-http_sent,MSG_NOSIGNAL);
+        if(n<0){expect(errno==EAGAIN||errno==EINTR,"send HTTP audio");return;}
+        http_sent+=static_cast<std::size_t>(n);
+        if(http_sent==http_response.size()&&!live){
+            (void)close(http_client.fd);http_client.fd=-1;
+            (void)close(http_listener.fd);http_listener.fd=-1;
+        }
+    };
     credential.fill("fixture:local-token\n");
     Identity identity;
     SharedMediaPeer peer(identity,1,7,42);
@@ -412,9 +494,8 @@ void native_daemon_autoplay(const char* executable,bool matching_channel)
     }
     config.fill(std::string("autoplay\n127.0.0.1\n")+std::to_string(ntohs(peer.local.sin_port))+
         "\nlegacy\n"+(matching_channel?"42":"43")+"\n"+hex+"\n"+
-        std::string(encoded.data(),*identity_size)+"\nclientinit client_nickname=shared\n"+track.path+"\n");
-    for(const auto fd:{track.writer.fd,credential.writer.fd,config.writer.fd})
-        expect(fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"keep writable descriptors out of daemon");
+        std::string(encoded.data(),*identity_size)+"\nclientinit client_nickname=shared\n"+input+"\n"+
+        (live?"radio\n":""));
     Fd secret{open(credential.path,O_RDONLY)},profile{open(config.path,O_RDONLY)};
     Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0)};
     expect(listener.fd>=0&&secret.fd>=0&&profile.fd>=0,"autoplay inherited descriptors");
@@ -455,22 +536,27 @@ void native_daemon_autoplay(const char* executable,bool matching_channel)
     const std::string_view ready="MSSV_NATIVE_DAEMON_LOCAL_READY\nMSSV_NATIVE_AUTOPLAY_CONNECTING\n"
         "MSSV_NATIVE_AUTOPLAY_CONNECTED\n";
     const std::string expected=std::string(ready)+(matching_channel?
-        "MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED\nMSSV_NATIVE_AUTOPLAY_PLAYING\nMSSV_NATIVE_AUTOPLAY_COMPLETED\n":
-        "MSSV_NATIVE_AUTOPLAY_FAILED\n");
+        "MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED\nMSSV_NATIVE_AUTOPLAY_PLAYING\n":
+        "MSSV_NATIVE_AUTOPLAY_FAILED\n")+
+        (matching_channel&&!live?"MSSV_NATIVE_AUTOPLAY_COMPLETED\n":"");
     const auto deadline=Clock::now()+7s;
-    while(log.size()<expected.size()&&Clock::now()<deadline){
-        peer.pump();
+    while((log.size()<expected.size()||(live&&peer.packets<20))&&Clock::now()<deadline){
+        peer.pump(live?std::optional<unsigned>{20}:std::nullopt);
         if(peer.body_acked&&!peer.proof_sent)peer.finish_proof();
+        serve_http();
         pollfd fds[]={{peer.fd.fd,POLLIN,0},{events.fd,POLLIN,0}};
         (void)poll(fds,2,10);
         read_events();
     }
-    peer.pump();
+    if(!live)peer.pump();
     const auto observed=peer.delivery.receipt();
     expect(log==expected,"ordered and redacted daemon playback events");
     expect(matching_channel?(peer.packets==20&&peer.audible&&observed.unique==20&&
         !observed.missing&&!observed.duplicates&&!observed.reordered):peer.packets==0,
         "independent Opus decode or wrong-channel denial");
+    if(remote)
+        expect(http_sent==http_response.size()&&(!live||http_client.fd>=0),
+            "HTTP origin served audio and radio stayed open");
     expect(kill(child.pid,SIGTERM)==0,"signal daemon after playback decision");
     const auto shutdown=Clock::now()+3s;
     int status=0;
@@ -480,7 +566,8 @@ void native_daemon_autoplay(const char* executable,bool matching_channel)
             child.pid=-1;
             read_events();
             expect(WIFEXITED(status)&&WEXITSTATUS(status)==0&&
-                log==expected+"MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n","daemon clean shutdown");
+                log==expected+(live?"MSSV_NATIVE_AUTOPLAY_CANCELLED\n":"")+
+                    "MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n","daemon clean shutdown");
             return;
         }
         expect(stopped==0||errno==EINTR,"wait for daemon exit");
@@ -2999,6 +3086,10 @@ if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
     native_daemon_autoplay(argv[1],true);
     native_daemon_autoplay(argv[1],false);
     std::cout<<"Native daemon autoplay: ordered events, 20 decoded packets and wrong-channel denial PASS\n";
+    native_daemon_autoplay(argv[1],true,DaemonSource::mp3);
+    native_daemon_autoplay(argv[1],true,DaemonSource::http);
+    native_daemon_autoplay(argv[1],true,DaemonSource::radio);
+    std::cout<<"Native daemon sources: local WAV, local MP3, HTTP and open radio stream decoded PASS\n";
     return 0;
 }
 #endif

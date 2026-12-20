@@ -349,18 +349,31 @@ The Daemon has an opt-in single-track startup path via an inherited
 owner-private, read-only regular file: bot name, numeric IPv4 address, UDP
 port, `modern` or `legacy` handshake mode, expected numeric channel,
 hex-encoded server public key, encoded bot identity, serialized
-`clientinit` command, and an absolute local WAV path. Keep the identity
-and credentials out of arguments and logs. The launcher controls the
-input, and FFmpeg uses the WAV demuxer with local file/pipe protocols.
+`clientinit` command, and either an absolute local audio path or a public
+HTTP/HTTPS audio URL. An optional tenth line, `radio`, selects continuous
+HTTP/HTTPS playback with bounded FFmpeg I/O waits and reconnect delays.
+Regular files and finite HTTP sources retain natural EOF. The launcher
+controls the source. Keep media credentials and signed URLs out of this
+configuration.
+
+FFmpeg probes the input format and sends the first audio stream to the
+existing Opus pipeline. Local sources use file/pipe protocols. HTTP and
+HTTPS use their corresponding network protocols, with certificate
+verification and the Debian CA bundle for HTTPS. The production package
+must use a Debian FFmpeg build with hostname validation and verify the
+actual Master Server radio endpoint. Cross-protocol redirects require
+specifying the final URL in the launch configuration.
 
 The Daemon verifies the authenticated session and channel before
 starting playback. Its fixed stdout events record connecting, connected,
 channel verified, playing, completion, failure and cancellation. The
 existing Unix socket credential can read the single registered bot.
 The process fixture decodes the Opus output independently and exercises
-a denied channel. FFmpeg startup still runs on the owner thread. This
-path does not accept a queue, arbitrary media URLs or mutating HTTP
-commands. The production transition needs the same code tested on
+a denied channel, plus local WAV, local MP3, finite HTTP, and a radio
+source that delivers audio while its HTTP connection stays open. During
+long playback the owner periodically requests fresh channel proof.
+FFmpeg startup still runs on the owner thread. The production transition
+needs the same code tested on
 TeaSpeak 1.5.6 and a verified service/rollback configuration.
 
 ## Managed data to migrate

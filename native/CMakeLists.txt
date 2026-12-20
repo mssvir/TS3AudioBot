@@ -304,7 +304,7 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
     if(MSSV_FFMPEG_EXECUTABLE STREQUAL "/usr/bin/ffmpeg")
         add_test(NAME mssv_native_daemon_autoplay COMMAND mssv_ts_udp_command_driver_tests
             $<TARGET_FILE:mssv_native_daemon> --daemon-autoplay)
-        set_tests_properties(mssv_native_daemon_autoplay PROPERTIES TIMEOUT 25 RUN_SERIAL TRUE)
+        set_tests_properties(mssv_native_daemon_autoplay PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
     endif()
     find_package(Python3 COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)

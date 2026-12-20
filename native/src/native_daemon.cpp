@@ -8,6 +8,7 @@
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 
@@ -134,9 +135,57 @@ bool positive_number(std::string_view text,Integer& number) noexcept
 struct Autoplay {
     using Time=Http::Time;
     std::optional<BotRegistration> bot;
-    Time deadline{};
+    std::optional<Time> deadline;
+    Time next_probe{};
     std::array<char,4096> input{};
+    enum class Input { file,http,https } kind=Input::file;
+    bool radio=false;
     bool connected=false,channel_verified=false,produced=false,finishing=false,completed=false;
+
+    bool configure_media(std::string_view source,std::string_view mode) noexcept
+    {
+        if(source.empty()||source.size()>=input.size())return false;
+        if(source.starts_with("https://"))kind=Input::https;
+        else if(source.starts_with("http://"))kind=Input::http;
+        else if(source.front()!='/')return false;
+        if(!mode.empty()&&mode!="radio")return false;
+        radio=mode=="radio";
+        if(radio&&kind==Input::file)return false;
+        if(kind!=Input::file){
+            const auto url=source.substr(kind==Input::https?8:7);
+            const auto authority=url.substr(0,url.find_first_of("/?#"));
+            if(authority.empty()||authority.find('@')!=std::string_view::npos)return false;
+            for(const unsigned char c:source)
+                if(c<=0x20||c>=0x7f||c=='\\'||c=='#')return false;
+        }
+        std::copy(source.begin(),source.end(),input.begin());
+        struct stat st{};
+        return kind!=Input::file||(stat(input.data(),&st)==0&&S_ISREG(st.st_mode));
+    }
+
+    Lifecycle::Owner::Start start_media(Lifecycle::Owner& owner,Time now)
+    {
+        std::array<const char*,48> args{};
+        std::size_t count=0;
+        const auto append=[&](std::initializer_list<const char*> options){
+            for(const auto* option:options)args[count++]=option;
+        };
+        append({"-hide_banner","-nostdin","-loglevel","error","-threads","1"});
+        if(kind==Input::file){
+            append({"-protocol_whitelist","file,pipe"});
+        }else{
+            append({"-protocol_whitelist",kind==Input::https?"https,tls,tcp":"http,tcp",
+                "-rw_timeout","10000000","-icy","1"});
+            if(kind==Input::https)
+                append({"-tls_verify","1","-ca_file","/etc/ssl/certs/ca-certificates.crt"});
+            if(radio)
+                append({"-reconnect","1","-reconnect_streamed","1","-reconnect_at_eof","1",
+                    "-reconnect_delay_max","4"});
+        }
+        append({"-i",input.data(),"-map","0:a:0","-vn","-sn","-dn","-ac","2","-ar","48000",
+            "-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"});
+        return owner.start_media(now,"/usr/bin/ffmpeg",args.data(),static_cast<std::uint32_t>(count));
+    }
 
     bool launch(int fd,Lifecycle& bots)
     {
@@ -156,8 +205,8 @@ struct Autoplay {
                 field.find('\r')!=std::string_view::npos)return false;
             remaining.remove_prefix(nl+1);
         }
-        if(!remaining.empty())return false;
-        const auto& [name,address,port,profile,channel,pin_text,encoded,clientinit,wav]=fields;
+        if(!remaining.empty()&&remaining!="radio\n")return false;
+        const auto& [name,address,port,profile,channel,pin_text,encoded,clientinit,source]=fields;
         sockaddr_in remote{};
         remote.sin_family=AF_INET;
         std::uint16_t port_number=0;
@@ -166,15 +215,13 @@ struct Autoplay {
         const bool modern=profile=="modern";
         if((!modern&&profile!="legacy")||!positive_number(port,port_number)||
             !positive_number(channel,channel_id)||!decode_server_pin(pin_text,pin)||
-            address.size()>=INET_ADDRSTRLEN||wav.size()>=input.size()||wav.front()!='/')
+            address.size()>=INET_ADDRSTRLEN||
+            !configure_media(source,remaining.empty()?std::string_view{}:"radio"))
             return false;
         std::array<char,INET_ADDRSTRLEN> host{};
         std::copy(address.begin(),address.end(),host.begin());
         if(inet_pton(AF_INET,host.data(),&remote.sin_addr)!=1)return false;
         remote.sin_port=htons(port_number);
-        std::copy(wav.begin(),wav.end(),input.begin());
-        struct stat st{};
-        if(stat(input.data(),&st)!=0||!S_ISREG(st.st_mode))return false;
         auto identity=std::make_unique<Identity>();
         IdentityOffsets offsets{};
         if(encoded.size()>512||!identity->import_identity_string(encoded,offsets))return false;
@@ -192,7 +239,7 @@ struct Autoplay {
         deadline=now+std::chrono::seconds{30};
         const ReconnectLaunch parameters{reinterpret_cast<const sockaddr*>(&remote),sizeof(remote),
             modern?ClientHandshakeMode::modern:ClientHandshakeMode::legacy,
-            static_cast<std::uint32_t>(seconds),deadline,clientinit};
+            static_cast<std::uint32_t>(seconds),*deadline,clientinit};
         return bot&&bots.connect(*bot,now,parameters);
     }
 
@@ -213,7 +260,8 @@ struct Autoplay {
         if(finishing)return finish(bots,now);
         const auto handle=bots.registry().transport(*bot);
         const auto plan=handle?bots.connections().snapshot(*handle,now):std::nullopt;
-        if(now>=deadline||(plan&&plan->phase==ReconnectPhase::stopped))return finish(bots,now);
+        if((deadline&&now>=*deadline)||(plan&&plan->phase==ReconnectPhase::stopped))
+            return finish(bots,now);
         if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport)return true;
         if(!connected){
             connected=true;
@@ -223,27 +271,36 @@ struct Autoplay {
         if(!owner.guard().permits(plan->epoch))return true;
         if(!channel_verified){
             channel_verified=true;
+            next_probe=now+std::chrono::seconds{12};
             report("MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED");
         }
         const auto token=owner.token();
         if(!token){
-            const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
-                "-protocol_whitelist","file,pipe","-f","wav","-i",input.data(),"-map","0:a:0",
-                "-vn","-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
-            const auto result=owner.start_media(now,"/usr/bin/ffmpeg",args,std::size(args));
+            const auto result=start_media(owner,now);
             if(result==Lifecycle::Owner::Start::not_ready)return true;
             if(result!=Lifecycle::Owner::Start::started)return finish(bots,now);
-            deadline=now+std::chrono::minutes{5};
+            deadline=now+std::chrono::seconds{30};
             report("MSSV_NATIVE_AUTOPLAY_PLAYING");
             return true;
         }
         const auto result=bots.reactor().outcome(*token);
         if(!result||result->state==Reactor::State::failed||result->state==Reactor::State::idle)
             return finish(bots,now);
-        if(result->player_step.action==mssv::NativePlaybackSession::Action::packet)produced=true;
+        if(!produced&&result->player_step.action==mssv::NativePlaybackSession::Action::packet){
+            produced=true;
+            deadline.reset();
+        }
         if(result->state==Reactor::State::completed&&!plan->transport->write_interest){
             completed=produced;
             return finish(bots,now);
+        }
+        if(now>=next_probe&&!owner.pending()&&!plan->transport->write_interest){
+            std::array<char,normal_outgoing_limit> command{};
+            switch(owner.request(now,command)){
+            case TrackedSendStatus::staged:next_probe=now+std::chrono::seconds{12};break;
+            case TrackedSendStatus::busy:break;
+            default:return finish(bots,now);
+            }
         }
         return true;
     }
