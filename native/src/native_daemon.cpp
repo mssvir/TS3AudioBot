@@ -179,7 +179,8 @@ struct Autoplay {
             if(kind==Input::https)
                 append({"-tls_verify","1","-ca_file","/etc/ssl/certs/ca-certificates.crt"});
             if(radio)
-                append({"-reconnect","1","-reconnect_streamed","1","-reconnect_at_eof","1",
+                append({"-probesize","65536","-analyzeduration","1000000",
+                    "-reconnect","1","-reconnect_streamed","1","-reconnect_at_eof","1",
                     "-reconnect_delay_max","4"});
         }
         append({"-i",input.data(),"-map","0:a:0","-vn","-sn","-dn","-ac","2","-ar","48000",

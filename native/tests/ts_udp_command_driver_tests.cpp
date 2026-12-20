@@ -455,7 +455,7 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         http_response.append(reinterpret_cast<const char*>(wave_header),sizeof(wave_header));
         http_response.append(pcm.data(),pcm.size());
         if(live)
-            for(unsigned i=0;i<3;++i)http_response.append(pcm.data(),pcm.size());
+            for(unsigned i=0;i<15;++i)http_response.append(pcm.data(),pcm.size());
     }
     const auto serve_http=[&]{
         if(http_listener.fd<0||http_sent==http_response.size())return;
@@ -550,13 +550,17 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     }
     if(!live)peer.pump();
     const auto observed=peer.delivery.receipt();
+    const char* case_name=live?"radio":remote?"http":source==DaemonSource::mp3?"mp3":
+        matching_channel?"wav":"denied";
+    std::cout<<"Native daemon fixture source="<<case_name<<" packets="<<peer.packets
+        <<" expected_events="<<(log==expected)<<'\n';
     expect(log==expected,"ordered and redacted daemon playback events");
     expect(matching_channel?(peer.packets==20&&peer.audible&&observed.unique==20&&
         !observed.missing&&!observed.duplicates&&!observed.reordered):peer.packets==0,
         "independent Opus decode or wrong-channel denial");
     if(remote)
-        expect(http_sent==http_response.size()&&(!live||http_client.fd>=0),
-            "HTTP origin served audio and radio stayed open");
+        expect(live?(http_sent>=sizeof(wave_header)+pcm.size()&&http_client.fd>=0):
+            http_sent==http_response.size(),"HTTP origin served audio and radio stayed open");
     expect(kill(child.pid,SIGTERM)==0,"signal daemon after playback decision");
     const auto shutdown=Clock::now()+3s;
     int status=0;
