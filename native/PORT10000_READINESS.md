@@ -278,6 +278,18 @@ empty catalog and deny-by-default behavior remain. The snapshot is read
 once before the event loop. It has no launch parameters or secrets and
 does not read or modify the managed service's profile store.
 
+The Daemon now owns a NativeBotLifecycle with one poll set, reactor and
+worker queue. The owner can create a bounded registration with a prepared
+identity, connect with trusted launch parameters, retry against the
+captured epoch, disconnect and erase. Disconnect and erase return busy
+while a worker has the connection. Erase checks transport and media
+cleanup before making the numeric ID reusable. Shutdown closes admission,
+joins the workers, collects their completions and retires all registrations.
+The local two-peer integration fixture drives the owner through guarded
+playback, reconnect, generation reuse and shutdown. HTTP still exposes
+only read operations on the offline metadata. Provisioning live bots,
+move commands, and routing operational requests to this owner remain open.
+
 ## Implementation and verification sequence
 
 1. **Session and audio gate**: approved single-stream independent PCM and

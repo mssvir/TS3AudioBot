@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 // Experimental local read-only service. Never deploy as port 10000.
 #include "mssv/native_service_poll.h"
+#include "mssv/native_bot_lifecycle.h"
 #include <cerrno>
 #include <csignal>
 #include <cstdint>
@@ -100,12 +101,10 @@ bool parse_fd(std::string_view text,int& value) noexcept
 }
 using Queue=ConnectionWorkQueue<8,2,8,2,2>;
 using Reactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,8>;
+using Lifecycle=NativeBotLifecycle<Queue,Reactor,8>;
 using Http=NativeHttpLocalPool<8,65536>;
 struct Runtime {
-    Queue::PollSet set{};
-    Queue queue{set};
-    Reactor reactor{};
-    NativeBotRegistry<Queue::PollSet,8> registry{set};
+    Lifecycle bots{};
     Http http{};
     NativeServicePoll<Queue,Reactor,Http> poll{http};
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
@@ -135,7 +134,7 @@ int run(int listen_fd,int credential_fd,int templates_fd)
     const int flags=fcntl(listener.value,F_GETFD);
     if(flags<0||fcntl(listener.value,F_SETFD,flags|FD_CLOEXEC)!=0)return 2;
     auto runtime=std::make_unique<Runtime>();
-    if(runtime->queue.wake_error()||
+    if(runtime->bots.queue().wake_error()||
         !runtime->http.adopt_listener(listener.value,geteuid(),std::chrono::milliseconds{5000}))return 2;
     listener.value=-1;
     std::puts("MSSV_NATIVE_DAEMON_LOCAL_READY");std::fflush(stdout);
@@ -144,7 +143,7 @@ int run(int listen_fd,int credential_fd,int templates_fd)
         const auto now=Http::Time::clock::now();
         const auto ns=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             now.time_since_epoch()).count());
-        const auto round=runtime->poll.wait(runtime->queue,runtime->reactor,now,ns,1000,3,
+        const auto round=runtime->poll.wait(runtime->bots.queue(),runtime->bots.reactor(),now,ns,1000,3,
             runtime->raw,runtime->scratch,control.value);
         if(round.error){status=3;break;}
         if(round.polled.control_events){
@@ -156,17 +155,15 @@ int run(int listen_fd,int credential_fd,int templates_fd)
         // never silently discarded as if a production runtime were ready.
         if(round.count||round.completed.count){status=3;break;}
         const auto fresh=Http::Time::clock::now();
-        const auto snapshot=runtime->registry.list(fresh);
+        const auto snapshot=runtime->bots.registry().list(fresh);
         if(!runtime->poll.finish_http<160>(fresh,false,Credential::lookup,&credentials,
             Credential::right,&credentials,std::span{snapshot.items}.first(snapshot.count),templates.view())){
             status=3;break;
         }
     }
-    runtime->registry.close_admission();
     runtime->poll.discard_http();
     runtime->http.shutdown();
-    runtime->queue.shutdown();
-    if(runtime->queue.collect().count||runtime->queue.outstanding()||runtime->registry.size())status=3;
+    if(!runtime->bots.shutdown())status=3;
     if(!status)std::puts("MSSV_NATIVE_DAEMON_LOCAL_STOPPED");
     return status;
 }

@@ -35,7 +35,8 @@ template<std::size_t SendCapacity=128,std::size_t AckCapacity=128>
 class OwnedReconnect final {
 public:
     using Time=InitState::Time;
-    explicit OwnedReconnect(OwnedConnection<SendCapacity,AckCapacity>& connection,
+    using Connection=OwnedConnection<SendCapacity,AckCapacity>;
+    explicit OwnedReconnect(Connection& connection,
         const ReconnectConfig& config) noexcept :connection_(connection),config_(config){}
     OwnedReconnect(const OwnedReconnect&)=delete;
     OwnedReconnect& operator=(const OwnedReconnect&)=delete;
@@ -192,7 +193,7 @@ private:
         }
         transport_attempt_=*attempt;return true;
     }
-    OwnedConnection<SendCapacity,AckCapacity>& connection_;
+    Connection& connection_;
     ReconnectConfig config_;
     ReconnectSchedule schedule_;
     Time last_now_{};
