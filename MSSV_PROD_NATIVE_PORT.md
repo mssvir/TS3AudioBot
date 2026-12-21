@@ -674,3 +674,9 @@ The playback sink supports channel voice, explicit channel/client Whisper and Gr
 ## Connection send events for blocked playback
 
 The post-key owner reports UDP send acceptance separately from receive or timer progress. After handling control and connection lifecycle decisions, the application forwards the matching poll item and send result to the playback sink. A blocked packet becomes eligible for retry only when the connection handle, lifecycle epoch, attempt and attached sink match. Actual sends can release a staged packet or advance the ACK queue. The retry still checks slot availability and preserves its deadline if the queue remains busy. Existing fd-backed sinks retain their readiness handling. The loopback fixture checks the owner send event and rejects unrelated progress, stale registrations and the wrong attached sink.
+
+## Hybrid 1 image dependency replacement
+
+The exact `c089b48064cb67a176d57cb360bf5e3692981ae7` candidate failed during Release compilation in private run 50702299947, job 156453756945. Both audited package restores and five version-generator tests passed. ImageSharp 3.2.1 required a Six Labors license. No new release artifact was exported.
+
+The owner selected an open-source replacement. Pin Apache-2.0 Magick.NET-Q8-AnyCPU 15.1.2 with a packaged raster-only policy, resource limits and the existing JPEG/GIF output contract. Tests cover resizing, common single-frame raster formats, animated GIF timing, and rejected input. This adds a native image dependency to the multifile package. Package, dependency compatibility, regression tests and dedicated-account smoke require actual Linux runner evidence before deployment.
