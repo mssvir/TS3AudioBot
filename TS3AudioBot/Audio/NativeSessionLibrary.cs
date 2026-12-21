@@ -54,7 +54,7 @@ namespace TS3AudioBot.Audio
 				string fdPath = "/proc/self/fd/" + file.SafeFileHandle.DangerousGetHandle().ToInt64();
 				handle = NativeLibrary.Load(fdPath);
 				foreach (string name in new[] {
-					"mssv_session_abi_version", "mssv_session_open",
+					"mssv_session_abi_version", "mssv_session_configure_limit", "mssv_session_open",
 					"mssv_session_take_stdin", "mssv_session_take_stdout",
 					"mssv_session_poll_exit", "mssv_session_duration_ms",
 					"mssv_session_stop", "mssv_session_destroy" })

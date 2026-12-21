@@ -48,11 +48,31 @@ namespace TS3AudioBot.Audio
 			throw new ArgumentException("Invalid FFmpeg backend selection");
 		}
 
+		internal const string SessionLimitVariable = "MSSV_NATIVE_SESSION_LIMIT";
+		private static readonly Lazy<bool> NativeServiceReady = new Lazy<bool>(() =>
+		{
+			uint limit = ParseSessionLimit(System.Environment.GetEnvironmentVariable(SessionLimitVariable));
+			NativeFfmpegSession.Preflight();
+			NativeFfmpegSession.ConfigureServiceLimit(limit);
+			return true;
+		});
+
+		internal static uint ParseSessionLimit(string? value)
+		{
+			if (value == null)
+				return 32;
+			if (!uint.TryParse(value, System.Globalization.NumberStyles.None,
+				System.Globalization.CultureInfo.InvariantCulture, out uint limit)
+				|| limit == 0 || limit > 256)
+				throw new ArgumentException("Invalid native FFmpeg session limit");
+			return limit;
+		}
+
 		internal static FfmpegProcessMode PreflightConfigured()
 		{
 			var mode = ConfiguredMode;
 			if (mode == FfmpegProcessMode.NativeCanary)
-				NativeFfmpegSession.Preflight();
+				_ = NativeServiceReady.Value;
 			return mode;
 		}
 

@@ -31,6 +31,14 @@ namespace TS3AudioBot.Audio
 				throw new NotSupportedException("Unsupported native FFmpeg session ABI");
 		}
 
+		// Called once by the service preflight, before admitting any sessions.
+		internal static void ConfigureServiceLimit(uint limit)
+		{
+			int error = NativeMethods.ConfigureLimit(limit);
+			if (error != 0)
+				throw new Win32Exception(error, "Native FFmpeg session limit rejected");
+		}
+
 		public static NativeFfmpegSession Open(string executable, IReadOnlyList<string> arguments)
 		{
 			ValidateArguments(executable, arguments);
@@ -201,6 +209,8 @@ namespace TS3AudioBot.Audio
 
 			[DllImport(Library, EntryPoint = "mssv_session_abi_version", CallingConvention = CallingConvention.Cdecl)]
 			internal static extern uint Version();
+			[DllImport(Library, EntryPoint = "mssv_session_configure_limit", CallingConvention = CallingConvention.Cdecl)]
+			internal static extern int ConfigureLimit(uint limit);
 			[DllImport(Library, EntryPoint = "mssv_session_open", CallingConvention = CallingConvention.Cdecl)]
 			internal static extern int Open(IntPtr executable, IntPtr arguments, uint count,
 				out SessionHandle session, out int nativeError, out uint retryAfterMs);
