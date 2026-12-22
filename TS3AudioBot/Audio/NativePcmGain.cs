@@ -11,7 +11,7 @@ namespace TS3AudioBot.Audio
 	{
 		internal const string BackendVariable = "MSSV_PCM_GAIN_BACKEND";
 		private const int MaximumBytes = 1024 * 1024;
-		private static readonly string? Mode = Environment.GetEnvironmentVariable(BackendVariable);
+		private static readonly string? Mode = System.Environment.GetEnvironmentVariable(BackendVariable);
 		private static readonly Lazy<NativeAdjust?> Selected = new Lazy<NativeAdjust?>(LoadConfigured);
 		private static int firstNativeFrame;
 
