@@ -39,7 +39,7 @@ namespace TS3AudioBot.Audio
 
 			FfmpegProducer = new FfmpegProducer(confRoot.Tools.Ffmpeg, scheduler, id);
 			StallCheckPipe = new StallCheckPipe();
-			VolumePipe = new VolumePipe();
+			VolumePipe = NativePcmGain.CreatePipe();
 			Volume = config.Audio.Volume.Default;
 			EncoderPipe = new EncoderPipe(SendCodec) { Bitrate = ScaleBitrate(config.Audio.Bitrate) };
 			TimePipe = new PreciseTimedPipe(EncoderPipe, id) { ReadBufferSize = EncoderPipe.PacketSize };

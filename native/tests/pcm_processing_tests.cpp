@@ -1,6 +1,7 @@
 #include "mssv/pcm_processing.h"
 #include "mssv/pcm_client_mixer.h"
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <limits>
@@ -37,6 +38,33 @@ void volume_cases()
     expect(mssv_pcm_adjust_volume(data.data(), MSSV_PCM_MAX_BYTES + 2u, 1.0f) == -1, "oversize");
     expect(mssv_pcm_adjust_volume(nullptr, 2, 1.0f) == -1, "null");
     expect(mssv_pcm_adjust_volume(nullptr, 0, 1.0f) == 0, "empty");
+}
+
+void volume_vector_and_tail_cases()
+{
+    constexpr uint32_t samples = 65536u;
+    constexpr uint32_t prefix = 3u;
+    constexpr uint32_t length = samples * 2u + 6u;
+    std::vector<uint8_t> input(prefix + length + 9u, 0x5a);
+    for (uint32_t index = 0; index < length / 2u; ++index) {
+        const auto bits = static_cast<uint16_t>(index + 0x8000u);
+        input[prefix + index * 2u] = static_cast<uint8_t>(bits);
+        input[prefix + index * 2u + 1u] = static_cast<uint8_t>(bits >> 8u);
+    }
+    for (const float gain : {0.00001f, 0.1f, 0.33333334f, 0.5f, 0.99999f,
+                             1.00001f, 1.5f, 2.0f, 8.0f, std::numeric_limits<float>::max()}) {
+        auto expected = input;
+        for (uint32_t index = 0; index < length / 2u; ++index) {
+            const auto sample = static_cast<int32_t>(index % samples) - 32768;
+            const auto clipped = std::clamp(static_cast<float>(sample) * gain, -32768.0f, 32767.0f);
+            const auto bits = static_cast<uint16_t>(static_cast<int32_t>(clipped));
+            expected[prefix + index * 2u] = static_cast<uint8_t>(bits);
+            expected[prefix + index * 2u + 1u] = static_cast<uint8_t>(bits >> 8u);
+        }
+        auto actual = input;
+        expect(mssv_pcm_adjust_volume(actual.data() + prefix, length, gain) == 0 && actual == expected,
+               "all signed samples, unaligned vector, scalar tail and adjacent canaries");
+    }
 }
 
 void stereo_cases()
@@ -103,6 +131,7 @@ int main()
     try {
         expect(mssv_pcm_abi_version() == MSSV_PCM_ABI_VERSION, "PCM ABI");
         volume_cases();
+        volume_vector_and_tail_cases();
         stereo_cases();
         mixer_cases();
         parallel_cases();

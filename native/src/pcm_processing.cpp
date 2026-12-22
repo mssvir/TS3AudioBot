@@ -6,6 +6,11 @@
 #include <cstring>
 #include <limits>
 
+#if defined(__SSE2__) && (defined(__x86_64__) || defined(__i386__))
+#include <emmintrin.h>
+#define MSSV_PCM_HAVE_SSE2 1
+#endif
+
 static_assert(std::numeric_limits<float>::is_iec559 && sizeof(float) == 4,
               "PCM parity requires IEEE-754 binary32");
 
@@ -29,6 +34,37 @@ bool valid(const uint8_t* pcm, uint32_t length) noexcept
     return length <= MSSV_PCM_MAX_BYTES && (length % 2u) == 0 &&
            (length == 0 || pcm != nullptr);
 }
+
+template<bool Saturate>
+void apply_gain(uint8_t* pcm, uint32_t length, float gain) noexcept
+{
+    uint32_t offset = 0;
+#if defined(MSSV_PCM_HAVE_SSE2)
+    const auto factor = _mm_set1_ps(gain);
+    const auto to_samples = [factor](__m128i signed_samples) {
+        auto values = _mm_mul_ps(_mm_cvtepi32_ps(signed_samples), factor);
+        if constexpr (Saturate) {
+            values = _mm_min_ps(_mm_max_ps(values, _mm_set1_ps(-32768.0f)), _mm_set1_ps(32767.0f));
+        }
+        return _mm_cvttps_epi32(values);
+    };
+    for (; length - offset >= 16u; offset += 16u) {
+        const auto samples = _mm_loadu_si128(reinterpret_cast<const __m128i*>(pcm + offset));
+        const auto signs = _mm_srai_epi16(samples, 15);
+        const auto low = to_samples(_mm_unpacklo_epi16(samples, signs));
+        const auto high = to_samples(_mm_unpackhi_epi16(samples, signs));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(pcm + offset), _mm_packs_epi32(low, high));
+    }
+#endif
+    for (; offset < length; offset += 2u) {
+        float sample = static_cast<float>(load_s16le(pcm + offset)) * gain;
+        if constexpr (Saturate) {
+            // Clamp before integer conversion, including a finite gain whose product overflows.
+            sample = std::clamp(sample, -32768.0f, 32767.0f);
+        }
+        store_s16le(pcm + offset, static_cast<int32_t>(sample));
+    }
+}
 } // namespace
 
 uint32_t mssv_pcm_abi_version(void) { return MSSV_PCM_ABI_VERSION; }
@@ -45,13 +81,12 @@ int32_t mssv_pcm_adjust_volume(uint8_t* pcm, uint32_t length, float gain)
         std::memset(pcm, 0, length);
         return 0;
     }
-    for (uint32_t i = 0; i < length; i += 2) {
-        // Match VolumePipe.AdjustVolume: binary32 multiply, saturation,
-        // truncation toward zero. Clamp before the float-to-int conversion
-        // even if a large finite gain produces infinity.
-        const float value = static_cast<float>(load_s16le(pcm + i)) * gain;
-        const float clipped = std::clamp(value, -32768.0f, 32767.0f);
-        store_s16le(pcm + i, static_cast<int32_t>(clipped));
+    // Attenuation cannot exceed the signed 16-bit range. Both paths use
+    // binary32 multiplication and truncation toward zero like VolumePipe.
+    if (gain < 1.0f) {
+        apply_gain<false>(pcm, length, gain);
+    } else {
+        apply_gain<true>(pcm, length, gain);
     }
     return 0;
 }
