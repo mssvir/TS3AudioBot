@@ -30,6 +30,7 @@ namespace TS3AudioBot
 		public const int ExitCodeOk = 0;
 		public const int ExitCodeMalformedArguments = 1;
 		public const int ExitCodeLibopusLoadError = 2;
+		public const int ExitCodePcmGainBackendError = 4;
 
 		public static int Main(string[] args)
 		{
@@ -73,7 +74,26 @@ namespace TS3AudioBot
 				return ExitCodeOk;
 			}
 
+			bool nativePcmGain;
+			try
+			{
+				nativePcmGain = Audio.NativePcmGain.PreflightConfigured();
+			}
+			catch (Exception)
+			{
+				Console.Error.WriteLine("PCM gain backend preflight failed");
+				return ExitCodePcmGainBackendError;
+			}
+
+			if (setup.ProbePcmGain)
+			{
+				Console.WriteLine(nativePcmGain ? "PCM_GAIN_PROBE_PASS backend=native" : "PCM_GAIN_PROBE_PASS backend=managed");
+				return ExitCodeOk;
+			}
+
 			SetupLog();
+			if (nativePcmGain)
+				Log.Info("PCM gain backend: native");
 			if (!SetupLibopus())
 				return ExitCodeLibopusLoadError;
 
@@ -166,6 +186,9 @@ namespace TS3AudioBot
 		public bool ShowVersion { get; set; }
 		[Option("probe-database", HelpText = "Read-only compatibility check on an offline database copy; does not start the bot.")]
 		public string? ProbeDatabase { get; set; }
+
+		[Option("probe-pcm-gain", HelpText = "Check the configured PCM gain backend without starting a bot.")]
+		public bool ProbePcmGain { get; set; }
 
 		// -i --interactive, minimal ui/console tool to execute basic stuff like
 		// create bot, excute commands
