@@ -680,3 +680,9 @@ The post-key owner reports UDP send acceptance separately from receive or timer 
 The exact `c089b48064cb67a176d57cb360bf5e3692981ae7` candidate failed during Release compilation in private run 50702299947, job 156453756945. Both audited package restores and five version-generator tests passed. ImageSharp 3.2.1 required a Six Labors license. No new release artifact was exported.
 
 The owner selected an open-source replacement. Pin Apache-2.0 Magick.NET-Q8-AnyCPU 15.1.2 with a packaged raster-only policy, resource limits and the existing JPEG/GIF output contract. Tests cover resizing, common single-frame raster formats, animated GIF timing, and rejected input. This adds a native image dependency to the multifile package. Package, dependency compatibility, regression tests and dedicated-account smoke require actual Linux runner evidence before deployment.
+
+## Hybrid PCM gain qualification — 2026-12-23
+
+The exact source `9743d15f5de5133bfa247bd7535cd79d8b2f4f8c` integrates the optional PCM gain bridge with the versioned native ABI, retaining managed defaults and fast paths. Isolated SSE2 and portable scalar parity passed; the candidate package also passed separate managed and native host preflights. The two measured median costs for a 20 ms stereo frame including copy were 7.382 to 0.780 microseconds at gain 0.55 and 7.385 to 1.292 microseconds at gain 1.75. These microbenchmarks do not establish whole-service CPU or memory savings.
+
+A subsequent live activation was blocked by the executable-identity gate. The recovery path did not establish the previous runtime identity, so live native gain acceptance and recovery verification remain open. No new stable release is claimed. Private operational data, credentials, deployment configuration and customer information are not part of this public source update. The tested application source pin remains unchanged; this is documentation only.
