@@ -1,5 +1,8 @@
 using NUnit.Framework;
 using System;
+using System.Collections.Generic;
+using TSLib;
+using TSLib.Audio;
 using System.Runtime.InteropServices;
 using System.Reflection;
 using System.IO;
@@ -21,6 +24,8 @@ namespace TS3ABotUnitTests
 		private delegate int Create(uint channels, int bitrate, out IntPtr stream);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		private delegate void Destroy(IntPtr stream);
+		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+		private delegate int SetBitrate(IntPtr stream, int bitrate);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		private delegate int Push(IntPtr stream, IntPtr input, uint inputSize, out uint consumed,
 			IntPtr output, uint capacity, out uint packetSize);
@@ -133,6 +138,107 @@ namespace TS3ABotUnitTests
 					finally { pinOutput.Free(); }
 				}
 				finally { pinInput.Free(); }
+			}
+			finally { destroy(stream); }
+		}
+
+
+		private sealed class PacketCapture : IAudioPassiveConsumer
+		{
+			public bool Active => true;
+			public readonly List<byte[]> Packets = new List<byte[]>();
+			public readonly List<Meta> Metadata = new List<Meta>();
+			public void Write(Span<byte> data, Meta meta)
+			{
+				Packets.Add(data.ToArray());
+				Metadata.Add(meta);
+			}
+		}
+
+		// Qualify the actual current EncoderPipe boundary, not just direct
+		// libopus calls. Each input fragment may complete several frames.
+		// Preserve the completing Write's metadata and mid-frame bitrate change.
+		[TestCase(Codec.OpusVoice, 16384, 24000)]
+		[TestCase(Codec.OpusMusic, 32768, 64000)]
+		public void EncoderPipeMatchesNativeAtFragmentAndBitrateBoundaries(Codec codec, int initialBitrate, int nextBitrate)
+		{
+			using var managed = new EncoderPipe(codec) { Bitrate = initialBitrate };
+			var capture = new PacketCapture();
+			managed.OutStream = capture;
+			Assert.AreEqual(48000, managed.SampleRate);
+			Assert.AreEqual(16, managed.BitsPerSample);
+			int channels = codec == Codec.OpusVoice ? 1 : 2;
+			int frameBytes = 960 * channels * 2;
+			Assert.AreEqual(frameBytes, managed.PacketSize);
+			var create = Export<Create>("mssv_opus_create");
+			var destroy = Export<Destroy>("mssv_opus_destroy");
+			var setBitrate = Export<SetBitrate>("mssv_opus_set_bitrate");
+			var push = Export<Push>("mssv_opus_push");
+			Assert.AreEqual(0, create((uint)channels, initialBitrate, out var stream));
+			Assert.AreNotEqual(IntPtr.Zero, stream);
+			try
+			{
+				var pcm = new byte[5 * frameBytes];
+				new Random(7819).NextBytes(pcm);
+				var packet = new byte[1277];
+				var inputPin = GCHandle.Alloc(pcm, GCHandleType.Pinned);
+				try
+				{
+					var outputPin = GCHandle.Alloc(packet, GCHandleType.Pinned);
+					try
+					{
+						int offset = 0;
+						int[] fragments = { 1, frameBytes - 2, frameBytes + 7, 17, 2 * frameBytes, frameBytes - 23 };
+						for (int index = 0; index < fragments.Length; index++)
+						{
+							// Deliberately change bitrate with partial PCM buffered.
+							if (index == 2)
+							{
+								managed.Bitrate = nextBitrate;
+								Assert.AreEqual(nextBitrate, managed.Bitrate);
+								Assert.AreEqual(0, setBitrate(stream, nextBitrate));
+							}
+							int count = fragments[index];
+							int before = capture.Packets.Count;
+							var meta = new Meta { Out = new MetaOut { SendMode = TargetSendMode.Voice } };
+							managed.Write(pcm.AsSpan(offset, count), meta);
+							int consumedTotal = 0;
+							int nativePackets = 0;
+							while (consumedTotal < count)
+							{
+								packet.AsSpan().Fill(0x5a);
+								int result = push(stream, IntPtr.Add(inputPin.AddrOfPinnedObject(), offset + consumedTotal),
+									(uint)(count - consumedTotal), out uint consumed,
+									IntPtr.Add(outputPin.AddrOfPinnedObject(), 1), 1275, out uint size);
+								Assert.That(consumed, Is.GreaterThan(0u).And.LessThanOrEqualTo((uint)(count - consumedTotal)));
+								consumedTotal += (int)consumed;
+								if (result == 1)
+								{
+									Assert.That(size, Is.GreaterThan(0u).And.LessThanOrEqualTo(1275u));
+									Assert.Less(before + nativePackets, capture.Packets.Count);
+									CollectionAssert.AreEqual(capture.Packets[before + nativePackets], packet.AsSpan(1, (int)size).ToArray());
+									Assert.AreSame(meta, capture.Metadata[before + nativePackets]);
+									Assert.AreEqual(codec, capture.Metadata[before + nativePackets].Codec);
+									nativePackets++;
+								}
+								else
+								{
+									Assert.AreEqual(0, result);
+									Assert.AreEqual(0u, size);
+								}
+								Assert.AreEqual(0x5a, packet[0]);
+								Assert.AreEqual(0x5a, packet[packet.Length - 1]);
+							}
+							offset += count;
+							Assert.AreEqual(offset / frameBytes, capture.Packets.Count);
+							Assert.AreEqual(capture.Packets.Count - before, nativePackets);
+						}
+						Assert.AreEqual(pcm.Length, offset);
+						Assert.AreEqual(5, capture.Packets.Count);
+					}
+					finally { outputPin.Free(); }
+				}
+				finally { inputPin.Free(); }
 			}
 			finally { destroy(stream); }
 		}
