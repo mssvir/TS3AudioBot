@@ -27,7 +27,7 @@ This fork maintains separate source lines for the legacy default branch and the 
 - [Compatibility baseline](https://github.com/mssvir/TS3AudioBot/tree/mssv/prod-baseline-377f3b7e) — retained separately to preserve compatibility history.
 - [Integration review](https://github.com/mssvir/TS3AudioBot/pull/18) — source integration remains under review.
 
-**2026-12-23:** Native PCM gain has passed isolated algorithm parity and both managed/native host preflight checks. The subsequent live activation did not pass executable-identity verification. An independent follow-up confirmed the previously accepted Hybrid runtime and playback were healthy again; the new PCM gain live acceptance remains pending. No new stable release or whole-service performance improvement is claimed. Build and test execution follows the fork's authorized isolated self-hosted CI policy. The upstream download links below are not downloads of the MSSV Hybrid candidate.
+**2026-12-23:** Native PCM gain has passed isolated algorithm parity and both managed/native host preflight checks. After an earlier executable-identity hold and verified recovery, the corrected deployment passed live PCM gain acceptance on 2026-12-23. Real native gain processing, playback continuity and bot identity checks passed. Independent post-release observation is in progress. No new stable release or whole-service performance improvement is claimed. Build and test execution follows the fork's authorized isolated self-hosted CI policy. The upstream download links below are not downloads of the MSSV Hybrid candidate.
 
 ## Features
 * Play Youtube and Soundcloud songs as well as stream Twitch (extensible with plugins)
