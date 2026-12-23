@@ -146,6 +146,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND MSSV_TEST_TARGETS mssv_opus_stream_tests mssv_native_audio_pipeline_tests mssv_ffmpeg_audio_pipeline_tests mssv_native_playback_session_tests mssv_playback_reactor_tests mssv_playback_poll_driver_tests)
     endif()
 
+    # Readiness tests use a fake player and require no codec library.
+    add_executable(mssv_playback_poll_readiness_tests tests/playback_poll_readiness_tests.cpp)
+    target_include_directories(mssv_playback_poll_readiness_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    list(APPEND MSSV_TEST_TARGETS mssv_playback_poll_readiness_tests)
+    add_test(NAME mssv_playback_poll_readiness_tests COMMAND mssv_playback_poll_readiness_tests)
+    set_tests_properties(mssv_playback_poll_readiness_tests PROPERTIES TIMEOUT 15)
+
     add_executable(mssv_ts_udp_socket_tests tests/ts_udp_socket_tests.cpp)
     target_include_directories(mssv_ts_udp_socket_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     list(APPEND MSSV_TEST_TARGETS mssv_ts_udp_socket_tests)
