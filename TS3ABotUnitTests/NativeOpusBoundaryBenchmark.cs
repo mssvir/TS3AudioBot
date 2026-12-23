@@ -15,9 +15,25 @@ namespace TS3ABotUnitTests
 	[Category("ResourceBenchmark")]
 	public class NativeOpusBoundaryBenchmark
 	{
-		private const int WarmupFrames = 8;
-		private const int MeasuredFrames = 128;
+		private const int WarmupFrames = 32;
+		private const int MeasuredFrames = 256;
 		private const int PacketCapacity = 1275;
+
+		// Linux 64-bit time_t and long; all measurements run on the calling thread.
+		[StructLayout(LayoutKind.Sequential)]
+		private struct Timespec { public long Seconds; public long Nanoseconds; }
+
+		[DllImport("libc", EntryPoint = "clock_gettime", SetLastError = true)]
+		private static extern int ClockGetTime(int clock, out Timespec value);
+
+		private static long ThreadCpuNanoseconds()
+		{
+			const int ClockThreadCpuTime = 3;
+			if (ClockGetTime(ClockThreadCpuTime, out var value) != 0 || value.Seconds < 0 ||
+				value.Nanoseconds < 0 || value.Nanoseconds >= 1000000000)
+				throw new InvalidOperationException("Thread CPU clock unavailable");
+			return checked(value.Seconds * 1000000000L + value.Nanoseconds);
+		}
 
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		private delegate uint Version();
@@ -65,6 +81,7 @@ namespace TS3ABotUnitTests
 		{
 			public long AllocatedBytes;
 			public double ElapsedMicroseconds;
+			public double ThreadCpuMicroseconds;
 			public int Packets;
 			public int Bytes;
 			public ulong Digest;
@@ -87,12 +104,15 @@ namespace TS3ABotUnitTests
 			sink.Reset();
 			long before = GC.GetAllocatedBytesForCurrentThread();
 			long start = Stopwatch.GetTimestamp();
+			long cpuStart = ThreadCpuNanoseconds();
 			Feed(write, WarmupFrames * frameBytes, MeasuredFrames * frameBytes, chunkSize);
+			long cpu = ThreadCpuNanoseconds() - cpuStart;
 			long elapsed = Stopwatch.GetTimestamp() - start;
 			long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 			return new Sample {
 				AllocatedBytes = allocated,
 				ElapsedMicroseconds = elapsed * 1000000.0 / Stopwatch.Frequency,
+				ThreadCpuMicroseconds = cpu / 1000.0,
 				Packets = sink.Packets,
 				Bytes = sink.Bytes,
 				Digest = sink.Digest
@@ -166,7 +186,8 @@ namespace TS3ABotUnitTests
 			// existing VSTest class filter. Keep opt-in via the process gate.
 			if (Environment.GetEnvironmentVariable("MSSV_BENCH_OPUS_BOUNDARY") != "1")
 				Assert.Ignore("Explicit isolated Opus benchmark opt-in required");
-			Assert.IsTrue(RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && BitConverter.IsLittleEndian);
+			Assert.IsTrue(RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && BitConverter.IsLittleEndian &&
+				(RuntimeInformation.ProcessArchitecture == Architecture.X64 || RuntimeInformation.ProcessArchitecture == Architecture.Arm64));
 			Assert.AreEqual("1", Environment.GetEnvironmentVariable("MSSV_TEST_NATIVE_SESSION"));
 			Assert.AreEqual("1", Environment.GetEnvironmentVariable("MSSV_TEST_NATIVE_OPUS"));
 			Assert.AreEqual("1", Environment.GetEnvironmentVariable("MSSV_BENCH_OPUS_BOUNDARY"));
@@ -188,7 +209,8 @@ namespace TS3ABotUnitTests
 			Managed(codec, bitrate, pcm, frameBytes, chunkSize);
 			Native(codec, channels, bitrate, pcm, frameBytes, chunkSize);
 			Sample reference = null;
-			foreach (bool native in new[] { false, true, true, false })
+			// Balanced ABBA then BAAB, so each backend occupies each position.
+			foreach (bool native in new[] { false, true, true, false, true, false, false, true })
 			{
 				var sample = native
 					? Native(codec, channels, bitrate, pcm, frameBytes, chunkSize)
@@ -196,11 +218,13 @@ namespace TS3ABotUnitTests
 				Assert.AreEqual(MeasuredFrames, sample.Packets);
 				Assert.Greater(sample.Bytes, 0);
 				Assert.GreaterOrEqual(sample.AllocatedBytes, 0);
+				Assert.Greater(sample.ThreadCpuMicroseconds, 0);
+				Assert.GreaterOrEqual(sample.ElapsedMicroseconds + 1.0, sample.ThreadCpuMicroseconds);
 				if (reference == null) reference = sample;
 				Assert.AreEqual(reference.Bytes, sample.Bytes);
 				Assert.AreEqual(reference.Digest, sample.Digest);
 				TestContext.WriteLine(FormattableString.Invariant(
-					$"MSSV_OPUS_BOUNDARY_SAMPLE backend={(native ? "native" : "managed")} channels={channels} chunk_bytes={chunkSize} frames={sample.Packets} packet_bytes={sample.Bytes} digest={sample.Digest:x16} elapsed_us={sample.ElapsedMicroseconds:F3} managed_allocated_bytes={sample.AllocatedBytes}"));
+					$"MSSV_OPUS_BOUNDARY_CPU_SAMPLE backend={(native ? "native" : "managed")} channels={channels} chunk_bytes={chunkSize} frames={sample.Packets} packet_bytes={sample.Bytes} digest={sample.Digest:x16} elapsed_us={sample.ElapsedMicroseconds:F3} thread_cpu_us={sample.ThreadCpuMicroseconds:F3} managed_allocated_bytes={sample.AllocatedBytes}"));
 			}
 		}
 	}
