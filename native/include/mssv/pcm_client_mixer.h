@@ -19,6 +19,15 @@ class PcmClientMixer final {
 public:
     enum class Input { accepted,invalid,capacity,full };
     [[nodiscard]] std::size_t size() const noexcept {return count_;}
+    // Remaining complete stereo frames for an existing or admissible
+    // sender. No slot is reserved by this read-only query.
+    [[nodiscard]] std::optional<std::size_t> remaining_frames(std::uint16_t sender) const noexcept
+    {
+        if(!sender)return std::nullopt;
+        for(const auto& s:slots_)if(s.sender==sender)return Frames-s.used;
+        if(count_<Senders)return Frames;
+        return std::nullopt;
+    }
     [[nodiscard]] Input push(std::uint16_t sender,std::span<const std::uint8_t> pcm) noexcept
     {
         if(!sender||pcm.empty()||pcm.size()%4||pcm.size()/4>Frames)return Input::invalid;

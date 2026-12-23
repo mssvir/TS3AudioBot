@@ -184,6 +184,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+add_executable(mssv_pcm_managed_mixdown_tests tests/pcm_managed_mixdown_tests.cpp)
+target_include_directories(mssv_pcm_managed_mixdown_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_pcm_managed_mixdown_tests)
+add_test(NAME mssv_pcm_managed_mixdown_tests COMMAND mssv_pcm_managed_mixdown_tests)
+set_tests_properties(mssv_pcm_managed_mixdown_tests PROPERTIES TIMEOUT 20)
+
 add_executable(mssv_pcm_client_mixer_tests tests/pcm_client_mixer_tests.cpp)
 target_include_directories(mssv_pcm_client_mixer_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND MSSV_TEST_TARGETS mssv_pcm_client_mixer_tests)
