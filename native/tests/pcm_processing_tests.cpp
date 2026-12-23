@@ -1,5 +1,6 @@
 #include "mssv/pcm_processing.h"
 #include "mssv/pcm_client_mixer.h"
+#include "mssv/pcm_frame.h"
 
 #include <algorithm>
 #include <array>
@@ -109,6 +110,22 @@ void mixer_cases()
     mixer.reset();expect(mixer.size()==0&&mixer.pull(out)==0,"reset");
 }
 
+void frame_processing()
+{
+    mssv::PcmFrame mono(1);
+    std::array<std::uint8_t,1920> input{};
+    for(std::size_t i=0;i<input.size();i+=2){input[i]=0;input[i+1]=0x40;}
+    expect(mono.append(std::span{input}.first(1))==1&&mono.mutable_view().empty(),"partial gain hidden");
+    expect(mono.append(std::span{input}.subspan(1))==1919,"complete mono frame");
+    auto ready=mono.mutable_view();
+    expect(mssv_pcm_adjust_volume(ready.data(),ready.size(),0.5f)==0,"gain complete frame");
+    std::array<std::uint8_t,3840> stereo{};
+    std::copy(ready.begin(),ready.end(),stereo.begin());
+    expect(mssv_pcm_mono_to_stereo(stereo.data(),ready.size(),stereo.size())==0,"mono to stereo frame");
+    for(std::size_t i=0;i<stereo.size();i+=4)
+        expect(stereo[i]==0&&stereo[i+1]==0x20&&stereo[i+2]==0&&stereo[i+3]==0x20,"stereo frame exact samples");
+    expect(mono.discard()==1920&&mono.pending()==0,"frame consumed");
+}
 void parallel_cases()
 {
     std::array<bool, 8> results{};
@@ -134,6 +151,7 @@ int main()
         volume_vector_and_tail_cases();
         stereo_cases();
         mixer_cases();
+        frame_processing();
         parallel_cases();
         std::cout << "mssv PCM ABI tests: ok\n";
         return 0;

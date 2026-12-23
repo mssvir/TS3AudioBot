@@ -29,12 +29,12 @@ public:
     struct Delivery { Output status; Poll schedule; };
 
     explicit NativeAudioPipeline(unsigned channels, std::int32_t bitrate) noexcept
-        : frame_bytes_(channels == 1 || channels == 2 ? channels * 1920u : 0u)
+        : frame_(channels)
     {
         mssv_opus_stream* raw = nullptr;
         if (mssv_opus_create(channels, bitrate, &raw) == MSSV_OPUS_NEED_MORE)
             encoder_.reset(raw);
-        failed_ = !encoder_;
+        failed_ = !encoder_ || !frame_.valid();
     }
 
     NativeAudioPipeline(const NativeAudioPipeline&) = delete;
@@ -44,7 +44,7 @@ public:
 
     [[nodiscard]] bool valid() const noexcept { return encoder_ && !failed_; }
     [[nodiscard]] std::size_t queued() const noexcept { return scheduler_.queued(); }
-    [[nodiscard]] std::size_t pending_pcm_bytes() const noexcept { return used_; }
+    [[nodiscard]] std::size_t pending_pcm_bytes() const noexcept { return frame_.pending(); }
 
     [[nodiscard]] bool set_gain(float gain) noexcept
     {
@@ -75,26 +75,24 @@ public:
         while (consumed < input.size()) {
             if (scheduler_.queued() == AudioPacketScheduler::queue_capacity)
                 return {Input::backpressure, consumed};
-            const auto count = std::min(frame_bytes_ - used_, input.size() - consumed);
-            std::copy_n(input.data() + consumed, count, pcm_.data() + used_);
-            consumed += count;
-            used_ += count;
-            if (used_ != frame_bytes_) continue;
-            if (mssv_pcm_adjust_volume(pcm_.data(), static_cast<std::uint32_t>(used_), gain_) != 0) {
+            consumed += frame_.append(input.subspan(consumed));
+            if (!frame_.ready()) continue;
+            auto pcm=frame_.mutable_view();
+            if (mssv_pcm_adjust_volume(pcm.data(), static_cast<std::uint32_t>(pcm.size()), gain_) != 0) {
                 fail();
                 return {Input::failed, consumed};
             }
             std::uint32_t encoded_input = 0, packet_size = 0;
-            const auto result = mssv_opus_push(encoder_.get(), pcm_.data(),
-                static_cast<std::uint32_t>(used_), &encoded_input, encoded_.data(),
+            const auto result = mssv_opus_push(encoder_.get(), pcm.data(),
+                static_cast<std::uint32_t>(pcm.size()), &encoded_input, encoded_.data(),
                 static_cast<std::uint32_t>(encoded_.size()), &packet_size);
-            if (result != MSSV_OPUS_PACKET || encoded_input != used_ ||
+            if (result != MSSV_OPUS_PACKET || encoded_input != pcm.size() ||
                 packet_size == 0 || packet_size > encoded_.size() ||
                 scheduler_.push({encoded_.data(), packet_size}) != AudioPacketScheduler::Push::accepted) {
                 fail();
                 return {Input::failed, consumed};
             }
-            used_ = 0;
+            frame_.reset();
         }
         return {Input::accepted, consumed};
     }
@@ -109,9 +107,7 @@ public:
     {
         if (!valid() || finished_) return 0;
         finished_ = true;
-        const auto dropped = used_;
-        used_ = 0;
-        return dropped;
+        return frame_.discard();
     }
 
     [[nodiscard]] Delivery poll(std::uint64_t now_ns, Packet& out) noexcept
@@ -133,9 +129,9 @@ public:
     [[nodiscard]] bool discontinuity() noexcept
     {
         scheduler_.discontinuity();
-        used_ = 0;
+        frame_.reset();
         finished_ = false;
-        failed_ = !encoder_ || mssv_opus_reset(encoder_.get()) != MSSV_OPUS_NEED_MORE;
+        failed_ = !frame_.valid() || !encoder_ || mssv_opus_reset(encoder_.get()) != MSSV_OPUS_NEED_MORE;
         return !failed_;
     }
 
@@ -149,16 +145,14 @@ private:
     void fail() noexcept
     {
         failed_ = true;
-        used_ = 0;
+        frame_.reset();
         scheduler_.stop();
     }
 
     std::unique_ptr<mssv_opus_stream, decltype(&mssv_opus_destroy)> encoder_{nullptr, mssv_opus_destroy};
     AudioPacketScheduler scheduler_;
-    std::array<std::uint8_t, PcmFrame::maximum_bytes> pcm_{};
+    PcmFrame frame_;
     std::array<std::uint8_t, MSSV_OPUS_PACKET_CAPACITY> encoded_{};
-    std::size_t frame_bytes_;
-    std::size_t used_ = 0;
     float gain_ = 1.0f;
     bool finished_ = false;
     bool failed_ = false;

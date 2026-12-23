@@ -87,6 +87,14 @@ void managed_policy()
     expect(sessions.submit_pull(*a,out.size())&&take(sessions,*a,out).bytes==28672,"single producer remaining bytes");
     expect(std::equal(tail.begin(),tail.begin()+4,out.begin()+28668),"only accepted prefix retained");
     expect(sessions.submit_pull(*b,4)&&take(sessions,*b,out).bytes==4&&std::equal(out.begin(),out.begin()+4,frame(9,-9).begin()),"other session intact");
+    std::array<std::uint8_t,32772> oversized{};
+    oversized[32767]=0x23;oversized[32768]=0x7f;
+    expect(sessions.submit_push(*a,1,oversized),"oversize managed prefix admission");
+    oversized.fill(0);
+    expect(take(sessions,*a).bytes==32768,"bounded copy of oversized prefix");
+    expect(sessions.submit_pull(*a,out.size())&&take(sessions,*a,out).bytes==32768&&out.back()==0x23,"retained prefix copied at admission");
+    expect(sessions.submit_pull(*a,4)&&take(sessions,*a,out).bytes==0,"oversize suffix not queued");
+    expect(!sessions.submit_push(*a,1,std::span{oversized}.first(32771)),"misaligned oversized input rejected");
     expect(sessions.close(*a)&&sessions.close(*b),"managed close");
 }
 void backpressure_and_shutdown()

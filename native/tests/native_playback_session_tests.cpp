@@ -100,6 +100,8 @@ int main()
         Player player(1, 32000);
         exercise(player, "head -c 3841 /dev/zero", true, 2, 1, epoch);
         exercise(player, "exit 7", false, 0, 0, epoch);
+        Player stereo(2, 32000);
+        exercise(stereo, "head -c 7683 /dev/zero", true, 2, 3, epoch);
         const char* args[] = {"30"};
         expect(player.start("/bin/sleep", args, 1).status == MSSV_SESSION_STARTED, "long decoder");
         expect(player.stop(100, 1000) == 0 && mssv_session_active_count() == 0, "explicit cancellation");

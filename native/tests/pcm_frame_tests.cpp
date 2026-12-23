@@ -23,7 +23,7 @@ void exercise(unsigned channels)
     }
     std::size_t offset = 0;
     for (std::size_t n = 0; n < 3; ++n) {
-        expect(frame.view().empty(), "partial frame hidden");
+        expect(frame.view().empty() && frame.mutable_view().empty(), "partial frame hidden");
         expect(frame.append(std::span<const std::uint8_t>{input}.subspan(offset, 1)) == 1, "odd fragment");
         ++offset;
         expect(frame.pending() == 1 && !frame.ready(), "partial state");
@@ -36,10 +36,14 @@ void exercise(unsigned channels)
         expect(frame.pending() == 0 && frame.view().empty(), "clear");
     }
     expect(frame.append(std::span<const std::uint8_t>{input}.subspan(offset)) == 17, "tail retained");
-    frame.reset();
+    expect(frame.discard()==17 && frame.discard()==0, "explicit discarded tail count");
     expect(frame.pending() == 0 && frame.view().empty(), "discontinuity drops tail");
     expect(frame.append(std::span<const std::uint8_t>{input}.first(size)) == size, "reuse");
     expect(std::equal(frame.view().begin(), frame.view().end(), input.begin()), "no stale audio");
+    auto ready=frame.mutable_view();
+    expect(ready.size()==size, "complete processing view");
+    ready.back()=0x5a;
+    expect(frame.view().back()==0x5a && frame.discard()==size && frame.mutable_view().empty(), "in-place processing and exact discard");
 }
 }
 

@@ -54,6 +54,21 @@ void compatibility()
     expect(mixer.size()==0&&mixer.read(out,4,4)==0,"reset clears state");
     expect(mixer.write(0,a).status==Input::invalid&&mixer.write(1,{}).status==Input::invalid,"invalid write");
 }
+void wrapped_partial_prefix()
+{
+    Mix mixer;
+    std::array<std::uint8_t,Mix::sender_bytes> initial{};
+    initial.fill(0x11);
+    expect(mixer.write(1,initial).accepted_bytes==initial.size(),"fill");
+    std::array<std::uint8_t,Mix::sender_bytes> out{};
+    expect(mixer.read(out,0,8)==8,"release eight bytes");
+    std::array<std::uint8_t,12> tail{1,2,3,4,5,6,7,8,9,10,11,12};
+    expect(mixer.write(1,tail).accepted_bytes==8,"wrapped partial write");
+    expect(mixer.read(out,0,out.size())==out.size(),"read full wrapped ring");
+    expect(std::all_of(out.begin(),out.end()-8,[](auto x){return x==0x11;})&&
+        std::equal(tail.begin(),tail.begin()+8,out.end()-8),"wrapped prefix exact order");
+    expect(mixer.read(out,0,4)==0,"suffix not silently admitted");
+}
 void oversized_prefix()
 {
     Mix mixer;
@@ -66,6 +81,6 @@ void oversized_prefix()
 }
 int main()
 {
-    try{compatibility();oversized_prefix();std::cout<<"PCM managed mixdown policy tests: ok\n";return 0;}
+    try{compatibility();wrapped_partial_prefix();oversized_prefix();std::cout<<"PCM managed mixdown policy tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

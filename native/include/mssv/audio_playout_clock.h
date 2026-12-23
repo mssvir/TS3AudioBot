@@ -27,7 +27,7 @@ public:
         if (!observe(now)) return false;
         position_ = position;
         remote_end_ = now;
-        running_ = true;
+        started_ = running_ = true;
         return true;
     }
 
@@ -48,7 +48,7 @@ public:
     // and does not count the time spent paused as audio.
     [[nodiscard]] bool pause(std::uint64_t now) noexcept
     {
-        if (!observe(now)) return false;
+        if (!started_ || !observe(now)) return false;
         running_ = false;
         remote_end_ = now;
         return true;
@@ -56,7 +56,7 @@ public:
 
     [[nodiscard]] bool resume(std::uint64_t now) noexcept
     {
-        if (!observe(now)) return false;
+        if (!started_ || !observe(now)) return false;
         if (!running_) {
             remote_end_ = now;
             running_ = true;
@@ -83,7 +83,7 @@ private:
     }
 
     std::uint64_t position_ = 0, remote_end_ = 0, last_ = 0;
-    bool seen_ = false, running_ = false;
+    bool seen_ = false, started_ = false, running_ = false;
 };
 } // namespace mssv
 #endif

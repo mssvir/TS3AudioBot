@@ -69,9 +69,13 @@ public:
         std::span<const std::uint8_t> pcm)
     {
         auto* s=find(token);
-        if(!s||s->state!=State::idle||!sender||!valid_size(pcm.size()))return false;
-        std::copy(pcm.begin(),pcm.end(),s->buffer.begin());
-        s->sender=sender;s->bytes=pcm.size();s->pull=false;
+        if(!s||s->state!=State::idle||!sender||pcm.empty()||pcm.size()%4)return false;
+        if constexpr(!ManagedPolicy)if(!valid_size(pcm.size()))return false;
+        // The managed policy may accept a prefix of oversized aligned
+        // input. Copy at most our bounded staging buffer, never the suffix.
+        const auto bytes=std::min(pcm.size(),s->buffer.size());
+        std::copy_n(pcm.begin(),bytes,s->buffer.begin());
+        s->sender=sender;s->bytes=bytes;s->pull=false;
         return submit(*s);
     }
     // Requested length is a whole number of stereo LE16 frames.

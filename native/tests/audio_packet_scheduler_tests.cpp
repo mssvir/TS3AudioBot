@@ -107,6 +107,17 @@ void discontinuity_and_invalid_time()
     expect(s.poll(13 * ms, out).action == Action::packet && out.size == full.size() && out.bytes == full, "maximum packet exact");
 }
 
+void deadline_boundary()
+{
+    Scheduler s;
+    Scheduler::Packet out;
+    constexpr auto max=std::numeric_limits<std::uint64_t>::max();
+    s.resume();push(s,1);push(s,2);
+    expect(take(s,out,max-Scheduler::period_ns,1).deadline_ns==max,"last representable deadline");
+    expect(s.poll(max,out).action==Action::invalid_time&&out.size==0&&s.queued()==1,"overflow preserves pending packet");
+    expect(s.poll(max-Scheduler::period_ns,out).action==Action::wait_deadline&&s.queued()==1,"rejected time not committed");
+    s.stop();expect(s.queued()==0,"terminal reset");
+}
 void independent_streams_and_long_timeline()
 {
     Scheduler a, b;
@@ -132,6 +143,7 @@ int main()
         queue_and_pause();
         timing_and_underrun();
         discontinuity_and_invalid_time();
+        deadline_boundary();
         independent_streams_and_long_timeline();
         std::cout << "mssv audio packet scheduler tests: ok\n";
         return 0;

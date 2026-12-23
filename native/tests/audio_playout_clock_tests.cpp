@@ -46,6 +46,13 @@ void playback()
     expect(!clock.start(101*p) && !clock.pause(101*p) && !clock.accepted(101*p) && !clock.snapshot(101*p), "reject backward time");
     expect(clock.snapshot(102*p)->position_ns==3*p, "backward time does not change state");
 }
+void initial_lifecycle()
+{
+    AudioPlayoutClock clock;
+    expect(!clock.resume(100)&&!clock.pause(100)&&!clock.accepted(100),"explicit start required");
+    expect(clock.start(1,7)&&clock.accepted(1),"rejected controls do not advance time domain");
+    expect(clock.pause(2)&&clock.resume(3)&&clock.accepted(3),"started lifecycle resumes");
+}
 void bounded()
 {
     AudioPlayoutClock clock;
@@ -59,6 +66,6 @@ void bounded()
 }
 int main()
 {
-    try { playback(); bounded(); std::cout << "audio playout clock tests: ok\n"; return 0; }
+    try { playback(); initial_lifecycle(); bounded(); std::cout << "audio playout clock tests: ok\n"; return 0; }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

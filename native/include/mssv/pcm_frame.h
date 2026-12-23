@@ -42,9 +42,20 @@ public:
                        : std::span<const std::uint8_t>{};
     }
 
+    // Serialized processing stage may modify only a complete frame.
+    [[nodiscard]] std::span<std::uint8_t> mutable_view() noexcept
+    {
+        return ready() ? std::span<std::uint8_t>{bytes_.data(), frame_bytes_}
+                       : std::span<std::uint8_t>{};
+    }
+
     // Drop a complete frame after successful encoding, or partial audio on
     // an explicit discontinuity. Old bytes are never exposed via view().
     void reset() noexcept { used_ = 0; }
+    [[nodiscard]] std::size_t discard() noexcept
+    {
+        const auto count=used_;reset();return count;
+    }
 
 private:
     std::array<std::uint8_t, maximum_bytes> bytes_{};
