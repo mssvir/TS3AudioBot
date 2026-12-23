@@ -13,7 +13,6 @@ namespace TS3ABotUnitTests
 {
 	[TestFixture]
 	[Category("ResourceBenchmark")]
-	[Explicit("Run only in the isolated pinned Opus benchmark environment")]
 	public class NativeOpusBoundaryBenchmark
 	{
 		private const int WarmupFrames = 8;
@@ -163,6 +162,10 @@ namespace TS3ABotUnitTests
 		[TestCase(Codec.OpusMusic, 8)]
 		public void MatchedBoundarySamples(Codec codec, int fragmentMode)
 		{
+			// NUnit Adapter 3.17 does not select an Explicit fixture with the
+			// existing VSTest class filter. Keep opt-in via the process gate.
+			if (Environment.GetEnvironmentVariable("MSSV_BENCH_OPUS_BOUNDARY") != "1")
+				Assert.Ignore("Explicit isolated Opus benchmark opt-in required");
 			Assert.IsTrue(RuntimeInformation.IsOSPlatform(OSPlatform.Linux) && BitConverter.IsLittleEndian);
 			Assert.AreEqual("1", Environment.GetEnvironmentVariable("MSSV_TEST_NATIVE_SESSION"));
 			Assert.AreEqual("1", Environment.GetEnvironmentVariable("MSSV_TEST_NATIVE_OPUS"));
