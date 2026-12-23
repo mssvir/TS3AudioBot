@@ -41,7 +41,7 @@ namespace TS3AudioBot.Audio
 
 		private static LoadedImage Load()
 		{
-			bool service = FfmpegProcessFactory.ConfiguredMode == FfmpegProcessMode.NativeCanary || NativePcmGain.IsNativeRequested;
+			bool service = FfmpegProcessFactory.ConfiguredMode == FfmpegProcessMode.NativeCanary || NativePcmGain.IsNativeRequested || NativeOpusEncoder.IsNativeRequested;
 			var file = OpenVerified(
 				System.Environment.GetEnvironmentVariable(service ? ServicePathVariable : PathVariable),
 				System.Environment.GetEnvironmentVariable(service ? ServiceDigestVariable : DigestVariable),

@@ -41,7 +41,7 @@ namespace TS3AudioBot.Audio
 			StallCheckPipe = new StallCheckPipe();
 			VolumePipe = NativePcmGain.CreatePipe();
 			Volume = config.Audio.Volume.Default;
-			EncoderPipe = new EncoderPipe(SendCodec) { Bitrate = ScaleBitrate(config.Audio.Bitrate) };
+			EncoderPipe = NativeOpusEncoder.CreatePipe(SendCodec, ScaleBitrate(config.Audio.Bitrate));
 			TimePipe = new PreciseTimedPipe(EncoderPipe, id) { ReadBufferSize = EncoderPipe.PacketSize };
 			MergePipe = new PassiveMergePipe();
 

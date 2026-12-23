@@ -12,6 +12,13 @@ using TSLib.Audio.Opus;
 
 namespace TSLib.Audio
 {
+	/// <summary>Owned, serially used Opus stream; returns zero until a packet is ready.</summary>
+	public interface IOpusPacketStream : IDisposable
+	{
+		int Bitrate { get; set; }
+		int Push(ReadOnlySpan<byte> input, Span<byte> output, out int consumed);
+	}
+
 	public class EncoderPipe : IAudioPipe, IDisposable, ISampleInfo
 	{
 		public bool Active => OutStream?.Active ?? false;
@@ -23,10 +30,16 @@ namespace TSLib.Audio
 		public int BitsPerSample { get; }
 
 		public int PacketSize { get; }
-		public int Bitrate { get => opusEncoder.Bitrate; set => opusEncoder.Bitrate = value; }
+		public int Bitrate
+		{
+			get => nativeStream != null ? nativeStream.Bitrate : opusEncoder!.Bitrate;
+			set { if (nativeStream != null) nativeStream.Bitrate = value; else opusEncoder!.Bitrate = value; }
+		}
 
 		// opus
-		private readonly OpusEncoder opusEncoder;
+		private readonly OpusEncoder? opusEncoder;
+		private readonly IOpusPacketStream? nativeStream;
+		private const int NativeInputLimit = 1024 * 1024;
 
 		private const int SegmentFrames = 960;
 		// todo add upper limit to buffer size and drop everying over
@@ -75,10 +88,42 @@ namespace TSLib.Audio
 			PacketSize = opusEncoder.FrameByteCount(SegmentFrames);
 		}
 
+		/// <summary>Transfers ownership of the supplied 48 kHz, LE16 packet stream.</summary>
+		public EncoderPipe(Codec codec, IOpusPacketStream stream)
+		{
+			if (codec != Codec.OpusVoice && codec != Codec.OpusMusic)
+				throw new ArgumentOutOfRangeException(nameof(codec));
+			nativeStream = stream ?? throw new ArgumentNullException(nameof(stream));
+			Codec = codec;
+			SampleRate = 48000;
+			Channels = codec == Codec.OpusVoice ? 1 : 2;
+			BitsPerSample = 16;
+			PacketSize = SegmentFrames * Channels * sizeof(short);
+		}
+
 		public void Write(Span<byte> data, Meta? meta)
 		{
 			if (OutStream is null)
 				return;
+
+			if (nativeStream != null)
+			{
+				while (!data.IsEmpty)
+				{
+					var input = data.Slice(0, Math.Min(data.Length, NativeInputLimit));
+					int size = nativeStream.Push(input, encodedBuffer, out int consumed);
+					if (consumed <= 0 || consumed > input.Length || size < 0 || size > encodedBuffer.Length)
+						throw new InvalidOperationException("Invalid Opus packet stream result");
+					data = data.Slice(consumed);
+					if (size != 0)
+					{
+						meta ??= new Meta();
+						meta.Codec = Codec;
+						OutStream?.Write(encodedBuffer.AsSpan(0, size), meta);
+					}
+				}
+				return;
+			}
 
 			int newSoundBufferLength = data.Length + notEncodedLength;
 			if (newSoundBufferLength > notEncodedBuffer.Length)
@@ -97,7 +142,7 @@ namespace TSLib.Audio
 
 			for (int i = 0; i < segmentCount; i++)
 			{
-				var encodedData = opusEncoder.Encode(soundBuffer.Slice(i * PacketSize, PacketSize), PacketSize, encodedBuffer);
+				var encodedData = opusEncoder!.Encode(soundBuffer.Slice(i * PacketSize, PacketSize), PacketSize, encodedBuffer);
 				meta ??= new Meta();
 				meta.Codec = Codec; // TODO copy ?
 				OutStream?.Write(encodedData, meta);
@@ -113,6 +158,7 @@ namespace TSLib.Audio
 
 		public void Dispose()
 		{
+			nativeStream?.Dispose();
 			opusEncoder?.Dispose();
 		}
 	}

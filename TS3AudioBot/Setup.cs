@@ -31,6 +31,7 @@ namespace TS3AudioBot
 		public const int ExitCodeMalformedArguments = 1;
 		public const int ExitCodeLibopusLoadError = 2;
 		public const int ExitCodePcmGainBackendError = 4;
+		public const int ExitCodeOpusEncoderBackendError = 5;
 		public const int ExitCodeFfmpegBackendError = 3;
 
 		public static int Main(string[] args)
@@ -104,7 +105,25 @@ namespace TS3AudioBot
 				return ExitCodeOk;
 			}
 
+			bool nativeOpusEncoder;
+			try
+			{
+				nativeOpusEncoder = Audio.NativeOpusEncoder.PreflightConfigured();
+			}
+			catch (Exception)
+			{
+				Console.Error.WriteLine("Opus encoder backend preflight failed");
+				return ExitCodeOpusEncoderBackendError;
+			}
+			if (setup.ProbeOpusEncoder)
+			{
+				Console.WriteLine(nativeOpusEncoder ? "OPUS_ENCODER_PROBE_PASS backend=native" : "OPUS_ENCODER_PROBE_PASS backend=managed");
+				return ExitCodeOk;
+			}
+
 			SetupLog();
+			if (nativeOpusEncoder)
+				Log.Info("Opus encoder backend: native");
 			if (nativePcmGain)
 				Log.Info("PCM gain backend: native");
 			Log.Info("FFmpeg process backend: {0}", ffmpegMode == Audio.FfmpegProcessMode.Managed ? "managed" : "native");
@@ -203,6 +222,9 @@ namespace TS3AudioBot
 
 		[Option("probe-pcm-gain", HelpText = "Check the configured PCM gain backend without starting a bot.")]
 		public bool ProbePcmGain { get; set; }
+
+		[Option("probe-opus-encoder", HelpText = "Check the configured Opus encoder backend without starting a bot.")]
+		public bool ProbeOpusEncoder { get; set; }
 
 		// -i --interactive, minimal ui/console tool to execute basic stuff like
 		// create bot, excute commands

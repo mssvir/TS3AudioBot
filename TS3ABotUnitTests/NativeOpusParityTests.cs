@@ -243,6 +243,68 @@ namespace TS3ABotUnitTests
 			finally { destroy(stream); }
 		}
 
+
+		[TestCase(Codec.OpusVoice, 16384, 24000)]
+		[TestCase(Codec.OpusMusic, 32768, 64000)]
+		public void NativePlayerEncoderPipeMatchesManaged(Codec codec, int initialBitrate, int nextBitrate)
+		{
+			using var managed = new EncoderPipe(codec) { Bitrate = initialBitrate };
+			using var native = NativeOpusEncoder.CreateNativePipe(codec, initialBitrate);
+			Assert.AreEqual(managed.PacketSize, native.PacketSize);
+			Assert.AreEqual(managed.SampleRate, native.SampleRate);
+			Assert.AreEqual(managed.Channels, native.Channels);
+			Assert.AreEqual(managed.BitsPerSample, native.BitsPerSample);
+			Assert.AreEqual(managed.Bitrate, native.Bitrate);
+			int frame = managed.PacketSize;
+			var pcm = new byte[5 * frame];
+			new Random(7819).NextBytes(pcm);
+			// A disconnected pipe must not consume input.
+			managed.Write(pcm.AsSpan(0, 7), null);
+			native.Write(pcm.AsSpan(0, 7), null);
+			var expected = new PacketCapture();
+			var actual = new PacketCapture();
+			managed.OutStream = expected;
+			native.OutStream = actual;
+			int offset = 0;
+			foreach (int length in new[] { 1, frame - 2, frame + 7, 17, 2 * frame, frame - 23 })
+			{
+				if (offset == frame - 1)
+				{
+					managed.Bitrate = nextBitrate;
+					native.Bitrate = nextBitrate;
+					Assert.AreEqual(managed.Bitrate, native.Bitrate);
+				}
+				var meta = new Meta { Out = new MetaOut { SendMode = TargetSendMode.Voice } };
+				int before = expected.Packets.Count;
+				managed.Write(pcm.AsSpan(offset, length), meta);
+				native.Write(pcm.AsSpan(offset, length), meta);
+				offset += length;
+				Assert.AreEqual(offset / frame, actual.Packets.Count);
+				Assert.AreEqual(expected.Packets.Count, actual.Packets.Count);
+				for (int i = before; i < actual.Packets.Count; i++)
+				{
+					CollectionAssert.AreEqual(expected.Packets[i], actual.Packets[i]);
+					Assert.AreSame(meta, actual.Metadata[i]);
+					Assert.AreEqual(codec, actual.Metadata[i].Codec);
+				}
+			}
+			Assert.AreEqual(pcm.Length, offset);
+			Assert.AreEqual(5, actual.Packets.Count);
+			Assert.Throws<ArgumentOutOfRangeException>(() => native.Bitrate = 999);
+			Assert.AreEqual(nextBitrate, native.Bitrate);
+		}
+
+		[Test]
+		public void NativePlayerEncoderPipeDisposeIsIdempotent()
+		{
+			var native = NativeOpusEncoder.CreateNativePipe(Codec.OpusMusic, 32768);
+			native.OutStream = new PacketCapture();
+			native.Dispose();
+			native.Dispose();
+			Assert.Throws<ObjectDisposedException>(() => native.Write(new byte[3840], null));
+			Assert.Throws<ObjectDisposedException>(() => native.Bitrate = 32000);
+		}
+
 		[Test]
 		public void ManagedOutputCapacityAndInputLengthAreBounded()
 		{
