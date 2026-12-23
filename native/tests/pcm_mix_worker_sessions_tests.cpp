@@ -18,7 +18,8 @@ constexpr Frame frame(std::int16_t l,std::int16_t r)
     return {static_cast<std::uint8_t>(a),static_cast<std::uint8_t>(a>>8),
         static_cast<std::uint8_t>(b),static_cast<std::uint8_t>(b>>8)};
 }
-Sessions::Result take(Sessions& sessions,Sessions::Token token,std::span<std::uint8_t> out={})
+template<class S>
+typename S::Result take(S& sessions,typename S::Token token,std::span<std::uint8_t> out={})
 {
     const auto until=std::chrono::steady_clock::now()+3s;
     do{
@@ -64,6 +65,30 @@ void isolation()
     expect(sessions.submit_pull(*c,4)&&take(sessions,*c,out).bytes==0,"reuse clears PCM");
     expect(sessions.close(*c)&&sessions.close(*b),"close both");
 }
+void managed_policy()
+{
+    using Managed=mssv::PcmMixWorkerSessions<2,2,8192,2,true>;
+    using State=Managed::Status;
+    Managed sessions;
+    const auto a=sessions.begin(),b=sessions.begin();
+    expect(a&&b,"managed sessions");
+    std::array<std::uint8_t,32764> initial{};
+    expect(sessions.submit_push(*a,1,initial)&&take(sessions,*a).bytes==initial.size(),"managed fill");
+    std::array<std::uint8_t,8> tail{1,2,3,4,5,6,7,8};
+    expect(sessions.submit_push(*a,1,tail),"managed tail admission");
+    expect(!sessions.remove_sender(*a,1),"departure blocked during outstanding operation");
+    const auto partial=take(sessions,*a);
+    expect(partial.status==State::accepted&&partial.bytes==4,"exact partial acceptance");
+    expect(sessions.submit_push(*a,2,frame(7,-7))&&take(sessions,*a).status==State::accepted,"second sender");
+    expect(sessions.submit_push(*b,1,frame(9,-9))&&take(sessions,*b).status==State::accepted,"independent session");
+    std::array<std::uint8_t,32768> out{};
+    expect(sessions.submit_pull(*a,8192)&&take(sessions,*a,out).bytes==4096,"multi-producer read cap");
+    expect(sessions.remove_sender(*a,2)&&!sessions.remove_sender(*a,2),"serialized departure");
+    expect(sessions.submit_pull(*a,out.size())&&take(sessions,*a,out).bytes==28672,"single producer remaining bytes");
+    expect(std::equal(tail.begin(),tail.begin()+4,out.begin()+28668),"only accepted prefix retained");
+    expect(sessions.submit_pull(*b,4)&&take(sessions,*b,out).bytes==4&&std::equal(out.begin(),out.begin()+4,frame(9,-9).begin()),"other session intact");
+    expect(sessions.close(*a)&&sessions.close(*b),"managed close");
+}
 void backpressure_and_shutdown()
 {
     Sessions sessions;
@@ -82,6 +107,6 @@ void backpressure_and_shutdown()
 }
 int main()
 {
-    try{isolation();backpressure_and_shutdown();std::cout<<"PCM mix worker sessions tests: ok\n";return 0;}
+    try{isolation();backpressure_and_shutdown();managed_policy();std::cout<<"PCM mix worker sessions tests: ok\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

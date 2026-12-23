@@ -3,6 +3,7 @@
 #define MSSV_PCM_MIX_WORKER_SESSIONS_H
 
 #include "mssv/pcm_client_mixer.h"
+#include "mssv/pcm_managed_mixdown.h"
 #include "mssv/shared_worker_pool.h"
 #include <algorithm>
 #include <array>
@@ -10,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <type_traits>
 
 namespace mssv {
 // Owner-serialized, bounded PCM work across independent sessions. Each
@@ -19,11 +21,13 @@ namespace mssv {
 // Audio is copied at admission; callers retain no borrowed PCM pointers.
 // This is an opt-in PCM boundary, not a network receive loop or jitter buffer.
 template<std::size_t Sessions=8,std::size_t Senders=8,
-         std::size_t Frames=8192,std::size_t Workers=2>
+         std::size_t Frames=8192,std::size_t Workers=2,bool ManagedPolicy=false>
 class PcmMixWorkerSessions final {
     static_assert(Sessions>0&&Sessions<=32&&Workers>0&&Workers<=Sessions);
 public:
-    using Mixer=PcmClientMixer<Senders,Frames>;
+    // The managed policy is opt-in and has a fixed sender buffer size.
+    static_assert(!ManagedPolicy||Frames==PcmManagedMixdown<Senders>::sender_bytes/4);
+    using Mixer=std::conditional_t<ManagedPolicy,PcmManagedMixdown<Senders>,PcmClientMixer<Senders,Frames>>;
     struct Token {
         std::size_t slot=Sessions;
         std::uint64_t generation=0;
@@ -54,6 +58,12 @@ public:
         if(!s||s->state!=State::idle)return false;
         s->mixer.reset();s->generation=0;
         return true;
+    }
+    // A departure is owner-serialized and must not race pending/ready work.
+    [[nodiscard]] bool remove_sender(Token token,std::uint16_t sender) noexcept
+    {
+        auto* s=find(token);
+        return s&&s->state==State::idle&&sender&&s->mixer.remove(sender);
     }
     [[nodiscard]] bool submit_push(Token token,std::uint16_t sender,
         std::span<const std::uint8_t> pcm)
@@ -134,14 +144,28 @@ private:
         auto& s=*static_cast<Slot*>(ptr);
         if(stop.stop_requested()){s.result={Status::cancelled,0};return;}
         if(s.pull){
-            const auto bytes=s.mixer.pull(std::span{s.buffer}.first(s.bytes));
+            const auto bytes=[&]() {
+                if constexpr(ManagedPolicy)return s.mixer.read(s.buffer,0,s.bytes);
+                else return s.mixer.pull(std::span{s.buffer}.first(s.bytes));
+            }();
             s.result=bytes?Result{Status::pulled,*bytes}:Result{Status::invalid,0};
             return;
         }
         using Input=typename Mixer::Input;
-        const auto result=s.mixer.push(s.sender,std::span{s.buffer}.first(s.bytes));
+        const auto input=std::span{s.buffer}.first(s.bytes);
+        std::size_t accepted=0;
+        const auto result=[&]() {
+            if constexpr(ManagedPolicy){
+                const auto written=s.mixer.write(s.sender,input);
+                accepted=written.accepted_bytes;return written.status;
+            }else{
+                const auto status=s.mixer.push(s.sender,input);
+                if(status==Input::accepted)accepted=s.bytes;
+                return status;
+            }
+        }();
         switch(result){
-        case Input::accepted:s.result={Status::accepted,s.bytes};break;
+        case Input::accepted:s.result={Status::accepted,accepted};break;
         case Input::invalid:s.result={Status::invalid,0};break;
         case Input::capacity:s.result={Status::capacity,0};break;
         case Input::full:s.result={Status::full,0};break;
