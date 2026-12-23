@@ -306,6 +306,70 @@ namespace TS3ABotUnitTests
 		}
 
 		[Test]
+		public void NativeDecoderPipeMatchesManagedAcrossSendersAndCodecSwitch()
+		{
+			using var managed = new DecoderPipe();
+			using var native = NativeOpusDecoder.CreateNativePipe();
+			var expected = new PacketCapture();
+			var actual = new PacketCapture();
+			managed.OutStream = expected;
+			native.OutStream = actual;
+			using var voiceA = OpusEncoder.Create(48000, 1, Application.Voip);
+			using var voiceB = OpusEncoder.Create(48000, 1, Application.Voip);
+			using var music = OpusEncoder.Create(48000, 2, Application.Audio);
+			var random = new Random(7921);
+			void Push(Codec codec, ushort sender, OpusEncoder encoder, bool empty = false)
+			{
+				var pcm = new byte[codec == Codec.OpusVoice ? 1920 : 3840];
+				random.NextBytes(pcm);
+				var packet = empty ? Array.Empty<byte>() : encoder.Encode(pcm, pcm.Length, new byte[1275]).ToArray();
+				var meta = new Meta { Codec = codec, In = new MetaIn { Sender = new ClientId(sender), Whisper = sender == 2 } };
+				managed.Write(packet, meta);
+				native.Write(packet, meta);
+				Assert.AreEqual(expected.Packets.Count, actual.Packets.Count);
+				CollectionAssert.AreEqual(expected.Packets[expected.Packets.Count - 1], actual.Packets[actual.Packets.Count - 1]);
+				Assert.AreSame(meta, actual.Metadata[actual.Metadata.Count - 1]);
+				Assert.AreEqual(empty ? 0 : 3840, actual.Packets[actual.Packets.Count - 1].Length);
+			}
+			for (int i = 0; i < 12; i++)
+			{
+				Push(Codec.OpusVoice, 1, voiceA);
+				Push(Codec.OpusVoice, 2, voiceB);
+			}
+			Push(Codec.OpusMusic, 1, music);
+			Push(Codec.OpusVoice, 2, voiceB);
+			Push(Codec.OpusVoice, 1, voiceA);
+			Push(Codec.OpusVoice, 1, voiceA, true);
+			Push(Codec.OpusMusic, 1, music, true);
+			Assert.AreEqual(29, actual.Packets.Count);
+		}
+
+		[Test]
+		public void NativeDecoderPipeRejectsOversizeAndRecoversWithFreshState()
+		{
+			using var native = NativeOpusDecoder.CreateNativePipe();
+			using var managed = new DecoderPipe();
+			var actual = new PacketCapture();
+			var expected = new PacketCapture();
+			native.OutStream = actual;
+			managed.OutStream = expected;
+			var meta = new Meta { Codec = Codec.OpusMusic, In = new MetaIn { Sender = new ClientId(1) } };
+			Assert.Throws<ArgumentException>(() => native.Write(new byte[4097], meta));
+			Assert.AreEqual(0, actual.Packets.Count);
+			using var encoder = OpusEncoder.Create(48000, 2, Application.Audio);
+			var pcm = new byte[3840];
+			new Random(392).NextBytes(pcm);
+			var packet = encoder.Encode(pcm, pcm.Length, new byte[1275]).ToArray();
+			managed.Write(packet, meta);
+			native.Write(packet, meta);
+			Assert.AreEqual(1, actual.Packets.Count);
+			CollectionAssert.AreEqual(expected.Packets[0], actual.Packets[0]);
+			native.Dispose();
+			native.Dispose();
+			Assert.Throws<ObjectDisposedException>(() => native.Write(packet, meta));
+		}
+
+		[Test]
 		public void ManagedOutputCapacityAndInputLengthAreBounded()
 		{
 			using var encoder = OpusEncoder.Create(48000, 2, Application.Audio);
