@@ -18,6 +18,17 @@ This is a open-source TeamSpeak3 bot, playing music and much more.
 [paypal-badge]: https://img.shields.io/badge/Paypal-Donate!-00457C.svg?logo=paypal&style=flat-square
 [paypal-link]: https://paypal.me/Splamy
 
+## MSSV development status
+
+This fork maintains separate source lines for the legacy default branch and the production-compatible .NET 6 / LiteDB 5 Hybrid work. The latter is not a drop-in update of the legacy .NET Core 3.1 branch.
+
+- [Hybrid source and integration history](https://github.com/mssvir/TS3AudioBot/tree/mssv/prod-native-session-port) — opt-in native FFmpeg sessions and PCM gain bridge; latest qualified PCM source [9743d15](https://github.com/mssvir/TS3AudioBot/commit/9743d15f5de5133bfa247bd7535cd79d8b2f4f8c).
+- [Native development continuation](https://github.com/mssvir/TS3AudioBot/tree/mssv/native-fragment-continuation-20261218) — experimental incremental C++ work; not a standalone production release.
+- [Compatibility baseline](https://github.com/mssvir/TS3AudioBot/tree/mssv/prod-baseline-377f3b7e) — retained separately to preserve compatibility history.
+- [Integration review](https://github.com/mssvir/TS3AudioBot/pull/18) — source integration remains under review.
+
+**2026-12-23:** Native PCM gain has passed isolated algorithm parity and both managed/native host preflight checks. The subsequent live activation did not pass executable-identity verification; live acceptance and recovery verification remain pending. No new stable release or whole-service performance improvement is claimed. Build and test execution follows the fork's authorized isolated self-hosted CI policy. The upstream download links below are not downloads of the MSSV Hybrid candidate.
+
 ## Features
 * Play Youtube and Soundcloud songs as well as stream Twitch (extensible with plugins)
 * Song history
