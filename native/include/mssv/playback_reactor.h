@@ -3,6 +3,7 @@
 #define MSSV_PLAYBACK_REACTOR_H
 
 #include "mssv/native_playback_session.h"
+#include "mssv/audio_playout_clock.h"
 #include <array>
 #include <cerrno>
 #include <cstddef>
@@ -59,7 +60,9 @@ public:
     PlaybackReactor(PlaybackReactor&&) = delete;
     PlaybackReactor& operator=(PlaybackReactor&&) = delete;
 
-    [[nodiscard]] std::optional<Token> attach(Player& player, AudioPacketSink& sink) noexcept
+    // Position is the accepted-audio offset for this new attachment (e.g. seek).
+    [[nodiscard]] std::optional<Token> attach(Player& player, AudioPacketSink& sink,
+                                               std::uint64_t position_ns = 0) noexcept
     {
         for (const auto& slot : slots_)
             if (slot.player == &player) return std::nullopt;
@@ -71,6 +74,7 @@ public:
             slot.player = &player;
             slot.sink = &sink;
             slot.generation = ++generation_;
+            (void)slot.clock.start(last_now_, position_ns);
             slot.interest.state = State::active;
             slot.interest.immediate = true;
             return Token{i, slot.generation};
@@ -96,6 +100,7 @@ public:
         slot->player->pause();
         slot->interest = Interest{};
         slot->interest.state = State::paused;
+        (void)slot->clock.pause(last_now_);
         return true;
     }
 
@@ -104,6 +109,7 @@ public:
         auto* slot = find(token);
         if (!slot || slot->interest.state != State::paused) return false;
         slot->player->resume();
+        (void)slot->clock.resume(last_now_);
         slot->interest = Interest{};
         slot->interest.state = State::active;
         slot->interest.immediate = true;
@@ -137,6 +143,18 @@ public:
         const auto* slot = find(token);
         if (!slot) return std::nullopt;
         return Outcome{slot->interest.state, slot->error, slot->last};
+    }
+
+    // Read-only observation at the most recent run_ready time. It does not
+    // advance the reactor clock or make new readiness decisions. A sink
+    // may accept by staging, so buffered_ns is a logical estimate, not
+    // a measurement of remote playback or UDP delivery.
+    [[nodiscard]] std::optional<AudioPlayoutClock::Snapshot> playout(Token token) const noexcept
+    {
+        const auto* slot = find(token);
+        if (!slot) return std::nullopt;
+        auto clock = slot->clock;
+        return clock.snapshot(last_now_);
     }
 
     [[nodiscard]] bool notify_readable(Token token, int fd) noexcept
@@ -195,9 +213,18 @@ public:
             slot.interest.state = State::active;
             using Action = typename Player::Action;
             switch (slot.last.action) {
-            case Action::idle: slot.interest.state = State::idle; break;
-            case Action::paused: slot.interest.state = State::paused; break;
-            case Action::completed: slot.interest.state = State::completed; break;
+            case Action::idle:
+                slot.interest.state = State::idle;
+                (void)slot.clock.pause(now_ns);
+                break;
+            case Action::paused:
+                slot.interest.state = State::paused;
+                (void)slot.clock.pause(now_ns);
+                break;
+            case Action::completed:
+                slot.interest.state = State::completed;
+                (void)slot.clock.pause(now_ns);
+                break;
             case Action::failed: fail(slot, slot.last.error); break;
             case Action::invalid_time: fail(slot, EINVAL); break;
             case Action::wait:
@@ -224,6 +251,7 @@ private:
         typename Player::Packet held{};
         typename Player::Step last{};
         Interest interest{};
+        AudioPlayoutClock clock{};
         int error = 0;
     };
 
@@ -251,20 +279,29 @@ private:
         slot.interest.read_fd = slot.last.read_fd;
         slot.interest.deadline_ns = slot.last.deadline_ns;
     }
-    static void fail(Slot& slot, int error) noexcept
+    void fail(Slot& slot, int error) noexcept
     {
         slot.player->pause();
+        (void)slot.clock.pause(last_now_);
         slot.held.size = 0;
         slot.interest = Interest{};
         slot.interest.state = State::failed;
         slot.error = error != 0 ? error : EIO;
     }
-    static void deliver(Slot& slot, std::uint64_t now_ns, bool retry) noexcept
+    void deliver(Slot& slot, std::uint64_t now_ns, bool retry) noexcept
     {
+        // Preflight on a copy: an unrepresentable position must fail before
+        // the irreversible sink call. Commit only on full acceptance.
+        auto next_clock = slot.clock;
+        if (!next_clock.accepted(now_ns)) {
+            fail(slot, EOVERFLOW);
+            return;
+        }
         const auto old_timeout = slot.interest.state == State::blocked
             ? slot.interest.deadline_ns : std::nullopt;
         switch (slot.sink->send({slot.held.bytes.data(), slot.held.size})) {
         case AudioPacketSink::Result::accepted:
+            slot.clock = next_clock;
             slot.held.size = 0;
             refresh(slot);
             // A delayed transport acceptance moves the next eligible send

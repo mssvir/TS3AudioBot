@@ -190,6 +190,12 @@ list(APPEND MSSV_TEST_TARGETS mssv_pcm_client_mixer_tests)
 add_test(NAME mssv_pcm_client_mixer_tests COMMAND mssv_pcm_client_mixer_tests)
 set_tests_properties(mssv_pcm_client_mixer_tests PROPERTIES TIMEOUT 20)
 
+add_executable(mssv_playback_reactor_clock_tests tests/playback_reactor_clock_tests.cpp)
+target_include_directories(mssv_playback_reactor_clock_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+list(APPEND MSSV_TEST_TARGETS mssv_playback_reactor_clock_tests)
+add_test(NAME mssv_playback_reactor_clock_tests COMMAND mssv_playback_reactor_clock_tests)
+set_tests_properties(mssv_playback_reactor_clock_tests PROPERTIES TIMEOUT 15)
+
 add_executable(mssv_audio_playout_clock_tests tests/audio_playout_clock_tests.cpp)
 target_include_directories(mssv_audio_playout_clock_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 list(APPEND MSSV_TEST_TARGETS mssv_audio_playout_clock_tests)
