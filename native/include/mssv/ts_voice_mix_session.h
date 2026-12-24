@@ -3,17 +3,21 @@
 #define MSSV_TS_VOICE_MIX_SESSION_H
 #include "mssv/ts_voice_decoder_pool.h"
 #include "mssv/pcm_client_mixer.h"
+#include "mssv/pcm_managed_mixdown.h"
+#include <type_traits>
 
 namespace mssv::ts {
-enum class VoiceMixInput { queued,stale_epoch,invalid,unsupported,capacity,codec_error,overflow };
+enum class VoiceMixInput { queued,stale_epoch,invalid,unsupported,capacity,codec_error,overflow,partial };
 // Compose decoder and mixer lifetime under one serialized session.
 // Input MUST already have passed the owner's endpoint, sender, phase,
 // rate and sequence policy. No network authentication, jitter alignment,
 // recording or background work. Caller drives pull/expiry and consumes
 // PCM synchronously. Decoder and ring capacity share the same sender cap.
-template<std::size_t Senders=8,std::size_t Frames=8192>
+template<std::size_t Senders=8,std::size_t Frames=8192,bool ManagedPolicy=false>
 class VoiceMixSession final {
     static_assert(Frames>=MSSV_OPUS_DECODE_MAX_FRAMES);
+    static_assert(!ManagedPolicy||Frames==PcmManagedMixdown<Senders>::sender_bytes/4);
+    using Mixer=std::conditional_t<ManagedPolicy,PcmManagedMixdown<Senders>,PcmClientMixer<Senders,Frames>>;
 public:
     [[nodiscard]] bool begin(std::uint64_t epoch) noexcept
     {
@@ -60,21 +64,31 @@ public:
             else (void)decoders_.remove(epoch,voice.sender_id);
             return R::codec_error;
         }
-        const auto result=mixer_.push(voice.sender_id,scratch.first(decoded.pcm_size));
-        if(result!=PcmClientMixer<Senders,Frames>::Input::accepted){
+        // Do not retry decoded packets: codec state already advanced.
+        // Strict mode retains whole-frame rejection. The opt-in managed
+        // policy may enqueue a prefix and must expose the dropped suffix.
+        std::size_t accepted=0;
+        const auto pcm=scratch.first(decoded.pcm_size);
+        if constexpr(ManagedPolicy){
+            accepted=mixer_.write(voice.sender_id,pcm).accepted_bytes;
+        }else{
+            if(mixer_.push(voice.sender_id,pcm)==Mixer::Input::accepted)
+                accepted=decoded.pcm_size;
+        }
+        if(!accepted){
             if(!slot)(void)decoders_.remove(epoch,voice.sender_id);
-            // Do not retry decoded packets: codec state already advanced.
-            // Keep existing queued PCM, drop this whole frame on overflow.
             return R::overflow;
         }
         if(!slot){slot=free;slot->sender=voice.sender_id;}
-        slot->last_queued=now;return R::queued;
+        slot->last_queued=now;
+        return accepted==decoded.pcm_size?R::queued:R::partial;
     }
     [[nodiscard]] std::optional<std::size_t> pull(std::uint64_t epoch,
         std::span<std::uint8_t> pcm) noexcept
     {
         if(!active_||epoch!=epoch_)return std::nullopt;
-        return mixer_.pull(pcm);
+        if constexpr(ManagedPolicy)return mixer_.read(pcm,0,pcm.size());
+        else return mixer_.pull(pcm);
     }
     [[nodiscard]] bool remove(std::uint64_t epoch,std::uint16_t sender) noexcept
     {
@@ -102,7 +116,7 @@ private:
         (void)mixer_.remove(slot.sender);slot={};
     }
     VoiceDecoderPool<Senders> decoders_;
-    PcmClientMixer<Senders,Frames> mixer_;
+    Mixer mixer_;
     std::array<Slot,Senders> slots_{};
     std::uint64_t epoch_=0,last_now_=0;
     bool active_=false;
