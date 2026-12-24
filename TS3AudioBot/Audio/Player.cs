@@ -27,6 +27,7 @@ namespace TS3AudioBot.Audio
 		// Player command state is confined to the bot scheduler. Producer-side
 		// concurrent reads and publications have their own atomic generation.
 		private object? pendingStart;
+		private bool disposed;
 		internal object? SourceAttachment { get; private set; }
 
 		private sealed class SourceEndEvent : EventArgs
@@ -110,6 +111,7 @@ namespace TS3AudioBot.Audio
 
 		internal async Task<bool> TryPlay(PlayResource res)
 		{
+			if (disposed) throw new ObjectDisposedException(nameof(Player));
 			CancelPendingStart();
 			var ticket = new object();
 			pendingStart = ticket;
@@ -137,6 +139,7 @@ namespace TS3AudioBot.Audio
 
 		public void Play(IPlayerSource source)
 		{
+			if (disposed) throw new ObjectDisposedException(nameof(Player));
 			CancelPendingStart();
 			AttachSource(source);
 		}
@@ -177,7 +180,7 @@ namespace TS3AudioBot.Audio
 			SourceAttachment = null;
 			var oldSource = CurrentPlayerSource;
 			CurrentPlayerSource = null;
-			if (MergePipe.Count <= 1)
+			if (MergePipe.Count == 0 || (oldSource != null && MergePipe.Count == 1))
 				TimePipe.Paused = true;
 			// Pending ICY may not have been attached yet.
 			if (!ReferenceEquals(oldSource, FfmpegProducer)) FfmpegProducer.AudioStop();
@@ -227,8 +230,9 @@ namespace TS3AudioBot.Audio
 
 		public void Dispose()
 		{
+			if (disposed) return;
+			disposed = true;
 			StopAll();
-			CleanSource(CurrentPlayerSource);
 			TimePipe.Dispose();
 			FfmpegProducer.Dispose();
 			EncoderPipe.Dispose();

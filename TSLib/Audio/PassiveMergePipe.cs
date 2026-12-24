@@ -28,7 +28,7 @@ namespace TSLib.Audio
 		private IAudioPassiveProducer[] safeProducerList = Array.Empty<IAudioPassiveProducer>();
 		private readonly List<IAudioPassiveProducer> producerList = new List<IAudioPassiveProducer>();
 		private readonly object listLock = new object();
-		private bool changed;
+		private volatile bool changed;
 		private readonly int[] accBuffer = new int[4096];
 		private readonly IPcmMergeBackend? backend;
 
@@ -38,36 +38,29 @@ namespace TSLib.Audio
 			this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
 		}
 
-		public int Count => safeProducerList.Length;
+		public int Count { get { lock (listLock) return producerList.Count; } }
 		public bool IsReadOnly => false;
 
 		public void Add(IAudioPassiveProducer addProducer)
 		{
-			if (!producerList.Contains(addProducer) && addProducer != this)
+			lock (listLock)
 			{
-				lock (listLock)
+				if (addProducer != this && !producerList.Contains(addProducer))
 				{
-					if (!producerList.Contains(addProducer))
-					{
-						producerList.Add(addProducer);
-						changed = true;
-					}
+					producerList.Add(addProducer);
+					changed = true;
 				}
 			}
 		}
 
 		public bool Remove(IAudioPassiveProducer removeProducer)
 		{
-			if (producerList.Contains(removeProducer) && removeProducer != this)
+			lock (listLock)
 			{
-				lock (listLock)
-				{
-					var removed = producerList.Remove(removeProducer);
-					changed |= removed;
-					return removed;
-				}
+				var removed = producerList.Remove(removeProducer);
+				changed |= removed;
+				return removed;
 			}
-			return false;
 		}
 
 		public void Clear()
@@ -131,18 +124,35 @@ namespace TSLib.Audio
 			return read;
 		}
 
-		IEnumerator<IAudioPassiveProducer> IEnumerable<IAudioPassiveProducer>.GetEnumerator() => ((IEnumerable<IAudioPassiveProducer>)safeProducerList).GetEnumerator();
+		// Collection operations describe registered membership, not the
+		// audio reader's last published snapshot. Dispose retires only owned
+		// registrations, including sources never read by the audio thread.
+		private IAudioPassiveProducer[] RegisteredSnapshot()
+		{
+			lock (listLock) return producerList.ToArray();
+		}
 
-		IEnumerator IEnumerable.GetEnumerator() => safeProducerList.GetEnumerator();
+		IEnumerator<IAudioPassiveProducer> IEnumerable<IAudioPassiveProducer>.GetEnumerator()
+			=> ((IEnumerable<IAudioPassiveProducer>)RegisteredSnapshot()).GetEnumerator();
 
-		public bool Contains(IAudioPassiveProducer item) => safeProducerList.Contains(item);
+		IEnumerator IEnumerable.GetEnumerator() => RegisteredSnapshot().GetEnumerator();
 
-		public void CopyTo(IAudioPassiveProducer[] array, int arrayIndex) => Array.Copy(safeProducerList, 0, array, arrayIndex, array.Length);
+		public bool Contains(IAudioPassiveProducer item) { lock (listLock) return producerList.Contains(item); }
+
+		public void CopyTo(IAudioPassiveProducer[] array, int arrayIndex)
+		{
+			lock (listLock) producerList.CopyTo(array, arrayIndex);
+		}
 
 		public void Dispose()
 		{
-			var list = safeProducerList;
-			Clear();
+			IAudioPassiveProducer[] list;
+			lock (listLock)
+			{
+				list = producerList.ToArray();
+				producerList.Clear();
+				changed = true;
+			}
 			foreach (var producer in list)
 				producer.Dispose();
 		}
