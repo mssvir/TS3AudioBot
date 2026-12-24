@@ -18,5 +18,5 @@ Each row in cases.tsv is W sender frames left right, or R requested bytes.
 Values are decimal. Both harnesses read the same corpus and output one line
 per read containing the actual count and all returned PCM bytes as hex.
 Build the C++ driver with g++ -std=c++20 -I native/include; build the managed
-project using the isolated .NET 10 SDK (no package dependencies), run both
+project using the isolated .NET 10 SDK, C# 8 as in TSLib (no package dependencies), run both
 with cases.tsv and compare stdout byte-for-byte.

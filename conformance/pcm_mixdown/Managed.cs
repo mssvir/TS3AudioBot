@@ -9,7 +9,15 @@ using TSLib.Audio;
 
 // Metadata-only shims for this isolated fixture. The three audio
 // implementation/interface sources are linked without modification.
-namespace TSLib { public readonly record struct ClientId(ushort Value); }
+namespace TSLib {
+    public readonly struct ClientId : IEquatable<ClientId> {
+        public ushort Value { get; }
+        public ClientId(ushort value) { Value=value; }
+        public bool Equals(ClientId other)=>Value==other.Value;
+        public override bool Equals(object? other)=>other is ClientId id&&Equals(id);
+        public override int GetHashCode()=>Value.GetHashCode();
+    }
+}
 namespace TSLib.Audio {
     public struct MetaIn { public ClientId Sender { get; set; } }
     public sealed class Meta { public MetaIn In; }
