@@ -6,6 +6,7 @@ using System.Net;
 using TS3AudioBot.Audio;
 using TSLib;
 using TSLib.Audio.Opus;
+using TSLib.Full;
 using A = TS3AudioBot.Audio.VoiceReceiveAdmission.Result;
 using S = TS3AudioBot.Audio.NativeVoiceMix.Status;
 
@@ -83,6 +84,40 @@ namespace TS3ABotUnitTests
 			Assert.AreEqual(S.Queued, native);
 			owner.Dispose();
 			Assert.AreEqual(A.Stale, owner.Push(2, Peer(), true, false, 0, 2, packet, 0, out _));
+		}
+
+		[Test]
+		public void ConnectionBindingUsesCapturedEpochAndRevokesOnDepartureAndClose()
+		{
+			using var owner = new NativeVoiceReceiveOwner(false, 50, 4);
+			var first = new ConnectionVoiceBinding(1, Peer());
+			Assert.IsTrue(first.TryAttach(owner, 0));
+			Assert.IsTrue(owner.AddSender(1, 7, 0));
+			var packet = Packet(7);
+			first.Receive(Peer(), false, false, 0, 1, packet, 0);
+			Assert.AreEqual(S.Ok, owner.Count(1, out int count));
+			Assert.AreEqual(0, count);
+			first.Receive(Peer(), true, false, 0, 1, packet, 0);
+			Assert.AreEqual(S.Ok, owner.Count(1, out count));
+			Assert.AreEqual(1, count);
+			first.SenderLeft(7);
+			Assert.AreEqual(S.Ok, owner.Count(1, out count));
+			Assert.AreEqual(0, count);
+			first.Close();
+			Assert.IsFalse(first.TryAttach(owner, 0));
+			var second = new ConnectionVoiceBinding(2, Peer());
+			Assert.IsTrue(second.TryAttach(owner, 0));
+			Assert.IsTrue(owner.AddSender(2, 7, 0));
+			first.Receive(Peer(), true, false, 0, 2, packet, 0);
+			first.SenderLeft(7);
+			first.Close();
+			Assert.AreEqual(S.Ok, owner.Count(2, out count));
+			Assert.AreEqual(0, count);
+			second.Receive(Peer(), true, false, 0, 1, packet, 0);
+			Assert.AreEqual(S.Ok, owner.Count(2, out count));
+			Assert.AreEqual(1, count);
+			second.Close();
+			Assert.AreEqual(S.Stale, owner.Count(2, out count));
 		}
 
 		[Test]

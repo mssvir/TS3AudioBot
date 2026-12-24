@@ -65,6 +65,7 @@ namespace TSLib.Full
 		private int closed; // bool
 
 		public PacketEvent<TIn>? PacketEvent;
+		public VoicePacketEvent<TIn>? VoicePacketEvent;
 		public Action<Reason?>? StopEvent;
 
 		public PacketHandler(TsCrypt ts3Crypt, Id id)
@@ -182,6 +183,7 @@ namespace TSLib.Full
 				resendTimer?.Dispose();
 				socket?.Dispose();
 				PacketEvent = null;
+				VoicePacketEvent = null;
 			}
 			StopEvent?.Invoke(closeReason);
 		}
@@ -344,7 +346,10 @@ namespace TSLib.Full
 
 					if (args.SocketError == SocketError.Success)
 					{
-						self.FetchPackets(args.Buffer.AsSpan(0, args.BytesTransferred));
+						// A connected client's resolved server peer must match the actual
+						// datagram source before decryption, timers or receive windows.
+						if (args.RemoteEndPoint is IPEndPoint peer && self.remoteAddress != null && self.remoteAddress.Equals(peer))
+							self.FetchPackets(args.Buffer.AsSpan(0, args.BytesTransferred), peer);
 					}
 					else
 					{
@@ -368,7 +373,7 @@ namespace TSLib.Full
 			}
 		}
 
-		private void FetchPackets(Span<byte> buffer)
+		private void FetchPackets(Span<byte> buffer, IPEndPoint peer)
 		{
 			var optpacket = Packet<TIn>.FromRaw(buffer);
 			// Invalid packet, ignore
@@ -384,7 +389,7 @@ namespace TSLib.Full
 				LogRaw.Trace("[I] Raw {0}", DebugUtil.DebugToHex(packet.Raw));
 
 			FindIncommingGenerationId(ref packet);
-			if (!tsCrypt.Decrypt(ref packet))
+			if (!tsCrypt.Decrypt(ref packet, out bool sessionAuthenticated))
 			{
 				LogRaw.Warn("Dropping not decryptable packet: {0}", DebugUtil.DebugToHex(packet.Raw));
 				return;
@@ -434,7 +439,12 @@ namespace TSLib.Full
 			}
 
 			if (passPacketToEvent)
+			{
+				if ((packet.PacketType == PacketType.Voice || packet.PacketType == PacketType.VoiceWhisper)
+					&& !packet.FragmentedFlag && !packet.CompressedFlag)
+					VoicePacketEvent?.Invoke(peer, sessionAuthenticated, ref packet);
 				PacketEvent?.Invoke(ref packet);
+			}
 		}
 
 		#region Packet checking
@@ -457,7 +467,13 @@ namespace TSLib.Full
 		}
 
 		private bool ReceiveVoice(ref Packet<TIn> packet, GenerationWindow window)
-			=> window.SetAndDrag(packet.PacketId);
+		{
+			if (!window.IsInWindow(packet.PacketId)) return false;
+			// MappedToIndex accounts for wrap. AdvanceToExcluded by raw ID
+			// alone used to leave the receive generation behind at wrap.
+			window.Advance(window.MappedToIndex(packet.PacketId) + 1);
+			return true;
+		}
 
 		private bool ReceiveCommand(ref Packet<TIn> packet, RingQueue<Packet<TIn>> packetQueue, PacketType ackType)
 		{
@@ -800,4 +816,5 @@ namespace TSLib.Full
 	}
 
 	internal delegate void PacketEvent<TDir>(ref Packet<TDir> packet);
+	internal delegate void VoicePacketEvent<TDir>(IPEndPoint source, bool authenticated, ref Packet<TDir> packet);
 }

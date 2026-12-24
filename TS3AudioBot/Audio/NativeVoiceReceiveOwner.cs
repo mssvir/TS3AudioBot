@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 using System;
 using System.Net;
+using TSLib.Full;
 using A = TS3AudioBot.Audio.VoiceReceiveAdmission.Result;
 using S = TS3AudioBot.Audio.NativeVoiceMix.Status;
 
@@ -9,7 +10,7 @@ namespace TS3AudioBot.Audio
 	// One explicit consumer, one serialized receive/mix owner. The caller
 	// must be the trusted connection boundary, not a mutable global epoch.
 	// No worker, network subscription, recording, loopback or default attach.
-	internal sealed class NativeVoiceReceiveOwner : IDisposable
+	internal sealed class NativeVoiceReceiveOwner : IDisposable, IConnectionVoiceConsumer
 	{
 		private readonly object gate = new object();
 		private readonly NativeVoiceMix mix;
@@ -22,6 +23,16 @@ namespace TS3AudioBot.Audio
 			admission = new VoiceReceiveAdmission(rate, burst, allowLegacyCleartext);
 			mix = new NativeVoiceMix(service);
 		}
+
+		// Called explicitly by a trusted application consumer on the bot scheduler.
+		internal bool TryAttach(TsFullClient client, out ulong value) => client.TryAttachVoiceConsumer(this, out value);
+
+		bool IConnectionVoiceConsumer.Begin(ulong value, IPEndPoint peer, ulong nowMs) => Begin(value, peer, nowMs);
+		void IConnectionVoiceConsumer.Receive(ulong value, IPEndPoint source, bool authenticated, bool whisper,
+			uint generation, ushort wireId, ReadOnlySpan<byte> payload, ulong nowMs)
+			=> Push(value, source, authenticated, whisper, generation, wireId, payload, nowMs, out _);
+		void IConnectionVoiceConsumer.SenderLeft(ulong value, ushort sender) => RemoveSender(value, sender);
+		void IConnectionVoiceConsumer.Close(ulong value) => Close(value);
 
 		private bool Current(ulong value) => !disposed && active && value == epoch;
 
@@ -62,13 +73,13 @@ namespace TS3AudioBot.Audio
 				native = S.Stale;
 				if (!Current(value)) return A.Stale;
 				if (now < lastNow) { native = S.Invalid; return A.Invalid; }
+				lastNow = now;
 				A result = admission.Admit(value, peer, authenticated, whisper, generation, wireId, payload, now);
 				if (result != A.Accepted)
 				{
 					native = S.Invalid;
 					return result;
 				}
-				lastNow = now;
 				try
 				{
 					// Exactly one call. Partial, overflow and codec error are
