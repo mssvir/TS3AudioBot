@@ -1,6 +1,7 @@
 // Licensed under the Open Software License v. 3.0.
 #include "endpoint_trust.h"
 #include "mssv/ts_playback_voice_sink.h"
+#include "mssv/playback_track_owner.h"
 #include "mssv/ts_runtime_poll.h"
 #include <arpa/inet.h>
 #include <cerrno>
@@ -82,11 +83,10 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
     std::array<std::uint8_t,command_text_limit> text{};
     NativePlaybackSession media(2,64000);
-    std::optional<Sink> sink;
     Reactor reactor;
+    PlaybackTrackOwner<NativePlaybackSession,Reactor,Sink> track(media,reactor);
     RuntimePoll<Queue,Reactor> runtime;
     Queue queue(set);
-    std::optional<Reactor::Token> token;
     PlaybackProbe probe;
     Clock::time_point next_probe{};
     std::array<char,normal_outgoing_limit> probe_wire{};
@@ -117,12 +117,12 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                 case Kind::io:
                     if(!event.io||event.io->step==Step::failed||event.io->step==Step::invalid)
                         return "transport_failed";
-                    if(token){
+                    if(track.token()){
                         if(event.io->datagram_sent){
                             if(!event.io->transmitted_header)return "transport_receipt_missing";
                             if(event.io->transmitted_header->type==Type::voice)++voice_sent;
                         }
-                        (void)sink->notify_after_send(reactor,*token,item,event);
+                        (void)track.notify_after_send(item,event);
                     }
                     break;
                 case Kind::command: {
@@ -133,16 +133,17 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                 }
                 case Kind::confirm: {
                     const auto confirmed_at=Clock::now();
-                    if(token||!probe.client_id||!set.confirm(handle,item.plan.epoch,confirmed_at)) return "confirm_failed";
+                    if(track.token()||!probe.client_id||!set.confirm(handle,item.plan.epoch,confirmed_at)) return "confirm_failed";
                     if(trust&&!trust->confirm()) return "server_trust_save_failed";
                     const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
                         "-protocol_whitelist","file,pipe","-i",input,"-map","0:a:0","-vn","-ac","2",
                         "-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
-                    if(media.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args))).status!=MSSV_SESSION_STARTED)
-                        return "decoder_start_failed";
-                    sink.emplace(set,handle,item.plan.epoch,connection.transport_attempt(),VoiceCodec::opus_music);
-                    token=reactor.attach(media,*sink);
-                    if(!token) return "playback_attach_failed";
+                    using Start=decltype(track)::Start;
+                    const auto started=track.start(ffmpeg,args,static_cast<std::uint32_t>(std::size(args)),0,
+                        set,handle,item.plan.epoch,connection.transport_attempt(),VoiceCodec::opus_music);
+                    if(started==Start::cleanup_failed) return "decoder_cleanup_failed";
+                    if(started==Start::attach_failed) return "playback_attach_failed";
+                    if(started!=Start::started) return "decoder_start_failed";
                     next_probe=confirmed_at+probe_interval;
                     deadline=Clock::now()+5min;
                     std::cout<<"session_confirmed\n"<<std::flush;
@@ -152,6 +153,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                     return "connection_failed";
                 }
             }
+            const auto token=track.token();
             if(!token) continue;
             const auto now=Clock::now();
             const auto before=reactor.outcome(*token);
@@ -197,10 +199,10 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     const auto error=run();
     // No further transport poll occurs after retirement, including error
     // paths. main closes the same logical connection before returning.
-    const bool retired=!token||sink->retire_track(reactor,*token);
-    if(token&&!retired) (void)reactor.detach(*token);
-    if(media.stop(100,1000)!=0) return "decoder_cleanup_failed";
-    if(!retired&&!error) return "track_retirement_failed";
+    using Stop=decltype(track)::Stop;
+    const auto stopped=track.stop();
+    if(stopped==Stop::cleanup_failed) return "decoder_cleanup_failed";
+    if(stopped==Stop::retirement_failed&&!error) return "track_retirement_failed";
     return error;
 }
 

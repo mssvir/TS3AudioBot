@@ -1,4 +1,5 @@
 #include "mssv/playback_reactor.h"
+#include "mssv/playback_track_owner.h"
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -107,12 +108,94 @@ void readiness_and_timeout()
         b.paused && b.ticks == 1, "bounded blocked transport");
     expect(!r.notify_writable(*bt, -1) && !r.resume(*bt), "failure stable");
 }
+
+struct TrackPlayer : FakePlayer {
+    unsigned starts = 0, stops = 0;
+    bool spawn_fail = false, cleanup_fail = false;
+    mssv::NativePlaybackSession::Start start(const char*, const char* const*, std::uint32_t) noexcept
+    {
+        ++starts;
+        if (spawn_fail) return {MSSV_SESSION_SPAWN_FAILED, EIO, 0};
+        packets = 2;
+        paused = false;
+        return {MSSV_SESSION_STARTED, 0, 0};
+    }
+    int stop(std::uint32_t, std::uint32_t) noexcept
+    {
+        ++stops;
+        paused = true;
+        return cleanup_fail ? EIO : 0;
+    }
+};
+class TrackSink final : public mssv::AudioPacketSink {
+public:
+    explicit TrackSink(bool& retire_ok, unsigned& calls) noexcept
+        : retire_ok_(retire_ok), calls_(calls) {}
+    Result send(std::span<const std::uint8_t>) noexcept override { return Result::would_block; }
+    template<class R>
+    bool retire_track(R& reactor, typename R::Token token) noexcept
+    {
+        ++calls_;
+        return retire_ok_ && reactor.attached_to(token,*this) && reactor.detach(token);
+    }
+private:
+    bool& retire_ok_;
+    unsigned& calls_;
+};
+using TrackReactor = mssv::PlaybackReactor<TrackPlayer, 1>;
+using Track = mssv::PlaybackTrackOwner<TrackPlayer, TrackReactor, TrackSink>;
+
+void track_owner_lifecycle()
+{
+    TrackPlayer player;
+    TrackReactor reactor;
+    Track owner(player, reactor);
+    bool retire_ok = true;
+    unsigned retired = 0;
+    expect(owner.start("fixture",nullptr,0,0,retire_ok,retired)==Track::Start::started,"track starts");
+    const auto first = *owner.token();
+    expect(owner.start("fixture",nullptr,0,0,retire_ok,retired)==Track::Start::busy &&
+        player.starts==1,"duplicate start rejected");
+    expect(reactor.run_ready(0) && owner.pause(first) && owner.resume(first),"owner pauses and resumes");
+    expect(owner.replace(first,"fixture",nullptr,0,80'000'000,retire_ok,retired)==Track::Start::started,
+        "replacement retires old track before starting");
+    const auto second = *owner.token();
+    expect(first!=second && retired==1 && player.stops==1 && player.starts==2 &&
+        !owner.pause(first) && !owner.resume(first) && !reactor.outcome(first),"stale track callbacks rejected");
+    expect(reactor.playout(second)->position_ns==80'000'000,"seek position bound to replacement");
+    expect(owner.replace(first,"fixture",nullptr,0,0,retire_ok,retired)==Track::Start::busy,
+        "stale replacement rejected");
+    retire_ok=false;
+    expect(owner.stop()==Track::Stop::retirement_failed && owner.blocked() && !owner.token() &&
+        !reactor.outcome(second),"retirement failure detaches and latches connection fault");
+    expect(owner.start("fixture",nullptr,0,0,retire_ok,retired)==Track::Start::busy &&
+        player.starts==2,"failed retirement forbids further playback");
+}
+void track_owner_failure()
+{
+    TrackPlayer player;
+    TrackReactor reactor;
+    Track owner(player,reactor);
+    bool retire_ok=true;
+    unsigned retired=0;
+    player.spawn_fail=true;
+    expect(owner.start("fixture",nullptr,0,0,retire_ok,retired)==Track::Start::decoder_failed &&
+        !owner.token() && player.stops==1 && !owner.blocked(),"spawn failure cleans up");
+    player.spawn_fail=false;
+    expect(owner.start("fixture",nullptr,0,0,retire_ok,retired)==Track::Start::started,"recover after clean spawn failure");
+    const auto first=*owner.token();
+    player.cleanup_fail=true;
+    expect(owner.replace(first,"fixture",nullptr,0,0,retire_ok,retired)==Track::Start::cleanup_failed &&
+        !owner.token() && owner.blocked() && player.starts==2,"cleanup failure prevents replacement spawn");
+}
 }
 int main()
 {
     try {
         fair_dispatch();
         readiness_and_timeout();
+        track_owner_lifecycle();
+        track_owner_failure();
         std::cout << "mssv playback reactor tests: ok\n";
         return 0;
     } catch (const std::exception& e) {
