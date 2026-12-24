@@ -58,7 +58,11 @@ namespace TS3ABotUnitTests
 		{
 			using var peer = Peer();
 			using var other = Peer();
-			var expected = (IPEndPoint)peer.LocalEndPoint;
+			// Socket.LocalEndPoint may expose a cached mutable endpoint.
+			// Mutate only a separate caller-owned copy; retain the true port.
+			var bound = (IPEndPoint)peer.LocalEndPoint;
+			var truePeer = new IPEndPoint(bound.Address, bound.Port);
+			var expected = new IPEndPoint(bound.Address, bound.Port);
 			Assert.AreNotEqual(expected.Port, ((IPEndPoint)other.LocalEndPoint).Port);
 			var senderCrypto = Crypto();
 			var handler = new PacketHandler<S2C, C2S>(Crypto(), Id.Null);
@@ -111,7 +115,7 @@ namespace TS3ABotUnitTests
 				Assert.AreEqual(PacketType.VoiceWhisper, events[2].Type);
 				foreach (var e in events)
 				{
-					Assert.AreEqual(peer.LocalEndPoint, e.Source);
+					Assert.AreEqual(truePeer, e.Source);
 					Assert.AreEqual(0u, e.Generation);
 					CollectionAssert.AreEqual(Payload, e.Payload);
 				}
