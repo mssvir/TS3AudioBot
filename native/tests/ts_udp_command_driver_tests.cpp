@@ -993,6 +993,28 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         std::cout<<"owned FFmpeg to confirmed UDP: 20 stereo Opus packets decoded per destination\n";
     }
 #endif
+    // Use a fresh sink for each generation; a retired binding cannot
+    // discard a replacement's staged audio even on the same connection.
+    AudioFixture old_track,new_track;
+    AudioReactor tracks;
+    AudioSink old_sink(poll_set,*handle,1,1,VoiceCodec::opus_music,voice_clock,&sample.steady);
+    AudioSink new_sink(poll_set,*handle,1,1,VoiceCodec::opus_music,voice_clock,&sample.steady);
+    const auto old_token=tracks.attach(old_track,old_sink);
+    expect(old_token&&tracks.run_ready(audio_now)&&
+        !poll_set.discard_staged_voice(*handle,2,1,sample.steady)&&
+        !poll_set.discard_staged_voice(*handle,1,2,sample.steady)&&
+        !new_sink.retire_track(tracks,*old_token)&&
+        poll_set.stage_voice(*handle,1,1,sample.steady,VoiceCodec::opus_music,audio)==V::busy,
+        "stale epoch, attempt and wrong sink preserve staged old audio");
+    expect(old_sink.retire_track(tracks,*old_token)&&!tracks.interest(*old_token)&&
+        old_sink.send(audio)==AudioSink::Result::failed,"old track retired and unstaged");
+    const auto new_token=tracks.attach(new_track,new_sink);
+    expect(new_token&&new_token->generation!=old_token->generation&&tracks.run_ready(audio_now)&&
+        !old_sink.retire_track(tracks,*new_token)&&!new_sink.retire_track(tracks,*old_token)&&
+        poll_set.stage_voice(*handle,1,1,sample.steady,VoiceCodec::opus_music,audio)==V::busy,
+        "replacement staged and isolated from old track retirement");
+    expect(new_sink.retire_track(tracks,*new_token),"replacement retires");
+    std::cout<<"owned track retirement: stale generation rejected, replacement isolated\n";
     queue.shutdown();
     expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     const auto request=poll_set.request(*handle,1,1,sample.steady,"whoami",{},42,5000,command_buffer);

@@ -80,7 +80,8 @@ void fair_dispatch()
     expect(r.run_ready(80'000'001) && r.outcome(*at)->state == State::completed, "completion");
     expect(r.playout(*at)->accepted_packets==2&&r.playout(*bt)->accepted_packets==2,
         "held retries and independent sessions count once");
-    expect(r.detach(*at), "detach");
+    expect(r.attached_to(*at,sa)&&!r.attached_to(*at,sb),"exact track sink identity");
+    expect(r.detach(*at)&&!r.attached_to(*at,sa), "detach invalidates track identity");
     expect(!r.attach(c,sb),"one sink cannot own two player attachments");
     const auto ct = r.attach(c, sc);
     expect(ct && ct->slot == at->slot && ct->generation != at->generation &&

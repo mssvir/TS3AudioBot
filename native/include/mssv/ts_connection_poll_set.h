@@ -92,6 +92,12 @@ public:
     }
     // Only the serialized owner may stage an explicitly permitted audio
     // packet for the current confirmed connection. Never access a lease.
+    [[nodiscard]] bool discard_staged_voice(ConnectionPollHandle h,std::uint64_t epoch,
+        std::uint64_t attempt,Time now) noexcept
+    {
+        auto* bot=available(h);
+        return bot&&bot->discard_staged_voice(epoch,attempt,now);
+    }
     [[nodiscard]] VoiceStageStatus stage_voice(ConnectionPollHandle h,std::uint64_t epoch,
         std::uint64_t attempt,Time now,VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
     {

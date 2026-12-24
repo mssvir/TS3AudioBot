@@ -92,6 +92,14 @@ public:
             !valid_time(now))return {};
         last_now_=now;return connection_.take(attempt,now,lane,assembled,text);
     }
+    // Only the confirmed, current logical epoch and transport attempt may
+    // retire its unsent audio. The track owner checks its own generation.
+    [[nodiscard]] bool discard_staged_voice(std::uint64_t id,std::uint64_t attempt,Time now) noexcept
+    {
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt()||
+            phase()!=ReconnectPhase::connected||!valid_time(now))return false;
+        last_now_=now;return connection_.discard_staged_voice(attempt,now);
+    }
     [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,std::uint64_t attempt,Time now,
         VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
     {

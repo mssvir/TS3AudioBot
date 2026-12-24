@@ -195,8 +195,12 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     };
 
     const auto error=run();
-    if(token) (void)reactor.detach(*token);
+    // No further transport poll occurs after retirement, including error
+    // paths. main closes the same logical connection before returning.
+    const bool retired=!token||sink->retire_track(reactor,*token);
+    if(token&&!retired) (void)reactor.detach(*token);
     if(media.stop(100,1000)!=0) return "decoder_cleanup_failed";
+    if(!retired&&!error) return "track_retirement_failed";
     return error;
 }
 

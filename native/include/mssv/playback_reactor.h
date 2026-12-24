@@ -82,6 +82,14 @@ public:
         return std::nullopt;
     }
 
+    // Validate the actual attachment before a serialized owner retires
+    // transport staging. A stale token or a different sink is not authority.
+    [[nodiscard]] bool attached_to(Token token,const AudioPacketSink& sink) const noexcept
+    {
+        const auto* slot=find(token);
+        return slot&&slot->sink==&sink;
+    }
+
     // Detach pauses the borrowed player and discards any held packet. The
     // owner must stop it before reusing a source whose timeline is changing.
     [[nodiscard]] bool detach(Token token) noexcept

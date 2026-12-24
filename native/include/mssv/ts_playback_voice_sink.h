@@ -68,20 +68,32 @@ public:
          clock_(clock?clock:&system_time),context_(context),destination_(std::move(destination)) {}
     PlaybackVoiceSink(const PlaybackVoiceSink&)=delete;
     PlaybackVoiceSink& operator=(const PlaybackVoiceSink&)=delete;
+    // Single-owner track boundary: retire this binding before creating a
+    // replacement. Never call with another producer sharing this transport.
+    // On failure the owner must not poll/send or start a replacement until
+    // the connection has been safely closed or the boundary retried.
+    template<class Reactor>
+    [[nodiscard]] bool retire_track(Reactor& reactor,typename Reactor::Token token) noexcept
+    {
+        if(retired_||!reactor.attached_to(token,*this))return false;
+        if(!set_.discard_staged_voice(handle_,epoch_,attempt_,clock_(context_)))return false;
+        retired_=true;
+        return reactor.detach(token);
+    }
     // Pass the matching item and result once from a fresh owner iteration.
     // A receive, a blocked send or another connection cannot wake this sink.
     template<class Reactor>
     [[nodiscard]] bool notify_after_send(Reactor& reactor,typename Reactor::Token token,
         const ConnectionPollItem& item,const ConnectionDispatch& dispatch) const noexcept
     {
-        return item.handle==handle_&&item.plan.epoch==epoch_&&
+        return !retired_&&item.handle==handle_&&item.plan.epoch==epoch_&&
             item.plan.phase==ReconnectPhase::connected&&item.plan.transport&&
             item.plan.transport->attempt==attempt_&&dispatch.kind==ConnectionDispatchKind::io&&
             dispatch.io&&dispatch.io->datagram_sent&&reactor.notify_writable(token,*this);
     }
     Result send(std::span<const std::uint8_t> packet) noexcept override
     {
-        if(packet.empty()||!epoch_||!attempt_)return Result::failed;
+        if(retired_||packet.empty()||!epoch_||!attempt_)return Result::failed;
         switch(stage(clock_(context_),packet)){
         case VoiceStageStatus::staged:return Result::accepted;
         case VoiceStageStatus::busy:return Result::would_block;
@@ -111,6 +123,7 @@ private:
     const Clock clock_;
     void* const context_;
     [[no_unique_address]] const Destination destination_;
+    bool retired_=false;
 };
 } // namespace mssv::ts
 #endif
