@@ -25,17 +25,17 @@ namespace TS3AudioBot.Audio
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
 		private delegate void Destroy(IntPtr value);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-		private delegate Status EpochCall(IntPtr value, ulong epoch);
+		private delegate Status EpochCall(MixHandle value, ulong epoch);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-		private delegate Status PushCall(IntPtr value, ulong epoch, uint whisper, ref byte packet, uint size, ulong now);
+		private delegate Status PushCall(MixHandle value, ulong epoch, uint whisper, ref byte packet, uint size, ulong now);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-		private delegate Status PullCall(IntPtr value, ulong epoch, ref byte pcm, uint capacity, out uint written);
+		private delegate Status PullCall(MixHandle value, ulong epoch, ref byte pcm, uint capacity, out uint written);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-		private delegate Status RemoveCall(IntPtr value, ulong epoch, uint sender);
+		private delegate Status RemoveCall(MixHandle value, ulong epoch, uint sender);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-		private delegate Status ExpireCall(IntPtr value, ulong epoch, ulong now, ulong idle, out uint removed);
+		private delegate Status ExpireCall(MixHandle value, ulong epoch, ulong now, ulong idle, out uint removed);
 		[UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-		private delegate Status CountCall(IntPtr value, ulong epoch, out uint count);
+		private delegate Status CountCall(MixHandle value, ulong epoch, out uint count);
 
 		private sealed class Exports
 		{
@@ -102,7 +102,7 @@ namespace TS3AudioBot.Audio
 		}
 
 		// All calls, including destruction, serialize on this one owner only.
-		// The handle never escapes; the field keeps it rooted throughout a call.
+		// The handle never escapes; SafeHandle marshalling holds a reference throughout each call.
 		private bool Current(ulong value) => !owner.IsClosed && active && value == epoch;
 		internal Status Begin(ulong value)
 		{
@@ -111,7 +111,7 @@ namespace TS3AudioBot.Audio
 				if (owner.IsClosed) return Status.Stale;
 				if (value == 0) return Status.Invalid;
 				if (active || value <= epoch) return Status.Stale;
-				var result = api.Begin(owner.DangerousGetHandle(), value);
+				var result = api.Begin(owner, value);
 				if (result == Status.Ok) { epoch = value; active = true; }
 				return result;
 			}
@@ -122,7 +122,7 @@ namespace TS3AudioBot.Audio
 			lock (gate)
 			{
 				if (!Current(value)) return Status.Stale;
-				var result = api.Close(owner.DangerousGetHandle(), value);
+				var result = api.Close(owner, value);
 				active = false;
 				// Fail closed if native state cannot be retired.
 				if (result != Status.Ok) owner.Dispose();
@@ -139,7 +139,7 @@ namespace TS3AudioBot.Audio
 			{
 				if (!Current(value)) return Status.Stale;
 				if (packet.Length < 6 || packet.Length > 4096) return Status.Invalid;
-				return api.Push(owner.DangerousGetHandle(), value, whisper ? 1u : 0u,
+				return api.Push(owner, value, whisper ? 1u : 0u,
 					ref MemoryMarshal.GetReference(packet), (uint)packet.Length, nowMs);
 			}
 		}
@@ -152,7 +152,7 @@ namespace TS3AudioBot.Audio
 				if (!Current(value)) return Status.Stale;
 				if (pcm.Length > ReadCapacity || pcm.Length % 4 != 0) return Status.Invalid;
 				if (pcm.IsEmpty) return Status.Ok;
-				var result = api.Pull(owner.DangerousGetHandle(), value,
+				var result = api.Pull(owner, value,
 					ref MemoryMarshal.GetReference(pcm), (uint)pcm.Length, out uint size);
 				if (size > pcm.Length || size % 4 != 0 || (result != Status.Ok && size != 0))
 				{
@@ -170,7 +170,7 @@ namespace TS3AudioBot.Audio
 			lock (gate)
 			{
 				if (!Current(value)) return Status.Stale;
-				return sender == 0 ? Status.Invalid : api.Remove(owner.DangerousGetHandle(), value, sender);
+				return sender == 0 ? Status.Invalid : api.Remove(owner, value, sender);
 			}
 		}
 
@@ -181,7 +181,7 @@ namespace TS3AudioBot.Audio
 				removed = 0;
 				if (!Current(value)) return Status.Stale;
 				if (idleMs == 0) return Status.Invalid;
-				var result = api.Expire(owner.DangerousGetHandle(), value, nowMs, idleMs, out uint count);
+				var result = api.Expire(owner, value, nowMs, idleMs, out uint count);
 				removed = CheckCount(result, count);
 				return result;
 			}
@@ -193,7 +193,7 @@ namespace TS3AudioBot.Audio
 			{
 				count = 0;
 				if (!Current(value)) return Status.Stale;
-				var result = api.Count(owner.DangerousGetHandle(), value, out uint size);
+				var result = api.Count(owner, value, out uint size);
 				count = CheckCount(result, size);
 				return result;
 			}
@@ -215,7 +215,7 @@ namespace TS3AudioBot.Audio
 			lock (gate)
 			{
 				if (owner.IsClosed) return;
-				try { if (active) api.Close(owner.DangerousGetHandle(), epoch); }
+				try { if (active) api.Close(owner, epoch); }
 				finally { active = false; owner.Dispose(); }
 			}
 		}
