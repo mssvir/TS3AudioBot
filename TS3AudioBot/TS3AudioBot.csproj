@@ -41,6 +41,8 @@
     <PackageReference Include="Microsoft.AspNetCore.StaticFiles" Version="2.3.15" />
     <!-- Keep the compatibility target while excluding the audited vulnerable 4.5.0 dependency. -->
     <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" />
+    <!-- CVE-2024-38095: enforce the patched .NET 6-compatible ASN.1 dependency. -->
+    <PackageReference Include="System.Formats.Asn1" Version="6.0.1" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="3.7.0">
       <ExcludeAssets>analyzers</ExcludeAssets>
     </PackageReference>
