@@ -141,7 +141,10 @@ namespace TSLib.Full
 				{
 					if (connect)
 					{
-						remoteAddress = address;
+						var peerAddress = address.Address;
+						remoteAddress = new IPEndPoint(peerAddress.AddressFamily == AddressFamily.InterNetworkV6
+							? new IPAddress(peerAddress.GetAddressBytes(), peerAddress.ScopeId)
+							: new IPAddress(peerAddress.GetAddressBytes()), address.Port);
 						socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
 						socket.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0));
 
@@ -149,7 +152,8 @@ namespace TSLib.Full
 						socketEventArgs.SetBuffer(new byte[4096], 0, 4096);
 						socketEventArgs.Completed += FetchPacketEvent;
 						socketEventArgs.UserToken = this;
-						socketEventArgs.RemoteEndPoint = remoteAddress;
+						// The mutable receive endpoint must never alias our expected peer.
+						socketEventArgs.RemoteEndPoint = new IPEndPoint(address.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0);
 						socket.ReceiveFromAsync(socketEventArgs);
 					}
 					else
@@ -467,11 +471,14 @@ namespace TSLib.Full
 		}
 
 		private bool ReceiveVoice(ref Packet<TIn> packet, GenerationWindow window)
+			=> TryAdvanceVoiceWindow(window, packet.PacketId);
+
+		internal static bool TryAdvanceVoiceWindow(GenerationWindow window, ushort wireId)
 		{
-			if (!window.IsInWindow(packet.PacketId)) return false;
+			if (!window.IsInWindow(wireId)) return false;
 			// MappedToIndex accounts for wrap. AdvanceToExcluded by raw ID
 			// alone used to leave the receive generation behind at wrap.
-			window.Advance(window.MappedToIndex(packet.PacketId) + 1);
+			window.Advance(window.MappedToIndex(wireId) + 1);
 			return true;
 		}
 
