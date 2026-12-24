@@ -2,6 +2,7 @@
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 #include <unistd.h>
 
 namespace {
@@ -140,12 +141,13 @@ void control_wake()
     expect(reactor.detach(*token), "detach idle fixture");
 }
 }
-int main()
+int main(int argc,char** argv)
 {
+    const std::string_view mode=argc==2?argv[1]:"";
+    if(argc>2||(argc==2&&mode!="--replace-only"&&mode!="--pair-only"))return 2;
     try {
-        control_wake();
-        run_pair();
-        replace_blocked_source();
+        if(mode!="--replace-only"){control_wake();run_pair();}
+        if(mode!="--pair-only")replace_blocked_source();
         std::cout << "mssv shared playback poll driver tests: ok\n";
         return 0;
     } catch (const std::exception& e) {
