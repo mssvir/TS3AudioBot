@@ -504,6 +504,7 @@ namespace TS3AudioBot.Audio
 			private int closed;
 			public bool Closed => Volatile.Read(ref closed) != 0;
 			private readonly IDisposable? icyOwner;
+			private int icyInputReleased;
 
 			public Action<SongInfoChanged>? OnMetaUpdated;
 
@@ -530,6 +531,12 @@ namespace TS3AudioBot.Audio
 					return;
 
 				try { FfmpegProcess.Dispose(); } catch { }
+				ReleaseIcyInput();
+			}
+
+			private void ReleaseIcyInput()
+			{
+				if (Interlocked.Exchange(ref icyInputReleased, 1) != 0) return;
 				try { IcyStream?.Dispose(); } catch { }
 				try { icyOwner?.Dispose(); } catch { }
 			}
@@ -566,6 +573,7 @@ namespace TS3AudioBot.Audio
 				const int ReadBufferSize = 4096;
 
 				var buffer = new byte[Math.Max(ReadBufferSize, IcyMaxMeta)];
+				bool cleanEof = false;
 
 				// An I/O exception can consume an unknown prefix of either an
 				// audio or metadata frame. Never resume at a guessed boundary.
@@ -579,7 +587,13 @@ namespace TS3AudioBot.Audio
 						while (audioRemaining > 0 && !Closed)
 						{
 							int read = IcyStream.Read(buffer, 0, Math.Min(ReadBufferSize, audioRemaining));
-							if (read == 0 || Closed) return;
+							if (Closed) return;
+							if (read == 0)
+							{
+								// Only EOF at a complete ICY frame boundary is clean.
+								cleanEof = audioRemaining == IcyMetaInt;
+								return;
+							}
 							FfmpegProcess.Input.Write(buffer, 0, read);
 							audioRemaining -= read;
 						}
@@ -611,7 +625,17 @@ namespace TS3AudioBot.Audio
 				{
 					if (!Closed) Log.Warn(ex, "ICY frame read/write failed; retiring stream");
 				}
-				finally { Close(); }
+				finally
+				{
+					if (cleanEof && !Closed)
+					{
+						// Send EOF to the decoder, but keep stdout alive until
+						// playback drains it. Only the owner retires the child.
+						try { FfmpegProcess.Input.Dispose(); ReleaseIcyInput(); }
+						catch (Exception ex) { Log.Warn(ex, "ICY decoder input close failed"); Close(); }
+					}
+					else Close();
+				}
 			}
 
 			private static SongInfoChanged ParseIcyMeta(string metaString)

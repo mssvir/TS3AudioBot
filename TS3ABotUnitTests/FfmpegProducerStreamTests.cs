@@ -41,7 +41,7 @@ namespace TS3ABotUnitTests
 			using var input = new MemoryStream(new byte[] { 10, 20, 30, 40, 0 });
 			var result = producer.StartIcyStream("synthetic", input, 4);
 			Assert.IsTrue(result.Ok);
-			Assert.IsTrue(process.Closed.Wait(TimeSpan.FromSeconds(2)), "ICY reader did not finish");
+			Assert.IsTrue(process.InputEnded.Wait(TimeSpan.FromSeconds(2)), "ICY reader did not finish");
 			CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40 }, process.Written.ToArray());
 			producer.AudioStop();
 			Assert.AreEqual(1, process.DisposeCalls);
@@ -73,7 +73,7 @@ namespace TS3ABotUnitTests
 			string observed = null;
 			producer.OnSongUpdated += (_, e) => observed = e.Title;
 			Assert.IsTrue(producer.StartIcyStream("synthetic", input, 4).Ok);
-			Assert.IsTrue(process.Closed.Wait(TimeSpan.FromSeconds(2)));
+			Assert.IsTrue(process.InputEnded.Wait(TimeSpan.FromSeconds(2)));
 			Assert.AreEqual("Synthetic", observed);
 			CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40, 50, 60, 70, 80 }, process.Written.ToArray());
 		}
@@ -139,7 +139,7 @@ namespace TS3ABotUnitTests
 			using var input = new FragmentedStream(fixture);
 			producer.OnSongUpdated += (_, e) => throw new InvalidOperationException("fixture callback");
 			Assert.IsTrue(producer.StartIcyStream("synthetic", input, 4).Ok);
-			Assert.IsTrue(process.Closed.Wait(TimeSpan.FromSeconds(2)));
+			Assert.IsTrue(process.InputEnded.Wait(TimeSpan.FromSeconds(2)));
 			CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40, 50, 60, 70, 80 }, process.Written.ToArray());
 			producer.AudioStop();
 			Assert.AreEqual(1, process.DisposeCalls);
@@ -189,7 +189,7 @@ namespace TS3ABotUnitTests
 				var pcm = new byte[8];
 				Assert.AreEqual(4, producer.Read(pcm, 0, pcm.Length, out _));
 				Assert.AreEqual(0, await Task.Run(() => producer.Read(pcm, 0, pcm.Length, out _)).WaitAsync(timeout.Token));
-				Assert.IsTrue(second.Closed.Wait(TimeSpan.FromSeconds(3)));
+				Assert.IsTrue(second.InputEnded.Wait(TimeSpan.FromSeconds(3)));
 				Assert.AreEqual(2, Volatile.Read(ref requests));
 				Assert.AreEqual(2, Volatile.Read(ref metadataHeaders));
 				Assert.AreEqual(2, Volatile.Read(ref starts));
@@ -251,6 +251,81 @@ namespace TS3ABotUnitTests
 			}
 		}
 
+		[Test]
+		[Timeout(10000)]
+		public void CleanIcyEofDrainsActualChildOutputBeforeRetirement()
+		{
+			// Real OS pipe/child, not an actual audio decoder. No network or media.
+			using var process = new CatPipeProcess();
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () => process);
+			var wire = new byte[] { 10, 20, 30, 40, 0, 50, 60, 70, 80, 0 };
+			var owner = new CountingOwner();
+			Assert.IsTrue(producer.StartIcyStream("synthetic", new MemoryStream(wire), 4, owner).Ok);
+			Assert.IsTrue(SpinWait.SpinUntil(() => owner.Calls == 1, TimeSpan.FromSeconds(3)));
+			Assert.AreEqual(0, process.DisposeCalls, "clean EOF must not dispose stdout");
+			var pcm = new byte[8];
+			int count = 0;
+			while (count < pcm.Length)
+			{
+				int read = producer.Read(pcm, count, pcm.Length - count, out _);
+				Assert.Greater(read, 0, "tail bytes lost before retirement");
+				count += read;
+			}
+			CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40, 50, 60, 70, 80 }, pcm);
+			Assert.IsTrue(SpinWait.SpinUntil(() => process.HasExited, TimeSpan.FromSeconds(3)));
+			producer.AudioStop();
+			Assert.AreEqual(1, process.DisposeCalls);
+			Assert.AreEqual(1, owner.Calls);
+		}
+
+		[Test]
+		[Timeout(5000)]
+		public void PartialAudioEofStillRetiresInsteadOfDraining()
+		{
+			using var process = new FixtureProcess();
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () => process);
+			var owner = new CountingOwner();
+			Assert.IsTrue(producer.StartIcyStream("synthetic", new MemoryStream(new byte[] { 1, 2 }), 4, owner).Ok);
+			Assert.IsTrue(process.Closed.Wait(TimeSpan.FromSeconds(2)));
+			Assert.IsTrue(SpinWait.SpinUntil(() => owner.Calls == 1, TimeSpan.FromSeconds(2)));
+			Assert.IsFalse(process.InputEnded.IsSet);
+			producer.AudioStop();
+			Assert.AreEqual(1, process.DisposeCalls);
+			Assert.AreEqual(1, owner.Calls);
+		}
+
+		private sealed class CountingOwner : IDisposable
+		{
+			private int calls;
+			public int Calls => Volatile.Read(ref calls);
+			public void Dispose() => Interlocked.Increment(ref calls);
+		}
+
+		private sealed class ObservedInput : MemoryStream
+		{
+			private readonly ManualResetEventSlim ended;
+			public ObservedInput(ManualResetEventSlim ended) => this.ended = ended;
+			protected override void Dispose(bool disposing)
+			{
+				base.Dispose(disposing);
+				if (disposing) ended.Set();
+			}
+		}
+
+		private sealed class CatPipeProcess : IFfmpegProcess
+		{
+			private readonly ManagedFfmpegProcess child = new ManagedFfmpegProcess();
+			private int disposed;
+			public int DisposeCalls => Volatile.Read(ref disposed);
+			public bool HasExited => child.HasExited;
+			public Stream Input => child.Input;
+			public Stream Output => child.Output;
+			public void Start(string executable, IReadOnlyList<string> arguments, Action<string> onErrorLine)
+				=> child.Start("/bin/cat", Array.Empty<string>(), onErrorLine);
+			public void BeginErrorRead() => child.BeginErrorRead();
+			public void Dispose() { if (Interlocked.Exchange(ref disposed, 1) == 0) child.Dispose(); }
+		}
+
 		private sealed class FaultAfterBytesStream : MemoryStream
 		{
 			private readonly int faultOffset;
@@ -288,10 +363,12 @@ namespace TS3ABotUnitTests
 			private int disposeCalls;
 			public int DisposeCalls => Volatile.Read(ref disposeCalls);
 			public ManualResetEventSlim Closed { get; } = new ManualResetEventSlim();
-			public MemoryStream Written { get; } = new MemoryStream();
+			public ManualResetEventSlim InputEnded { get; } = new ManualResetEventSlim();
+			public MemoryStream Written { get; }
+			public FixtureProcess() { Written = new ObservedInput(InputEnded); }
 			public bool Exited { get; set; }
 			public IReadOnlyList<string> Arguments { get; private set; } = Array.Empty<string>();
-			public bool HasExited => Exited || DisposeCalls != 0;
+			public bool HasExited => Exited || DisposeCalls != 0 || InputEnded.IsSet;
 			public Stream Input => started ? Written : throw new InvalidOperationException("Not started");
 			public Stream Output { get; } = new MemoryStream(new byte[] { 1, 2, 3, 4 });
 			public void Start(string executable, IReadOnlyList<string> arguments, Action<string> onErrorLine)
