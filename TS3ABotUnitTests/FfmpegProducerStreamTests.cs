@@ -1,4 +1,12 @@
 using NUnit.Framework;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using System.Threading.Tasks;
+using TS3AudioBot.Web;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -135,6 +143,112 @@ namespace TS3ABotUnitTests
 			CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40, 50, 60, 70, 80 }, process.Written.ToArray());
 			producer.AudioStop();
 			Assert.AreEqual(1, process.DisposeCalls);
+		}
+
+
+		[Test]
+		public async Task IcyHttpReconnectReplacesTruncatedMetadataGeneration()
+		{
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+			using var first = new FixtureProcess();
+			using var second = new FixtureProcess();
+			int requests = 0, starts = 0, metadataHeaders = 0;
+			var meta = new byte[32];
+			var title = Encoding.UTF8.GetBytes("StreamTitle='Recovered';");
+			Array.Copy(title, meta, title.Length);
+			var truncated = new byte[] { 10, 20, 30, 40, 2, 65, 66 };
+			var recovered = new byte[] { 50, 60, 70, 80, 2 }.Concat(meta)
+				.Concat(new byte[] { 90, 91, 92, 93, 0 }).ToArray();
+			using var host = WebServer.CreateListenerBuilder(new[] { "http://127.0.0.1" }, 0)
+				.Configure(app => app.Run(async ctx =>
+				{
+					if (ctx.Request.Headers["Icy-MetaData"] == "1")
+						Interlocked.Increment(ref metadataHeaders);
+					int n = Interlocked.Increment(ref requests);
+					var body = n == 1 ? truncated : recovered;
+					ctx.Response.Headers["icy-metaint"] = "4";
+					ctx.Response.ContentLength = body.Length;
+					await ctx.Response.Body.WriteAsync(body, 0, body.Length, ctx.RequestAborted);
+				})).Build();
+			try
+			{
+				await host.StartAsync(timeout.Token);
+				var addresses = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+				var uri = new Uri(addresses.Addresses.Single());
+				Assert.AreEqual("127.0.0.1", uri.Host);
+				using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+					() => Interlocked.Increment(ref starts) == 1 ? first : second);
+				string observed = null;
+				int updates = 0, endings = 0;
+				producer.OnSongUpdated += (_, e) => { observed = e.Title; Interlocked.Increment(ref updates); };
+				producer.OnSongEnd += (_, e) => Interlocked.Increment(ref endings);
+				Assert.IsTrue((await producer.StartForPlayer(uri.AbsoluteUri, null, true).WaitAsync(timeout.Token)).Ok);
+				Assert.IsTrue(first.Closed.Wait(TimeSpan.FromSeconds(3)));
+				Assert.AreEqual(0, Volatile.Read(ref updates));
+				CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40 }, first.Written.ToArray());
+				var pcm = new byte[8];
+				Assert.AreEqual(4, producer.Read(pcm, 0, pcm.Length, out _));
+				Assert.AreEqual(0, await Task.Run(() => producer.Read(pcm, 0, pcm.Length, out _)).WaitAsync(timeout.Token));
+				Assert.IsTrue(second.Closed.Wait(TimeSpan.FromSeconds(3)));
+				Assert.AreEqual(2, Volatile.Read(ref requests));
+				Assert.AreEqual(2, Volatile.Read(ref metadataHeaders));
+				Assert.AreEqual(2, Volatile.Read(ref starts));
+				Assert.AreEqual(1, Volatile.Read(ref updates));
+				Assert.AreEqual("Recovered", observed);
+				Assert.AreEqual(0, Volatile.Read(ref endings));
+				CollectionAssert.AreEqual(new byte[] { 50, 60, 70, 80, 90, 91, 92, 93 }, second.Written.ToArray());
+				producer.AudioStop();
+				Assert.AreEqual(1, first.DisposeCalls);
+				Assert.AreEqual(1, second.DisposeCalls);
+			}
+			finally
+			{
+				using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+				await host.StopAsync(stop.Token);
+			}
+		}
+
+		[Test]
+		public async Task StopDuringIcyHttpHeadersPreventsStaleProcessPublication()
+		{
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+			var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			int starts = 0;
+			using var host = WebServer.CreateListenerBuilder(new[] { "http://127.0.0.1" }, 0)
+				.Configure(app => app.Run(async ctx =>
+				{
+					requested.TrySetResult(true);
+					await release.Task.WaitAsync(ctx.RequestAborted);
+					ctx.Response.Headers["icy-metaint"] = "4";
+					ctx.Response.ContentLength = 5;
+					await ctx.Response.Body.WriteAsync(new byte[] { 1, 2, 3, 4, 0 }, 0, 5, ctx.RequestAborted);
+				})).Build();
+			try
+			{
+				await host.StartAsync(timeout.Token);
+				var addresses = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+				var uri = new Uri(addresses.Addresses.Single());
+				Assert.AreEqual("127.0.0.1", uri.Host);
+				using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () =>
+				{
+					Interlocked.Increment(ref starts);
+					return new FixtureProcess();
+				});
+				var pending = producer.StartForPlayer(uri.AbsoluteUri, null, true);
+				await requested.Task.WaitAsync(timeout.Token);
+				producer.AudioStop();
+				release.TrySetResult(true);
+				Assert.IsFalse((await pending.WaitAsync(timeout.Token)).Ok);
+				Assert.AreEqual(0, Volatile.Read(ref starts));
+				Assert.IsNull(producer.Position);
+			}
+			finally
+			{
+				release.TrySetResult(true);
+				using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+				await host.StopAsync(stop.Token);
+			}
 		}
 
 		private sealed class FaultAfterBytesStream : MemoryStream
