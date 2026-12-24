@@ -4,7 +4,8 @@
     <AssemblyName>TS3AudioBot</AssemblyName>
     <OutputType>Exe</OutputType>
     <LangVersion>8.0</LangVersion>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework Condition="'$(MssvValidationRuntime10)' != 'true'">net6.0</TargetFramework>
+    <TargetFramework Condition="'$(MssvValidationRuntime10)' == 'true'">net10.0</TargetFramework>
     <TargetLatestRuntimePatch>true</TargetLatestRuntimePatch>
     <RollForward>Major</RollForward>
     <Nullable>enable</Nullable>
@@ -124,5 +125,15 @@
   </Target>
   <Target Name="RejectValidationPublish" BeforeTargets="Publish" Condition="'$(MssvValidationBuild)' == 'true'">
     <Error Text="A source-validation build is not a publishable release." />
+  </Target>
+  <!-- Experimental exact supported-runtime qualification only. No ordinary
+       release or package may silently inherit this target. -->
+  <Target Name="RejectExperimentalRuntimeRelease" BeforeTargets="PrepareForBuild;Publish;Pack"
+          Condition="'$(MssvValidationRuntime10)' == 'true' And '$(MssvValidationBuild)' != 'true'">
+    <Error Text="Runtime 10 candidate is permitted only for validation builds." />
+  </Target>
+  <Target Name="RejectExperimentalRuntimePackage" BeforeTargets="Publish;Pack"
+          Condition="'$(MssvValidationRuntime10)' == 'true'">
+    <Error Text="Runtime 10 candidate cannot be published or packed." />
   </Target>
 </Project>
