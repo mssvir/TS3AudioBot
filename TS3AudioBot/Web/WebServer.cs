@@ -92,6 +92,13 @@ namespace TS3AudioBot.Web
 			cancelToken?.Dispose();
 			cancelToken = new CancellationTokenSource();
 
+			// Use one Kestrel options callback: the serviced 2.3 package does
+			// not expose the old ConfigureKestrel extension used below.
+			// Preserve wildcard precedence, loopback-only binding and explicit URLs.
+			var addrs = config.Hosts.Value.ToArray();
+			var port = config.Port.Value;
+			var anyIp = addrs.Contains("*");
+			var localhost = !anyIp && addrs.Length == 1 && addrs[0] == "localhost";
 			var host = new WebHostBuilder()
 				.SuppressStatusMessages(true)
 				.ConfigureLogging((context, logging) =>
@@ -101,6 +108,10 @@ namespace TS3AudioBot.Web
 				.UseKestrel(kestrel =>
 				{
 					kestrel.Limits.MaxRequestBodySize = 3_000_000; // 3 MiB should be enough
+					if (anyIp)
+						kestrel.ListenAnyIP(port);
+					else if (localhost)
+						kestrel.ListenLocalhost(port);
 				})
 				.ConfigureServices(services =>
 				{
@@ -150,18 +161,9 @@ namespace TS3AudioBot.Web
 				}
 			}
 
-			var addrs = config.Hosts.Value;
-			if (addrs.Contains("*"))
+			if (!anyIp && !localhost)
 			{
-				host.ConfigureKestrel(kestrel => { kestrel.ListenAnyIP(config.Port.Value); });
-			}
-			else if (addrs.Count == 1 && addrs[0] == "localhost")
-			{
-				host.ConfigureKestrel(kestrel => { kestrel.ListenLocalhost(config.Port.Value); });
-			}
-			else
-			{
-				host.UseUrls(addrs.Select(uri => new UriBuilder(uri) { Port = config.Port }.Uri.AbsoluteUri).ToArray());
+				host.UseUrls(addrs.Select(uri => new UriBuilder(uri) { Port = port }.Uri.AbsoluteUri).ToArray());
 			}
 
 			Log.Info("Starting Webserver on port {0}", config.Port.Value);

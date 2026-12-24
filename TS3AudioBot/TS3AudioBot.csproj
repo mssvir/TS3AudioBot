@@ -39,6 +39,8 @@
     <PackageReference Include="Microsoft.AspNetCore.Cors" Version="2.3.15" />
     <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.3.15" />
     <PackageReference Include="Microsoft.AspNetCore.StaticFiles" Version="2.3.15" />
+    <!-- Resolve the patched WebUtilities package rather than the older transitive minimum. -->
+    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="2.3.15" />
     <!-- Keep the compatibility target while excluding the audited vulnerable 4.5.0 dependency. -->
     <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" />
     <!-- CVE-2024-38095: enforce the patched .NET 6-compatible ASN.1 dependency. -->
