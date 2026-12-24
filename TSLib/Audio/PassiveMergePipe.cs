@@ -15,6 +15,14 @@ using System.Runtime.InteropServices;
 
 namespace TSLib.Audio
 {
+	// Serialized, synchronous arithmetic boundary. No producer ownership or
+	// buffering is transferred. Only the complete sample prefix is passed.
+	public interface IPcmMergeBackend
+	{
+		void Accumulate(ReadOnlySpan<short> pcm, Span<int> sum);
+		void Finish(ReadOnlySpan<int> sum, Span<short> pcm);
+	}
+
 	public class PassiveMergePipe : IAudioPassiveProducer, ICollection<IAudioPassiveProducer>
 	{
 		private IAudioPassiveProducer[] safeProducerList = Array.Empty<IAudioPassiveProducer>();
@@ -22,6 +30,13 @@ namespace TSLib.Audio
 		private readonly object listLock = new object();
 		private bool changed;
 		private readonly int[] accBuffer = new int[4096];
+		private readonly IPcmMergeBackend? backend;
+
+		public PassiveMergePipe() { }
+		public PassiveMergePipe(IPcmMergeBackend backend)
+		{
+			this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
+		}
 
 		public int Count => safeProducerList.Length;
 		public bool IsReadOnly => false;
@@ -99,12 +114,19 @@ namespace TSLib.Audio
 					continue;
 
 				read = Math.Max(read, ppread);
-				for (int i = 0; i < ppread / 2; i++)
-					accBuffer[i] += pcmBuffer[i];
+				// The legacy nonzero-offset behavior is intentionally unchanged.
+				if (backend != null && offset == 0 && ppread >= 2 && ppread <= maxReadLength)
+					backend.Accumulate(pcmBuffer.Slice(0, ppread / 2), accBuffer.AsSpan(0, ppread / 2));
+				else
+					for (int i = 0; i < ppread / 2; i++)
+						accBuffer[i] += pcmBuffer[i];
 			}
 
-			for (int i = 0; i < read / 2; i++)
-				pcmBuffer[i] = (short)Math.Max(Math.Min(accBuffer[i], short.MaxValue), short.MinValue);
+			if (backend != null && offset == 0 && read >= 2 && read <= maxReadLength)
+				backend.Finish(accBuffer.AsSpan(0, read / 2), pcmBuffer.Slice(0, read / 2));
+			else
+				for (int i = 0; i < read / 2; i++)
+					pcmBuffer[i] = (short)Math.Max(Math.Min(accBuffer[i], short.MaxValue), short.MinValue);
 
 			return read;
 		}

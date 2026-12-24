@@ -109,3 +109,42 @@ int32_t mssv_pcm_mono_to_stereo(uint8_t* pcm, uint32_t input_length, uint32_t ca
     }
     return 0;
 }
+
+uint32_t mssv_pcm_mix_abi_version(void) { return 1u; }
+
+int32_t mssv_pcm_mix_accumulate(const uint8_t* pcm, int32_t* sum, uint32_t samples)
+{
+    if (samples > MSSV_PCM_MAX_BYTES / 2u || (samples && (!pcm || !sum))) return -1;
+    uint32_t i = 0;
+#if defined(MSSV_PCM_HAVE_SSE2)
+    for (; samples - i >= 8u; i += 8u) {
+        const auto input = _mm_loadu_si128(reinterpret_cast<const __m128i*>(pcm + i * 2u));
+        const auto signs = _mm_srai_epi16(input, 15);
+        const auto low = _mm_unpacklo_epi16(input, signs);
+        const auto high = _mm_unpackhi_epi16(input, signs);
+        auto* dst = reinterpret_cast<__m128i*>(sum + i);
+        _mm_storeu_si128(dst, _mm_add_epi32(_mm_loadu_si128(dst), low));
+        _mm_storeu_si128(dst + 1, _mm_add_epi32(_mm_loadu_si128(dst + 1), high));
+    }
+#endif
+    for (; i < samples; ++i)
+        sum[i] = static_cast<int32_t>(static_cast<uint32_t>(sum[i]) +
+            static_cast<uint32_t>(load_s16le(pcm + i * 2u)));
+    return 0;
+}
+
+int32_t mssv_pcm_mix_finish(const int32_t* sum, uint8_t* pcm, uint32_t samples)
+{
+    if (samples > MSSV_PCM_MAX_BYTES / 2u || (samples && (!pcm || !sum))) return -1;
+    uint32_t i = 0;
+#if defined(MSSV_PCM_HAVE_SSE2)
+    for (; samples - i >= 8u; i += 8u) {
+        const auto* src = reinterpret_cast<const __m128i*>(sum + i);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(pcm + i * 2u),
+            _mm_packs_epi32(_mm_loadu_si128(src), _mm_loadu_si128(src + 1)));
+    }
+#endif
+    for (; i < samples; ++i)
+        store_s16le(pcm + i * 2u, std::clamp(sum[i], int32_t{-32768}, int32_t{32767}));
+    return 0;
+}

@@ -36,6 +36,7 @@ namespace TS3AudioBot.Audio
 		public Player(ConfRoot confRoot, ConfBot config, DedicatedTaskScheduler scheduler, Id id)
 		{
 			this.scheduler = scheduler;
+			MergePipe = NativePcmMix.CreatePipe();
 
 			FfmpegProducer = new FfmpegProducer(confRoot.Tools.Ffmpeg, scheduler, id);
 			StallCheckPipe = new StallCheckPipe();
@@ -43,7 +44,6 @@ namespace TS3AudioBot.Audio
 			Volume = config.Audio.Volume.Default;
 			EncoderPipe = NativeOpusEncoder.CreatePipe(SendCodec, ScaleBitrate(config.Audio.Bitrate));
 			TimePipe = new PreciseTimedPipe(EncoderPipe, id) { ReadBufferSize = EncoderPipe.PacketSize };
-			MergePipe = new PassiveMergePipe();
 
 			config.Audio.Bitrate.Changed += (s, e) => EncoderPipe.Bitrate = ScaleBitrate(e.NewValue);
 

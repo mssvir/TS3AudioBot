@@ -32,6 +32,17 @@ MSSV_PCM_API int32_t mssv_pcm_adjust_volume(uint8_t* pcm, uint32_t length, float
  * Both capacity and input_length are bounded. */
 MSSV_PCM_API int32_t mssv_pcm_mono_to_stereo(uint8_t* pcm, uint32_t input_length, uint32_t capacity);
 
+/* Additive mix ABI; independent version, existing PCM ABI unchanged.
+ * Each operation uses samples (not bytes), at most MAX_BYTES/2.
+ * Caller provides nonoverlapping PCM and aligned int32 accumulator arrays
+ * of at least samples elements. Accumulation wraps modulo 2^32 like the
+ * unchecked managed int loop; clipping occurs only at finish.
+ * Zero samples permit null pointers. Invalid lengths/nulls fail before writes.
+ */
+MSSV_PCM_API uint32_t mssv_pcm_mix_abi_version(void);
+MSSV_PCM_API int32_t mssv_pcm_mix_accumulate(const uint8_t* pcm, int32_t* sum, uint32_t samples);
+MSSV_PCM_API int32_t mssv_pcm_mix_finish(const int32_t* sum, uint8_t* pcm, uint32_t samples);
+
 #ifdef __cplusplus
 }
 #endif
