@@ -21,7 +21,8 @@ namespace TS3AudioBot.Audio
 		internal const string ServicePathVariable = "MSSV_NATIVE_SESSION_LIBRARY";
 		internal const string ServiceDigestVariable = "MSSV_NATIVE_SESSION_SHA256";
 		private const long MaxImageBytes = 64 * 1024 * 1024;
-		private static readonly Lazy<LoadedImage> Image = new Lazy<LoadedImage>(Load);
+		private static readonly Lazy<LoadedImage> Image = new Lazy<LoadedImage>(() => Load(IsServiceRequested));
+		private static readonly Lazy<LoadedImage> ReceiveServiceImage = new Lazy<LoadedImage>(() => Load(true));
 
 		// Keep both the library and its descriptor alive for the process
 		// lifetime, including SafeHandle finalizers and cached P/Invoke stubs.
@@ -39,9 +40,16 @@ namespace TS3AudioBot.Audio
 
 		internal static IntPtr GetHandle() => Image.Value.Handle;
 
-		private static LoadedImage Load()
+		private static bool IsServiceRequested => FfmpegProcessFactory.ConfiguredMode == FfmpegProcessMode.NativeCanary || NativePcmGain.IsNativeRequested || NativeOpusEncoder.IsNativeRequested || NativePcmMix.IsNativeRequested;
+
+		// Receive-only consumers must explicitly select the independently pinned
+		// service image, even when every playback backend remains managed.
+		internal static IntPtr GetReceiveHandle(bool service) => service
+			? (IsServiceRequested ? Image.Value.Handle : ReceiveServiceImage.Value.Handle)
+			: GetHandle();
+
+		private static LoadedImage Load(bool service)
 		{
-			bool service = FfmpegProcessFactory.ConfiguredMode == FfmpegProcessMode.NativeCanary || NativePcmGain.IsNativeRequested || NativeOpusEncoder.IsNativeRequested || NativePcmMix.IsNativeRequested;
 			var file = OpenVerified(
 				System.Environment.GetEnvironmentVariable(service ? ServicePathVariable : PathVariable),
 				System.Environment.GetEnvironmentVariable(service ? ServiceDigestVariable : DigestVariable),
