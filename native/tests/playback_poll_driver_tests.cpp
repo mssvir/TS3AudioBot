@@ -72,6 +72,53 @@ void run_pair()
     }
     throw std::runtime_error("shared playback test deadline");
 }
+void replace_blocked_source()
+{
+    Player player(1,32000);
+    Sink old_sink,new_sink,other_sink;
+    Reactor reactor;
+    Driver driver;
+    old_sink.blocked=true;
+    const char* original[]={"-c","head -c 3840 /dev/zero; exec /bin/sleep 30"};
+    const char* next[]={"-c","head -c 1920 /dev/zero"};
+    expect(player.start("/bin/sh",original,2).status==MSSV_SESSION_STARTED,"old decoder");
+    const auto old=reactor.attach(player,old_sink);
+    expect(old.has_value(),"old attachment");
+    const auto epoch=Clock::now();
+    const auto now=[&]{return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-epoch).count());};
+    while(Clock::now()<epoch+std::chrono::seconds(2)){
+        expect(reactor.run_ready(now()),"old tick");
+        if(reactor.outcome(*old)->state==Reactor::State::blocked)break;
+        expect(driver.wait(reactor,now()).state==Driver::State::ready,"old wait");
+    }
+    expect(reactor.outcome(*old)->state==Reactor::State::blocked&&old_sink.count==0,"old packet held");
+    expect(!reactor.replace_source(*old,old_sink,"/bin/sh",next,2,100,1000).token&&
+        reactor.interest(*old).has_value(),"same sink rejected");
+    expect(!reactor.replace_source(*old,new_sink,"/bin/sh",next,2,10001,1000).token&&
+        reactor.interest(*old).has_value(),"invalid cleanup budget preserves attachment");
+    const auto replacement=reactor.replace_source(*old,new_sink,"/bin/sh",next,2,100,1000,123);
+    expect(replacement.token&&replacement.start.status==MSSV_SESSION_STARTED&&
+        !reactor.interest(*old)&&!reactor.notify_writable(*old,-1),"new generation invalidates old callbacks");
+    const auto token=*replacement.token;
+    expect(reactor.playout(token)->position_ns==123&&reactor.playout(token)->accepted_packets==0,"new offset");
+    while(Clock::now()<epoch+std::chrono::seconds(5)){
+        expect(reactor.run_ready(now()),"new tick");
+        const auto outcome=reactor.outcome(token);
+        expect(outcome&&outcome->state!=Reactor::State::failed,"new source healthy");
+        if(outcome->state==Reactor::State::completed){
+            expect(new_sink.count==1&&old_sink.count==0&&reactor.playout(token)->accepted_packets==1,
+                "no held old packet escapes replacement");
+            const auto failed=reactor.replace_source(token,other_sink,"/nonexistent/mssv-test-decoder",
+                nullptr,0,100,1000);
+            expect(!failed.token&&failed.start.status!=MSSV_SESSION_STARTED&&!reactor.interest(token)&&
+                mssv_session_active_count()==0,"failed replacement detaches and cleans old decoder");
+            return;
+        }
+        expect(driver.wait(reactor,now()).state==Driver::State::ready,"new wait");
+    }
+    throw std::runtime_error("replacement deadline");
+}
 void control_wake()
 {
     Reactor reactor;
@@ -98,6 +145,7 @@ int main()
     try {
         control_wake();
         run_pair();
+        replace_blocked_source();
         std::cout << "mssv shared playback poll driver tests: ok\n";
         return 0;
     } catch (const std::exception& e) {

@@ -65,7 +65,7 @@ public:
                                                std::uint64_t position_ns = 0) noexcept
     {
         for (const auto& slot : slots_)
-            if (slot.player == &player) return std::nullopt;
+            if (slot.player == &player || slot.sink == &sink) return std::nullopt;
         if (generation_ == std::numeric_limits<std::uint64_t>::max()) return std::nullopt;
         for (std::size_t i = 0; i < Capacity; ++i) {
             auto& slot = slots_[i];
@@ -91,6 +91,38 @@ public:
         slot->player->pause();
         *slot = Slot{};
         return true;
+    }
+
+    // Serialized track replacement. The caller must first drain or discard
+    // old transport staging and provide a distinct sink bound to the new
+    // track; this reactor only owns the held (not yet staged) packet.
+    // Invalid requests preserve the old attachment. Once replacement starts,
+    // old callbacks are stale even if stopping or spawning fails.
+    struct Replacement {
+        std::optional<Token> token;
+        NativePlaybackSession::Start start;
+    };
+    [[nodiscard]] Replacement replace_source(Token token, AudioPacketSink& next_sink,
+        const char* executable, const char* const* args, std::uint32_t count,
+        std::uint32_t grace_ms, std::uint32_t kill_ms, std::uint64_t position_ns=0) noexcept
+        requires requires(Player& player) {
+            { player.replace(executable,args,count,grace_ms,kill_ms) };
+        }
+    {
+        auto* slot=find(token);
+        if(!slot || grace_ms>10000 || kill_ms>10000 || !executable)
+            return {{},{MSSV_SESSION_SPAWN_FAILED,EINVAL,0}};
+        if(generation_==std::numeric_limits<std::uint64_t>::max())
+            return {{},{MSSV_SESSION_SPAWN_FAILED,EOVERFLOW,0}};
+        for(const auto& item:slots_)
+            if(item.sink==&next_sink) return {{},{MSSV_SESSION_SPAWN_FAILED,EBUSY,0}};
+        auto* player=slot->player;
+        (void)detach(token);
+        const auto started=player->replace(executable,args,count,grace_ms,kill_ms);
+        if(started.status!=MSSV_SESSION_STARTED)return {{},started};
+        // No callback/reentry is allowed during replace. Capacity and
+        // generation were reserved by detaching the same serialized slot.
+        return {attach(*player,next_sink,position_ns),started};
     }
 
     [[nodiscard]] bool pause(Token token) noexcept

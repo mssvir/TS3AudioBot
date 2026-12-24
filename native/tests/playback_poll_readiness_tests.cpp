@@ -71,6 +71,8 @@ void read_and_control()
     const auto t = reactor.attach(player, sink);
     expect(t && reactor.run_ready(0), "attach and read wait");
     expect(reactor.interest(*t)->read_fd == source.fd[0], "source interest");
+    expect(driver.wait(reactor,0,source.fd[0]).state==Driver::State::failed &&
+        !reactor.interest(*t)->immediate,"aliased control/source rejected without notification");
     source.signal(); control.signal();
     expect(driver.wait(reactor, 0, control.fd[0]).state == Driver::State::control, "control wins");
     expect(reactor.interest(*t)->immediate, "source readiness not lost");

@@ -49,6 +49,12 @@ public:
             if (interest->write_fd >= 0)
                 append(interest->write_fd, POLLOUT, Entry{*token, true, false});
         }
+        // Match RuntimePoll's independent descriptor contract. Aliasing a
+        // control fd or two player interests would route one event to
+        // unrelated owners; reject before any notification or blocking.
+        for(std::size_t i=0;i<count;++i)
+            for(std::size_t j=0;j<i;++j)
+                if(fds[i].fd==fds[j].fd)return {State::failed,EINVAL};
         if (count == 0 && !next) return {immediate ? State::ready : State::idle};
         // Even when a player has immediate work, check the control wake
         // channel and other ready fds with timeout zero to avoid starvation.

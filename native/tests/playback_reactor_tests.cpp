@@ -81,6 +81,7 @@ void fair_dispatch()
     expect(r.playout(*at)->accepted_packets==2&&r.playout(*bt)->accepted_packets==2,
         "held retries and independent sessions count once");
     expect(r.detach(*at), "detach");
+    expect(!r.attach(c,sb),"one sink cannot own two player attachments");
     const auto ct = r.attach(c, sc);
     expect(ct && ct->slot == at->slot && ct->generation != at->generation &&
         !r.notify_writable(*at, 42) && !r.detach(*at), "stale token rejected");
