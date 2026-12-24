@@ -850,7 +850,10 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     const auto& sent_item=sent_round.polled.items[0];
     const auto& sent_dispatch=sent_round.dispatched[0].connection;
     expect(sent_dispatch.kind==ConnectionDispatchKind::io&&sent_dispatch.io&&
-        sent_dispatch.io->datagram_sent,"targeted whisper datagram accepted by UDP");
+        sent_dispatch.io->datagram_sent&&sent_dispatch.io->transmitted_header&&
+        sent_dispatch.io->transmitted_header->type==Type::voice_whisper&&
+        sent_dispatch.io->transmitted_header->packet_id==0,
+        "targeted whisper exact kernel send receipt");
     const auto targeted=open_plain_packet(material,Direction::client_to_server,receive_peer());
     const std::array<std::uint8_t,18> targeted_bytes{0,0,5,1,1,1,2,3,4,5,6,7,8,0x12,0x34,0xaa,0xbb,0xcc};
     expect(targeted&&targeted->header.type==Type::voice_whisper&&targeted->header.packet_id==0&&
@@ -914,7 +917,7 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
                 opus_decoder_create(48000,2,&error),opus_decoder_destroy);
             expect(decoder&&error==OPUS_OK,"independent Opus decoder");
             std::array<opus_int16,1920> decoded{};
-            std::size_t packets=0;
+            std::size_t packets=0,receipts=0;
             bool audible=false,complete=false;
             const auto session_time=sample.steady;
             const auto wall_start=InitState::Clock::now();
@@ -934,6 +937,12 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
                     (dispatch.kind==ConnectionDispatchKind::io&&dispatch.io&&
                      (dispatch.io->step==H::progress||dispatch.io->step==H::waiting)),
                     "owned media connection progress");
+                if(dispatch.io&&dispatch.io->datagram_sent){
+                    const auto& header=dispatch.io->transmitted_header;
+                    expect(header&&header->type==type&&header->packet_id==first_id+receipts,
+                        "real media exact kernel send receipt");
+                    ++receipts;
+                }
                 for(;;){
                     const auto bytes=recv(peer.fd,raw.data(),raw.size(),MSG_DONTWAIT);
                     if(bytes<0){
@@ -970,7 +979,10 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
                     complete=true;break;
                 }
             }
-            expect(complete&&audible&&packets==20,"owned real FFmpeg to UDP complete and audible");
+            const auto playout=media_reactor.playout(*token);
+            expect(complete&&audible&&packets==20&&receipts==20&&playout&&
+                playout->accepted_packets==receipts,
+                "owned real FFmpeg staged, sent, peer received and decoded counts match");
             expect(media_reactor.detach(*token)&&media.stop(100,1000)==0&&
                 mssv_session_active_count()==0,"owned real media cleanup");
         };
@@ -1478,7 +1490,10 @@ void loopback_command_session()
         driver.bootstrap_receive(raw).state==UdpSocket::State::invalid,"bootstrap closed");
     const auto pending=driver.schedule(1,0);
     expect(pending&&pending->write_interest&&pending->deadline_ms==100,"pending init readiness");
-    expect(driver.poll_send(1,1)==P::sent,"send clientinit");
+    std::optional<Header> receipt;
+    expect(driver.poll_send(1,1,&receipt)==P::sent&&receipt&&
+        receipt->type==Type::command&&receipt->packet_id==1,"clientinit kernel send receipt");
+    expect(driver.poll_send(1,1,&receipt)==P::wait&&!receipt,"no stale receipt on wait");
     const auto waiting=driver.schedule(1,1);
     expect(waiting&&!waiting->write_interest&&waiting->deadline_ms==100,"handshake timer without write");
     readable(peer.fd);
@@ -1510,7 +1525,8 @@ void loopback_command_session()
     expect(driver.take(1,3,Type::command,assembled,std::span{output}.first(command_text_limit)).status==
         O::invalid&&!driver.ready(),"overlap must not consume confirmation");
     expect(driver.take(1,3,Type::command,assembled,text).status==O::confirmed&&driver.ready()&&
-        driver.poll_send(1,3)==P::sent,"confirmation and outgoing ACK");
+        driver.poll_send(1,3,&receipt)==P::sent&&receipt&&receipt->type==Type::ack&&
+        receipt->client_id==7,"confirmation and outgoing ACK receipt");
     const auto retry=driver.schedule(1,3);
     const auto due=driver.schedule(1,1001);
     expect(retry&&!retry->write_interest&&retry->deadline_ms==1001&&
@@ -1529,5 +1545,8 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(int argc,char** argv){if(argc>2)return 2;try{loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+int main(int argc,char** argv){if(argc>2)return 2;try{
+if(argc==2&&std::string_view(argv[1])=="--receipt"){loopback_command_session();std::cout<<"UDP send receipt tests: ok\n";return 0;}
+if(argc==2&&std::string_view(argv[1])=="--owner"){owned_connection_confirmation(nullptr);std::cout<<"owned connection receipt tests: ok\n";return 0;}
+loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

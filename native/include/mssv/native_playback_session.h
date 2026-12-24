@@ -75,6 +75,17 @@ public:
         return result;
     }
 
+    // Serialized track replacement/seek. Owner must detach from any
+    // reactor first, which discards its held packet. Never spawn the
+    // replacement if cleanup fails; failed spawn leaves an idle source.
+    [[nodiscard]] Start replace(const char* executable,const char* const* args,
+        std::uint32_t count,std::uint32_t grace_ms,std::uint32_t kill_ms) noexcept
+    {
+        const auto error=stop(grace_ms,kill_ms);
+        if(error!=0)return {MSSV_SESSION_SPAWN_FAILED,error,0};
+        return start(executable,args,count);
+    }
+
     void pause() noexcept
     {
         paused_ = true;

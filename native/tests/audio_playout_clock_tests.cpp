@@ -46,6 +46,14 @@ void playback()
     expect(!clock.start(101*p) && !clock.pause(101*p) && !clock.accepted(101*p) && !clock.snapshot(101*p), "reject backward time");
     expect(clock.snapshot(102*p)->position_ns==3*p, "backward time does not change state");
 }
+void accepted_count()
+{
+    AudioPlayoutClock clock;
+    expect(clock.start(0,123)&&clock.accepted(0),"accept packet");
+    expect(clock.snapshot(0)->accepted_packets==1,"count separate from arbitrary offset");
+    expect(clock.pause(1)&&!clock.accepted(1)&&clock.snapshot(1)->accepted_packets==1,"paused no count");
+    expect(clock.start(2,456)&&clock.snapshot(2)->accepted_packets==0,"new track count");
+}
 void initial_lifecycle()
 {
     AudioPlayoutClock clock;
@@ -66,6 +74,6 @@ void bounded()
 }
 int main()
 {
-    try { playback(); initial_lifecycle(); bounded(); std::cout << "audio playout clock tests: ok\n"; return 0; }
+    try { playback(); accepted_count(); initial_lifecycle(); bounded(); std::cout << "audio playout clock tests: ok\n"; return 0; }
     catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

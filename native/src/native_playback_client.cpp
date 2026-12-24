@@ -91,6 +91,7 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
     Clock::time_point next_probe{};
     std::array<char,normal_outgoing_limit> probe_wire{};
     bool produced=false;
+    std::uint64_t voice_sent=0;
     auto deadline=Clock::now()+30s;
 
     const auto run=[&]() -> const char* {
@@ -116,7 +117,13 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
                 case Kind::io:
                     if(!event.io||event.io->step==Step::failed||event.io->step==Step::invalid)
                         return "transport_failed";
-                    if(token) (void)sink->notify_after_send(reactor,*token,item,event);
+                    if(token){
+                        if(event.io->datagram_sent){
+                            if(!event.io->transmitted_header)return "transport_receipt_missing";
+                            if(event.io->transmitted_header->type==Type::voice)++voice_sent;
+                        }
+                        (void)sink->notify_after_send(reactor,*token,item,event);
+                    }
                     break;
                 case Kind::command: {
                     const auto messages=queue.drain_commands(item,8,assembled,text,&PlaybackProbe::receive,&probe);
@@ -173,7 +180,15 @@ const char* play(Queue::PollSet& set, OwnedReconnect<>& connection, ConnectionPo
             if(outcome->state==Reactor::State::completed){
                 const auto plan=set.snapshot(handle,Clock::now());
                 if(!plan||!plan->transport) return "transport_failed";
-                if(!plan->transport->write_interest) return produced?nullptr:"empty_audio";
+                if(!plan->transport->write_interest){
+                    if(!produced)return "empty_audio";
+                    const auto playout=reactor.playout(*token);
+                    if(!playout||!voice_sent||playout->accepted_packets!=voice_sent)
+                        return "transport_audio_count_mismatch";
+                    std::cout<<"audio_staged="<<playout->accepted_packets
+                             <<" udp_voice_sent="<<voice_sent<<'\n'<<std::flush;
+                    return nullptr;
+                }
             }
         }
         return stopping?"interrupted":"deadline_expired";

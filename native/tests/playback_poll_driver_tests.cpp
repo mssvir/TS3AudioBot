@@ -58,6 +58,8 @@ void run_pair()
         }
         if (as->state == Reactor::State::completed && bs->state == Reactor::State::completed) {
             expect(released && sa.count == 2 && sb.count == 2, "all packets accepted");
+            expect(reactor.playout(*at)->accepted_packets==sa.count&&
+                reactor.playout(*bt)->accepted_packets==sb.count,"actual process packet accounting");
             expect(reactor.detach(*at) && reactor.detach(*bt), "detached");
             expect(a.stop(100, 1000) == 0 && b.stop(100, 1000) == 0 &&
                 mssv_session_active_count() == 0, "all decoders cleaned");

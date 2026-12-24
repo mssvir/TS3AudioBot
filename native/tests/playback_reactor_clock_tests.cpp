@@ -62,7 +62,9 @@ void acceptance_and_lifecycle()
     const auto ct=r.attach(c,sc,100*p);
     expect(ct&&ct->generation!=at->generation&&!r.playout(*at),"new generation");
     check(r,*ct,100*p,0,true);
+    expect(r.playout(*ct)->accepted_packets==0,"seek resets attachment packet count");
     expect(r.run_ready(3*p),"seek offset acceptance");check(r,*ct,101*p,p,true);
+    expect(r.playout(*ct)->accepted_packets==1,"packet count independent of seek offset");
 }
 void failure_paths()
 {

@@ -17,6 +17,7 @@ struct OwnedConnectionIo {
     OwnedHandshakeStep step=OwnedHandshakeStep::waiting;
     std::optional<UdpCommandInput> input;
     bool datagram_sent=false;
+    std::optional<Header> transmitted_header{};
 };
 
 struct ServerKeyVerifier {
@@ -105,10 +106,11 @@ public:
         // Service hard sender/queue deadlines even without POLLOUT.
         // On ordinary events the ready send path has priority over reads.
         if((writable&&p->write_interest)||(p->deadline_ms&&*ms>=*p->deadline_ms)){
-            const auto sent=driver_.poll_send(session_epoch_,*ms);
+            std::optional<Header> transmitted;
+            const auto sent=driver_.poll_send(session_epoch_,*ms,&transmitted);
             if(sent==ReliablePoll::failed)return {R::failed,{}};
             const bool accepted=sent==ReliablePoll::sent;
-            return {accepted?R::progress:R::waiting,{},accepted};
+            return {accepted?R::progress:R::waiting,{},accepted,transmitted};
         }
         if(!readable||!driver_.read_interest(session_epoch_))return {R::waiting,{}};
         const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch);

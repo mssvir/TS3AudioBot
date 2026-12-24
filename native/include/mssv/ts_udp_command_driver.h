@@ -695,10 +695,17 @@ public:
     [[nodiscard]] std::optional<CommandIoSchedule> schedule(std::uint64_t id,
         std::uint64_t now) const noexcept
     {return matches(id)?session_.schedule(id,now):std::nullopt;}
-    [[nodiscard]] ReliablePoll poll_send(std::uint64_t id,std::uint64_t now) noexcept
+    // Optional receipt describes the exact datagram accepted by the
+    // kernel AND committed by this session poll. It is not peer delivery.
+    // Always clear caller storage on wait, blocked, failed or stale calls.
+    [[nodiscard]] ReliablePoll poll_send(std::uint64_t id,std::uint64_t now,
+        std::optional<Header>* transmitted=nullptr) noexcept
     {
+        if(transmitted)transmitted->reset();
         if(!matches(id))return ReliablePoll::failed;
-        const auto result=session_.poll(id,now,send_wire,&socket_);
+        ReceiptContext context{&socket_,{}};
+        const auto result=session_.poll(id,now,send_with_receipt,&context);
+        if(result==ReliablePoll::sent&&transmitted)*transmitted=context.header;
         if(result==ReliablePoll::failed){(void)session_.close(id);socket_.close();}
         return result;
     }
@@ -873,6 +880,17 @@ private:
         if(result.state==UdpSocket::State::ok)return WireSend::accepted;
         if(result.state==UdpSocket::State::would_block)return WireSend::would_block;
         return WireSend::fatal;
+    }
+    struct ReceiptContext { UdpSocket* socket; std::optional<Header> header; };
+    static WireSend send_with_receipt(void* opaque,std::span<const std::uint8_t> raw) noexcept
+    {
+        auto& context=*static_cast<ReceiptContext*>(opaque);
+        const auto result=send_wire(context.socket,raw);
+        if(result==WireSend::accepted){
+            const auto view=parse_datagram(Direction::client_to_server,raw);
+            if(view)context.header=view->header;
+        }
+        return result;
     }
     UdpSocket socket_;
     InitWireExchange init_;

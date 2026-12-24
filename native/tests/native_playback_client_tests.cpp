@@ -368,7 +368,9 @@ void verify_playback(const char* client_exe,const char* ffmpeg,LoopbackPeer& pee
     std::array<char,128> result{};
     const auto size=read(output.value,result.data(),result.size());
     expect(size>0&&std::string_view(result.data(),static_cast<std::size_t>(size))==
-        "session_confirmed\nplayback_complete\n","native client reports natural playback completion");
+        ("session_confirmed\naudio_staged="+std::to_string(audio_packets)+
+         " udp_voice_sent="+std::to_string(audio_packets)+"\nplayback_complete\n"),
+        "native client reports exact staged and kernel-accepted voice counts at completion");
     expect(mssv_session_stop(raw,100,1000)==0&&mssv_session_active_count()==0,"native client fixture cleanup");
 }
 

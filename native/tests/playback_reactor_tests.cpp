@@ -78,6 +78,8 @@ void fair_dispatch()
     expect(r.run_ready(40'000'002) && sa.accepted == 1, "no immediate catch-up burst");
     expect(r.run_ready(60'000'001) && sa.accepted == 2 && sa.delivered[1] == 2, "next packet ordered");
     expect(r.run_ready(80'000'001) && r.outcome(*at)->state == State::completed, "completion");
+    expect(r.playout(*at)->accepted_packets==2&&r.playout(*bt)->accepted_packets==2,
+        "held retries and independent sessions count once");
     expect(r.detach(*at), "detach");
     const auto ct = r.attach(c, sc);
     expect(ct && ct->slot == at->slot && ct->generation != at->generation &&

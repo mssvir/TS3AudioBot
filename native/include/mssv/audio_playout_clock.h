@@ -18,6 +18,7 @@ public:
         std::uint64_t position_ns;
         std::uint64_t buffered_ns;
         bool running;
+        std::uint64_t accepted_packets;
     };
 
     // Explicit track start or seek. Old remote buffer is discarded. Time
@@ -26,6 +27,7 @@ public:
     {
         if (!observe(now)) return false;
         position_ = position;
+        accepted_packets_ = 0;
         remote_end_ = now;
         started_ = running_ = true;
         return true;
@@ -40,6 +42,7 @@ public:
         if (position_ > max - packet_ns || base > max - packet_ns) return false;
         (void)observe(now);
         position_ += packet_ns;
+        ++accepted_packets_;
         remote_end_ = base + packet_ns;
         return true;
     }
@@ -67,7 +70,7 @@ public:
     [[nodiscard]] std::optional<Snapshot> snapshot(std::uint64_t now) noexcept
     {
         if (!observe(now)) return std::nullopt;
-        return Snapshot{position_, running_ && remote_end_ > now ? remote_end_ - now : 0, running_};
+        return Snapshot{position_, running_ && remote_end_ > now ? remote_end_ - now : 0, running_, accepted_packets_};
     }
 
 private:
@@ -82,7 +85,7 @@ private:
         return true;
     }
 
-    std::uint64_t position_ = 0, remote_end_ = 0, last_ = 0;
+    std::uint64_t position_ = 0, remote_end_ = 0, last_ = 0, accepted_packets_ = 0;
     bool seen_ = false, started_ = false, running_ = false;
 };
 } // namespace mssv

@@ -104,7 +104,16 @@ int main()
         exercise(stereo, "head -c 7683 /dev/zero", true, 2, 3, epoch);
         const char* args[] = {"30"};
         expect(player.start("/bin/sleep", args, 1).status == MSSV_SESSION_STARTED, "long decoder");
-        expect(player.stop(100, 1000) == 0 && mssv_session_active_count() == 0, "explicit cancellation");
+        const char* next[]={"-c","head -c 1920 /dev/zero"};
+        expect(player.replace("/bin/sh",next,2,10001,1000).error==EINVAL&&
+            player.start("/bin/sh",next,2).error==EBUSY,"invalid replacement leaves current source");
+        expect(player.replace("/nonexistent/mssv-test-decoder",nullptr,0,100,1000).status!=MSSV_SESSION_STARTED&&
+            mssv_session_active_count()==0,"failed replacement leaves no old process");
+        expect(player.start("/bin/sleep",args,1).status==MSSV_SESSION_STARTED,"new source after failure");
+        expect(player.replace("/bin/sh",next,2,100,1000).status==MSSV_SESSION_STARTED,
+            "replace only after old process stopped");
+        expect(player.stop(100,1000)==0&&mssv_session_active_count()==0,"replacement cleanup");
+        exercise(player,"head -c 1920 /dev/zero",true,1,0,epoch);
         std::cout << "mssv native playback session tests: ok\n";
         return 0;
     } catch (const std::exception& e) {

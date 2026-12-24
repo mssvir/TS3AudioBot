@@ -103,6 +103,8 @@ void write_and_invalid_fd()
     sa.blocked = false;
     expect(reactor.run_ready(1) && sa.accepted == 1 && a.ticks == 1, "held packet delivered once");
     expect(reactor.run_ready(2) && sa.accepted == 1, "no immediate duplicate");
+    expect(reactor.playout(*at)->accepted_packets==1&&reactor.playout(*bt)->accepted_packets==0,
+        "poll errors and readiness do not inflate packet count");
     expect(reactor.detach(*at) && reactor.detach(*bt), "cleanup");
 }
 }
