@@ -61,8 +61,14 @@ namespace TS3AudioBot.Audio
 		public event AsyncEventHandler? OnSongEnd;
 		public event AsyncEventHandler<SongInfoChanged>? OnSongUpdated;
 
-		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() => OnSongEnd.InvokeAsync(this, EventArgs.Empty));
-		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() => OnSongUpdated.InvokeAsync(this, e));
+		private bool IsCurrentSourceEvent(object? sender, EventArgs args)
+			=> !ReferenceEquals(sender, FfmpegProducer) ||
+				(ReferenceEquals(CurrentPlayerSource, FfmpegProducer) && FfmpegProducer.IsCurrentEvent(args));
+
+		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() =>
+			IsCurrentSourceEvent(o, e) ? OnSongEnd.InvokeAsync(this, EventArgs.Empty) : Task.CompletedTask);
+		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() =>
+			IsCurrentSourceEvent(o, e) ? OnSongUpdated.InvokeAsync(this, e) : Task.CompletedTask);
 
 		public async Task Play(PlayResource res)
 		{
