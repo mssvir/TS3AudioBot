@@ -86,33 +86,35 @@ namespace TS3AudioBot.Web
 			return null;
 		}
 
+		// Shared by the real server and isolated functional qualification.
+		// Do not start a listener merely by constructing the builder.
+		internal static IWebHostBuilder CreateListenerBuilder(string[] addrs, ushort port)
+		{
+			var anyIp = addrs.Contains("*");
+			var localhost = !anyIp && addrs.Length == 1 && addrs[0] == "localhost";
+			var host = new WebHostBuilder()
+				.SuppressStatusMessages(true)
+				.ConfigureLogging((context, logging) => logging.ClearProviders())
+				.UseKestrel(kestrel =>
+				{
+					kestrel.Limits.MaxRequestBodySize = 3_000_000;
+					if (anyIp)
+						kestrel.ListenAnyIP(port);
+					else if (localhost)
+						kestrel.ListenLocalhost(port);
+				});
+			if (!anyIp && !localhost)
+				host.UseUrls(addrs.Select(uri => new UriBuilder(uri) { Port = port }.Uri.AbsoluteUri).ToArray());
+			return host;
+		}
+
 		private void StartWebServerInternal()
 		{
 			cancelToken?.Cancel();
 			cancelToken?.Dispose();
 			cancelToken = new CancellationTokenSource();
 
-			// Use one Kestrel options callback: the serviced 2.3 package does
-			// not expose the old ConfigureKestrel extension used below.
-			// Preserve wildcard precedence, loopback-only binding and explicit URLs.
-			var addrs = config.Hosts.Value.ToArray();
-			var port = config.Port.Value;
-			var anyIp = addrs.Contains("*");
-			var localhost = !anyIp && addrs.Length == 1 && addrs[0] == "localhost";
-			var host = new WebHostBuilder()
-				.SuppressStatusMessages(true)
-				.ConfigureLogging((context, logging) =>
-				{
-					logging.ClearProviders();
-				})
-				.UseKestrel(kestrel =>
-				{
-					kestrel.Limits.MaxRequestBodySize = 3_000_000; // 3 MiB should be enough
-					if (anyIp)
-						kestrel.ListenAnyIP(port);
-					else if (localhost)
-						kestrel.ListenLocalhost(port);
-				})
+			var host = CreateListenerBuilder(config.Hosts.Value.ToArray(), config.Port.Value)
 				.ConfigureServices(services =>
 				{
 					services.AddCors(options =>
@@ -159,11 +161,6 @@ namespace TS3AudioBot.Web
 				{
 					host.UseWebRoot(baseDir);
 				}
-			}
-
-			if (!anyIp && !localhost)
-			{
-				host.UseUrls(addrs.Select(uri => new UriBuilder(uri) { Port = port }.Uri.AbsoluteUri).ToArray());
 			}
 
 			Log.Info("Starting Webserver on port {0}", config.Port.Value);
