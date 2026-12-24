@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Threading;
 using TSLib;
 using TSLib.Full;
+using TSLib.Helper;
 
 namespace TS3ABotUnitTests
 {
