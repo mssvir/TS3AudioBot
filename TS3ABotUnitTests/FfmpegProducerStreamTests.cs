@@ -93,6 +93,74 @@ namespace TS3ABotUnitTests
 			Assert.AreEqual(1, endings);
 		}
 
+		[TestCase(2, 2)]
+		[TestCase(8, 4)]
+		[Timeout(5000)]
+		public void IcyReadFaultRetiresFrameInsteadOfGuessingAudioBoundary(int faultOffset, int audioBytes)
+		{
+			using var process = new FixtureProcess();
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () => process);
+			var metadata = new byte[32];
+			var title = Encoding.UTF8.GetBytes("StreamTitle='Synthetic';");
+			Array.Copy(title, metadata, title.Length);
+			var fixture = new byte[] { 10, 20, 30, 40, 2 }.Concat(metadata)
+				.Concat(new byte[] { 50, 60, 70, 80, 0 }).ToArray();
+			using var input = new FaultAfterBytesStream(fixture, faultOffset);
+			int updates = 0;
+			producer.OnSongUpdated += (_, e) => Interlocked.Increment(ref updates);
+			Assert.IsTrue(producer.StartIcyStream("synthetic", input, 4).Ok);
+			Assert.IsTrue(process.Closed.Wait(TimeSpan.FromSeconds(2)), "Faulted reader did not retire");
+			Assert.AreEqual(0, input.ReadsAfterFault, "Reader must never attempt a guessed frame boundary");
+			Assert.AreEqual(0, Volatile.Read(ref updates));
+			CollectionAssert.AreEqual(fixture.Take(audioBytes).ToArray(), process.Written.ToArray());
+			producer.AudioStop();
+			Assert.AreEqual(1, process.DisposeCalls);
+		}
+
+		[Test]
+		[Timeout(5000)]
+		public void IcyMetadataSubscriberFailureDoesNotCorruptFollowingAudio()
+		{
+			using var process = new FixtureProcess();
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () => process);
+			var metadata = new byte[32];
+			var title = Encoding.UTF8.GetBytes("StreamTitle='Synthetic';");
+			Array.Copy(title, metadata, title.Length);
+			var fixture = new byte[] { 10, 20, 30, 40, 2 }.Concat(metadata)
+				.Concat(new byte[] { 50, 60, 70, 80, 0 }).ToArray();
+			using var input = new FragmentedStream(fixture);
+			producer.OnSongUpdated += (_, e) => throw new InvalidOperationException("fixture callback");
+			Assert.IsTrue(producer.StartIcyStream("synthetic", input, 4).Ok);
+			Assert.IsTrue(process.Closed.Wait(TimeSpan.FromSeconds(2)));
+			CollectionAssert.AreEqual(new byte[] { 10, 20, 30, 40, 50, 60, 70, 80 }, process.Written.ToArray());
+			producer.AudioStop();
+			Assert.AreEqual(1, process.DisposeCalls);
+		}
+
+		private sealed class FaultAfterBytesStream : MemoryStream
+		{
+			private readonly int faultOffset;
+			private bool faulted;
+			private int readsAfterFault;
+			public int ReadsAfterFault => Volatile.Read(ref readsAfterFault);
+			public FaultAfterBytesStream(byte[] content, int faultOffset) : base(content)
+				=> this.faultOffset = faultOffset;
+			public override int Read(byte[] buffer, int offset, int count)
+			{
+				if (faulted)
+				{
+					Interlocked.Increment(ref readsAfterFault);
+					return base.Read(buffer, offset, count);
+				}
+				if (Position >= faultOffset)
+				{
+					faulted = true;
+					throw new IOException("synthetic partial-frame transport fault");
+				}
+				return base.Read(buffer, offset, Math.Min(count, faultOffset - (int)Position));
+			}
+		}
+
 		private sealed class FragmentedStream : MemoryStream
 		{
 			public FragmentedStream(byte[] content) : base(content) { }

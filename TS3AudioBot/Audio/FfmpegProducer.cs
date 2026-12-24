@@ -565,76 +565,53 @@ namespace TS3AudioBot.Audio
 				const int IcyMaxMeta = 255 * 16;
 				const int ReadBufferSize = 4096;
 
-				int errorCount = 0;
 				var buffer = new byte[Math.Max(ReadBufferSize, IcyMaxMeta)];
-				int readCount = 0;
 
-				while (!Closed)
+				// An I/O exception can consume an unknown prefix of either an
+				// audio or metadata frame. Never resume at a guessed boundary.
+				// Retire this child/stream; the existing generation-aware
+				// playback recovery path owns any replacement.
+				try
 				{
-					try
+					while (!Closed)
 					{
-						while (readCount < IcyMetaInt)
+						int audioRemaining = IcyMetaInt;
+						while (audioRemaining > 0 && !Closed)
 						{
-							int read = IcyStream.Read(buffer, 0, Math.Min(ReadBufferSize, IcyMetaInt - readCount));
-							if (read == 0)
-							{
-								Close();
-								return;
-							}
-							readCount += read;
+							int read = IcyStream.Read(buffer, 0, Math.Min(ReadBufferSize, audioRemaining));
+							if (read == 0 || Closed) return;
 							FfmpegProcess.Input.Write(buffer, 0, read);
-							errorCount = 0;
+							audioRemaining -= read;
 						}
-						readCount = 0;
+						if (Closed) return;
 
-						var metaByte = IcyStream.ReadByte();
-						if (metaByte < 0)
-						{
-							Close();
-							return;
-						}
+						int metaByte = IcyStream.ReadByte();
+						if (metaByte < 0 || Closed) return;
+						if (metaByte == 0) continue;
 
-						if (metaByte > 0)
+						int metaLength = metaByte * 16;
+						int metaRead = 0;
+						while (metaRead < metaLength && !Closed)
 						{
-							metaByte *= 16;
-							while (readCount < metaByte)
-							{
-								int read = IcyStream.Read(buffer, readCount, metaByte - readCount);
-								if (read == 0)
-								{
-									Close();
-									return;
-								}
-								readCount += read;
-							}
-							readCount = 0;
+							int read = IcyStream.Read(buffer, metaRead, metaLength - metaRead);
+							if (read == 0 || Closed) return;
+							metaRead += read;
+						}
+						if (Closed) return;
 
-							var metaString = Tools.Utf8Encoder.GetString(buffer, 0, metaByte).TrimEnd('\0');
-							Log.Debug("Meta: {0}", metaString);
-							OnMetaUpdated?.Invoke(ParseIcyMeta(metaString));
-						}
-					}
-					catch (Exception ex)
-					{
-						errorCount++;
-						if (errorCount >= 50)
-						{
-							Log.Error(ex, "Failed too many times trying to access ffmpeg. Closing stream.");
-							Close();
-							return;
-						}
-
-						if (ex is InvalidOperationException)
-						{
-							Log.Debug(ex, "Waiting for ffmpeg");
-							Thread.Sleep(100);
-						}
-						else
-						{
-							Log.Debug(ex, "Stream read/write error");
-						}
+						var metaString = Tools.Utf8Encoder.GetString(buffer, 0, metaLength).TrimEnd('\0');
+						Log.Debug("Meta: {0}", metaString);
+						// A subscriber failure cannot affect the wire framing:
+						// all metadata bytes have already been consumed.
+						try { OnMetaUpdated?.Invoke(ParseIcyMeta(metaString)); }
+						catch (Exception ex) { Log.Warn(ex, "ICY metadata callback failed"); }
 					}
 				}
+				catch (Exception ex)
+				{
+					if (!Closed) Log.Warn(ex, "ICY frame read/write failed; retiring stream");
+				}
+				finally { Close(); }
 			}
 
 			private static SongInfoChanged ParseIcyMeta(string metaString)
