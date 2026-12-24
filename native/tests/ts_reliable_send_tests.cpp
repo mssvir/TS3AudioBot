@@ -35,6 +35,42 @@ struct AckGate {
         return self.matched;
     }
 };
+void staged_voice_boundary()
+{
+    using P=ReliablePoll;
+    Sender sender;CryptoMaterial peer;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const std::array<std::uint8_t,2> old_audio{0xaa,0xbb},new_audio{0xcc,0xdd};
+    const std::array<std::uint16_t,1> clients{42};
+    const auto dir=Direction::client_to_server;
+    expect(sender.initialize(dir,SendStart::modern_client,alpha,beta,shared)&&
+        peer.initialize(alpha,beta,shared),"boundary initialize");
+    MockWire transport;transport.result=WireSend::would_block;
+    expect(sender.stage_voice(7,VoiceCodec::opus_music,old_audio,0)&&
+        sender.poll(1,MockWire::send,&transport)==P::blocked,"old voice blocked");
+    const auto calls=transport.calls;
+    expect(sender.discard_staged_voice(2)&&!sender.has_pending()&&
+        sender.poll(2,MockWire::send,&transport)==P::idle&&transport.calls==calls,
+        "discard never sends or retries old voice");
+    transport.result=WireSend::accepted;
+    expect(sender.stage_voice(7,VoiceCodec::opus_music,new_audio,3)&&
+        sender.poll(3,MockWire::send,&transport)==P::sent,"new voice sent");
+    const auto next=open_plain_packet(peer,dir,std::span{transport.last}.first(transport.length));
+    expect(next&&next->header.packet_id==1&&next->payload.size()==5&&
+        next->payload[3]==0xcc&&next->payload[4]==0xdd,"sequence not reused; only new audio");
+    expect(sender.stage_whisper(7,VoiceCodec::opus_voice,{},clients,old_audio,4)&&
+        sender.discard_staged_voice(4)&&!sender.has_pending(),"discard whisper");
+    expect(sender.stage_group_whisper(7,VoiceCodec::opus_music,WhisperGroupType::all_clients,
+        WhisperGroupTarget::all_channels,0,old_audio,5)&&sender.discard_staged_voice(5)&&
+        !sender.has_pending(),"discard group whisper");
+    expect(sender.stage(0x20,7,new_audio,6)&&sender.discard_staged_voice(6)&&sender.has_pending()&&
+        sender.poll(6,MockWire::send,&transport)==P::sent&&sender.outstanding()==1,
+        "preserve staged reliable command");
+    expect(sender.stage_receive_ack(Type::ack,7,9,7)&&sender.discard_staged_voice(7)&&
+        sender.has_pending()&&sender.poll(7,MockWire::send,&transport)==P::sent&&
+        sender.outstanding()==1,"preserve ACK and retransmit queue");
+}
 void exercise()
 {
     using P=ReliablePoll;
@@ -385,6 +421,10 @@ void command_session_owner()
         session.take(1,4,Type::command,assembled,text).status==O::confirmed&&session.ready(),"confirm and coalesce");
     expect(session.request(1,4,"whoami",{},9,100,command).status==T::busy&&
         session.poll(1,4,MockWire::send,&transport)==P::sent&&session.queued_acks()==0,"ACK priority");
+    const std::array<std::uint8_t,2> audio{0xaa,0xbb};
+    expect(session.stage_voice(1,4,VoiceCodec::opus_music,audio)==VoiceStageStatus::staged&&
+        !session.discard_staged_voice(2,4)&&session.discard_staged_voice(1,4)&&
+        session.poll(1,4,MockWire::send,&transport)==P::idle,"epoch guarded voice barrier");
     expect(session.request(1,5,"whoami",{},9,100,command).status==T::staged&&
         session.poll(1,5,MockWire::send,&transport)==P::sent,"tracked request");
     expect(session.receive(1,6,message(1,"clid=7"),scratch)==I::admitted&&
@@ -410,5 +450,5 @@ void command_session_owner()
         session.close(2)&&!session.active(),"stale epoch isolated");
 }
 }
-int main(){try{exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+int main(){try{staged_voice_boundary();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

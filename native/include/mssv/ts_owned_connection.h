@@ -151,6 +151,15 @@ public:
         if(!ms){(void)stop(id);return {SessionGateOutput::failed,0,{}};}
         return driver_.take(session_epoch_,*ms,lane,assembled,text);
     }
+    // Call at a serialized track boundary before staging the next source.
+    // The attempt guard does not replace the owner's track-generation guard.
+    [[nodiscard]] bool discard_staged_voice(std::uint64_t id,Time now) noexcept
+    {
+        if(!id||id!=attempt()||!session_epoch_)return false;
+        const auto ms=ticks(now);
+        if(!ms){(void)stop(id);return false;}
+        return driver_.discard_staged_voice(session_epoch_,*ms);
+    }
     [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,Time now,
         VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
     {

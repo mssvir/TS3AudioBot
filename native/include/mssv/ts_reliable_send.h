@@ -43,6 +43,14 @@ public:
         return out;
     }
     [[nodiscard]] bool has_pending() const noexcept {return sender_.pending().has_value();}
+    // Serialized track boundary: leave pending commands, ACKs and retransmits
+    // untouched. Success means no staged voice remains, not remote delivery.
+    [[nodiscard]] bool discard_staged_voice(std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(now))return false;
+        if(sender_.discard_staged_voice())pending_since_=0;
+        return true;
+    }
     [[nodiscard]] std::optional<Sequence> sent_ping() const noexcept {return sent_ping_;}
     [[nodiscard]] std::optional<DatagramView> incoming_control(
         std::span<const std::uint8_t> raw) const noexcept {return sender_.incoming_control(raw);}

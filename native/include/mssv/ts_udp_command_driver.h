@@ -739,6 +739,13 @@ public:
         }
         (void)close(id);return R::failed;
     }
+    [[nodiscard]] bool discard_staged_voice(std::uint64_t id,std::uint64_t now) noexcept
+    {
+        if(!matches(id))return false;
+        const auto result=session_.discard_staged_voice(id,now);
+        if(!session_.active())socket_.close();
+        return result;
+    }
     [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,std::uint64_t now,
         VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
     {

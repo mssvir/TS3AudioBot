@@ -117,6 +117,12 @@ std::optional<StagedPacket> SessionSender::pending() const noexcept
     if(!ready()||!size_)return std::nullopt;
     return StagedPacket{header_,sequence_,std::span{wire_}.first(size_)};
 }
+bool SessionSender::discard_staged_voice() noexcept
+{
+    if(!size_||direction_!=Direction::client_to_server||
+        (header_.type!=Type::voice&&header_.type!=Type::voice_whisper))return false;
+    clear_pending();return true;
+}
 bool SessionSender::mark_sent() noexcept
 {
     if(!size_)return false;

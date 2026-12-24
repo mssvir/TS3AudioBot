@@ -61,6 +61,8 @@ public:
     }
     [[nodiscard]] std::optional<StagedPacket> pending() const noexcept;
     [[nodiscard]] bool mark_sent() noexcept;
+    // Drop only unsent C2S voice/whisper; its reserved sequence is never reused.
+    [[nodiscard]] bool discard_staged_voice() noexcept;
 private:
     [[nodiscard]] bool can_stage_voice() const noexcept;
     [[nodiscard]] bool stage_voice_bytes(Type type,std::uint8_t flags,std::uint16_t client_id,

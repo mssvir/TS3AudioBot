@@ -201,6 +201,15 @@ public:
     // Caller selects the negotiated codec and checks channel/voice policy.
     // Success means copied into the sole pending slot, NOT sent on wire.
     // Give queued ACKs and already staged datagrams priority.
+    // Owner invokes this synchronously before replacing a track; a stale
+    // epoch cannot discard another session's staged audio. Cannot recall
+    // datagrams already accepted by the kernel.
+    [[nodiscard]] bool discard_staged_voice(std::uint64_t id,std::uint64_t now) noexcept
+    {
+        if(!ready()||!observe(id,now))return false;
+        if(!sender_.discard_staged_voice(now)){abort();return false;}
+        return true;
+    }
     [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,std::uint64_t now,
         VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
     {
