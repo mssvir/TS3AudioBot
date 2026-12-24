@@ -93,7 +93,9 @@ namespace TS3ABotUnitTests
 			Assert.AreEqual(R.Unsupported, p.Admit(1, Peer(), false, false, 0, 3, Packet(1, 127), 0));
 			Assert.AreEqual(R.Invalid, p.Admit(1, Peer(), false, false, 0, 4, Packet(0), 0));
 			Assert.AreEqual(R.Accepted, p.Admit(1, Peer(), false, false, 0, 5, Packet(), 0));
+			Assert.AreEqual(R.Accepted, p.Admit(1, Peer(), true, false, 0, 5, Packet(), 0));
 			Assert.AreEqual(R.Replay, p.Admit(1, Peer(), true, false, 0, 5, Packet(), 0));
+			Assert.AreEqual(R.Replay, p.Admit(1, Peer(), false, false, 0, 5, Packet(), 0));
 		}
 	}
 }

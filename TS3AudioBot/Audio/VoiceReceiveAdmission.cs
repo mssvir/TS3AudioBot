@@ -26,7 +26,7 @@ namespace TS3AudioBot.Audio
 		private IPEndPoint? endpoint;
 		private ulong epoch, lastNow;
 		private bool active;
-		private Lane voice, whisper;
+		private Lane voice, whisper, legacyVoice, legacyWhisper;
 
 		private struct Lane { internal bool Seen; internal ulong Last; }
 		private struct Slot
@@ -58,6 +58,7 @@ namespace TS3AudioBot.Audio
 			endpoint = new IPEndPoint(copy, peer.Port);
 			Array.Clear(slots, 0, slots.Length);
 			voice = default; whisper = default;
+			legacyVoice = default; legacyWhisper = default;
 			epoch = value; lastNow = now; active = true;
 			return true;
 		}
@@ -69,6 +70,7 @@ namespace TS3AudioBot.Audio
 			active = false; endpoint = null;
 			Array.Clear(slots, 0, slots.Length);
 			voice = default; whisper = default;
+			legacyVoice = default; legacyWhisper = default;
 			return true;
 		}
 
@@ -110,7 +112,12 @@ namespace TS3AudioBot.Audio
 			if (!authenticated && !allowLegacyCleartext) return Result.Unauthenticated;
 			if (now < lastNow) return Result.Invalid;
 			lastNow = now;
-			ref Lane lane = ref (isWhisper ? ref whisper : ref voice);
+			// Cleartext cannot advance authenticated replay state. The rate
+			// budget is shared, so the optional legacy profile remains a
+			// compatibility tradeoff, not a cryptographic trust boundary.
+			ref Lane lane = ref (authenticated
+				? ref (isWhisper ? ref whisper : ref voice)
+				: ref (isWhisper ? ref legacyWhisper : ref legacyVoice));
 			ulong seq = ((ulong)generation << 16) | wireId;
 			if (lane.Seen && seq <= lane.Last) return Result.Replay;
 			// Consume accepted transport sequence even if payload is dropped.
