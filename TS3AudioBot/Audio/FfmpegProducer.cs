@@ -111,6 +111,11 @@ namespace TS3AudioBot.Audio
 
 		public async Task AudioStartIcy(string url) => await StartFfmpegProcessIcy(url);
 
+		// Application boundary consumes the real start result; legacy public
+		// wrappers retain their signatures and behavior for existing callers.
+		internal Task<R<FfmpegInstance, string>> StartForPlayer(string url, TimeSpan? offset, bool icy)
+			=> icy ? StartFfmpegProcessIcy(url) : Task.FromResult(StartFfmpegProcess(url, offset));
+
 		public void AudioStop()
 		{
 			StopFfmpegProcess();

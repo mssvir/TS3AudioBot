@@ -23,6 +23,9 @@ namespace TS3AudioBot.Audio
 	{
 		private const Codec SendCodec = Codec.OpusMusic;
 		private readonly DedicatedTaskScheduler scheduler;
+		// Player command state is confined to the bot scheduler. Producer-side
+		// concurrent reads and publications have their own atomic generation.
+		private object? pendingStart;
 
 		public IPlayerSource? CurrentPlayerSource { get; private set; }
 		public StallCheckPipe StallCheckPipe { get; }
@@ -62,24 +65,54 @@ namespace TS3AudioBot.Audio
 		public event AsyncEventHandler<SongInfoChanged>? OnSongUpdated;
 
 		private bool IsCurrentSourceEvent(object? sender, EventArgs args)
-			=> !ReferenceEquals(sender, FfmpegProducer) ||
-				(ReferenceEquals(CurrentPlayerSource, FfmpegProducer) && FfmpegProducer.IsCurrentEvent(args));
+			=> pendingStart == null && sender != null && ReferenceEquals(sender, CurrentPlayerSource) &&
+				(!ReferenceEquals(sender, FfmpegProducer) || FfmpegProducer.IsCurrentEvent(args));
 
 		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() =>
 			IsCurrentSourceEvent(o, e) ? OnSongEnd.InvokeAsync(this, EventArgs.Empty) : Task.CompletedTask);
 		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() =>
 			IsCurrentSourceEvent(o, e) ? OnSongUpdated.InvokeAsync(this, e) : Task.CompletedTask);
 
-		public async Task Play(PlayResource res)
+		public async Task Play(PlayResource res) { await TryPlay(res); }
+
+		internal void CancelPendingStart()
 		{
-			if (res is MediaPlayResource mres && mres.IsIcyStream)
-				await FfmpegProducer.AudioStartIcy(res.PlayUri);
-			else
-				await FfmpegProducer.AudioStart(res.PlayUri, res.PlayInfo?.StartOffset);
-			Play(FfmpegProducer);
+			if (pendingStart != null) Stop();
+		}
+
+		internal async Task<bool> TryPlay(PlayResource res)
+		{
+			CancelPendingStart();
+			var ticket = new object();
+			pendingStart = ticket;
+			try
+			{
+				var result = await FfmpegProducer.StartForPlayer(res.PlayUri, res.PlayInfo?.StartOffset,
+					res is MediaPlayResource mres && mres.IsIcyStream);
+				if (!ReferenceEquals(pendingStart, ticket)) return false;
+				if (!result.Ok)
+					throw Error.LocalStr("Unable to start audio source.");
+				AttachSource(FfmpegProducer);
+				pendingStart = null;
+				return true;
+			}
+			catch
+			{
+				// A failed, superseded operation must not stop or report failure
+				// against the newer source. A current failure clears the player.
+				if (!ReferenceEquals(pendingStart, ticket)) return false;
+				Stop();
+				throw;
+			}
 		}
 
 		public void Play(IPlayerSource source)
+		{
+			CancelPendingStart();
+			AttachSource(source);
+		}
+
+		private void AttachSource(IPlayerSource source)
 		{
 			var oldSource = CurrentPlayerSource;
 			if (oldSource != source)
@@ -110,9 +143,14 @@ namespace TS3AudioBot.Audio
 
 		public void Stop()
 		{
-			CurrentPlayerSource?.Dispose();
+			pendingStart = null;
+			var oldSource = CurrentPlayerSource;
+			CurrentPlayerSource = null;
 			if (MergePipe.Count <= 1)
 				TimePipe.Paused = true;
+			// Pending ICY may not have been attached yet.
+			if (!ReferenceEquals(oldSource, FfmpegProducer)) FfmpegProducer.AudioStop();
+			CleanSource(oldSource);
 		}
 
 		public void StopAll()
