@@ -36,6 +36,14 @@ namespace TS3AudioBot.Audio
 		// retain their ticket rather than taking ownership again after an await.
 		private object? activeCommand;
 		private object commandGeneration = new object();
+		private object? currentAttachment;
+		private EventArgs? deferredEnd;
+
+		private void ClearPlayData()
+		{
+			CurrentPlayData = null;
+			currentAttachment = null;
+		}
 		private bool IsCurrent(object ticket) => ReferenceEquals(commandGeneration, ticket);
 		private async Task RunCommand(Func<object, Task> action)
 		{
@@ -43,7 +51,7 @@ namespace TS3AudioBot.Audio
 			commandGeneration = activeCommand = ticket;
 			try
 			{
-				playerConnection.CancelPendingStart();
+				if (playerConnection.CancelPendingStart()) ClearPlayData();
 				await action(ticket);
 			}
 			catch (Exception) when (!IsCurrent(ticket))
@@ -52,7 +60,21 @@ namespace TS3AudioBot.Audio
 			}
 			finally
 			{
-				if (ReferenceEquals(activeCommand, ticket)) activeCommand = null;
+				if (ReferenceEquals(activeCommand, ticket))
+				{
+					activeCommand = null;
+					var ended = deferredEnd;
+					deferredEnd = null;
+					if (ended != null && playerConnection.IsCurrentEndEvent(ended))
+					{
+						_ = playerConnection.PostCommand(async () =>
+						{
+							if (!playerConnection.IsCurrentEndEvent(ended)) return;
+							try { await SongStoppedEvent(playerConnection, ended); }
+							catch (Exception ex) { Log.Warn(ex, "Deferred song end failed"); }
+						});
+					}
+				}
 			}
 		}
 
@@ -239,13 +261,14 @@ namespace TS3AudioBot.Audio
 			catch (AudioBotException ex)
 			{
 				if (!IsCurrent(ticket)) return;
-				if (playerConnection.CurrentPlayerSource == null) CurrentPlayData = null;
+				if (playerConnection.CurrentPlayerSource == null) ClearPlayData();
 				Log.Error("Error return from player: {0}", ex.Message);
 				throw Error.Exception(ex).LocalStr(strings.error_playmgr_internal_error);
 			}
 
 			playerConnection.Volume = Tools.Clamp(playerConnection.Volume, confBot.Audio.Volume.Min, confBot.Audio.Volume.Max);
 			CurrentPlayData = playInfo; // TODO meta as readonly
+			currentAttachment = playerConnection.SourceAttachment;
 			await AfterResourceStarted.InvokeAsync(this, playInfo);
 		}
 
@@ -314,13 +337,29 @@ namespace TS3AudioBot.Audio
 		}
 
 		public Task SongStoppedEvent(object? sender, EventArgs e)
-			=> activeCommand == null ? RunCommand(ticket => StopInternal(true, ticket)) : Task.CompletedTask;
+		{
+			// A short track can end while an async before/after hook is
+			// running. Coalesce only a validated natural EOF, then recheck
+			// its source identity when the active command has finished.
+			bool owned = playerConnection.IsCurrentEndEvent(e);
+			if (ReferenceEquals(sender, playerConnection) && !owned) return Task.CompletedTask;
+			if (activeCommand != null)
+			{
+				if (owned) deferredEnd = e;
+				return Task.CompletedTask;
+			}
+			return RunCommand(ticket => StopInternal(true, ticket));
+		}
 
 		public Task Stop() => RunCommand(ticket => StopInternal(false, ticket));
 
 		private async Task StopInternal(bool songEndedByCallback, object ticket)
 		{
-			if (!songEndedByCallback) playerConnection.Stop();
+			if (!songEndedByCallback)
+			{
+				playerConnection.Stop();
+				ClearPlayData();
+			}
 			await ResourceStopped.InvokeAsync(this, new SongEndEventArgs(songEndedByCallback));
 			if (!IsCurrent(ticket)) return;
 
@@ -334,14 +373,15 @@ namespace TS3AudioBot.Audio
 				catch (AudioBotException ex) { Log.Info("Song queue ended: {0}", ex.Message); }
 			}
 			if (!IsCurrent(ticket)) return;
-			CurrentPlayData = null;
+			if (songEndedByCallback) playerConnection.Stop();
+			ClearPlayData();
 			PlaybackStopped?.Invoke(this, EventArgs.Empty);
 		}
 
 		public async Task Update(SongInfoChanged newInfo)
 		{
 			var data = CurrentPlayData;
-			if (data is null)
+			if (data is null || currentAttachment == null || !ReferenceEquals(currentAttachment, playerConnection.SourceAttachment))
 				return;
 			if (newInfo.Title != null)
 				data.ResourceData.ResourceTitle = newInfo.Title;

@@ -8,6 +8,7 @@
 // program. If not, see <https://opensource.org/licenses/OSL-3.0>.
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using TS3AudioBot.Config;
 using TS3AudioBot.Helper;
@@ -26,6 +27,20 @@ namespace TS3AudioBot.Audio
 		// Player command state is confined to the bot scheduler. Producer-side
 		// concurrent reads and publications have their own atomic generation.
 		private object? pendingStart;
+		internal object? SourceAttachment { get; private set; }
+
+		private sealed class SourceEndEvent : EventArgs
+		{
+			internal readonly object Attachment;
+			internal readonly object Source;
+			internal readonly EventArgs Event;
+			internal SourceEndEvent(object attachment, object source, EventArgs args)
+			{
+				Attachment = attachment;
+				Source = source;
+				Event = args;
+			}
+		}
 
 		public IPlayerSource? CurrentPlayerSource { get; private set; }
 		public StallCheckPipe StallCheckPipe { get; }
@@ -69,15 +84,28 @@ namespace TS3AudioBot.Audio
 				(!ReferenceEquals(sender, FfmpegProducer) || FfmpegProducer.IsCurrentEvent(args));
 
 		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() =>
-			IsCurrentSourceEvent(o, e) ? OnSongEnd.InvokeAsync(this, EventArgs.Empty) : Task.CompletedTask);
+			IsCurrentSourceEvent(o, e) && SourceAttachment != null
+				? OnSongEnd.InvokeAsync(this, new SourceEndEvent(SourceAttachment, o!, e))
+				: Task.CompletedTask);
+
+		internal bool IsCurrentEndEvent(EventArgs args)
+			=> args is SourceEndEvent end && ReferenceEquals(SourceAttachment, end.Attachment) &&
+				IsCurrentSourceEvent(end.Source, end.Event);
+
+		// Always queue rather than inline a deferred natural EOF on the bot
+		// scheduler. No new worker, and no recursion through command finally.
+		internal Task PostCommand(Func<Task> action)
+			=> Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
 		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() =>
 			IsCurrentSourceEvent(o, e) ? OnSongUpdated.InvokeAsync(this, e) : Task.CompletedTask);
 
 		public async Task Play(PlayResource res) { await TryPlay(res); }
 
-		internal void CancelPendingStart()
+		internal bool CancelPendingStart()
 		{
-			if (pendingStart != null) Stop();
+			if (pendingStart == null) return false;
+			Stop();
+			return true;
 		}
 
 		internal async Task<bool> TryPlay(PlayResource res)
@@ -96,13 +124,14 @@ namespace TS3AudioBot.Audio
 				pendingStart = null;
 				return true;
 			}
-			catch
+			catch (Exception ex)
 			{
 				// A failed, superseded operation must not stop or report failure
 				// against the newer source. A current failure clears the player.
 				if (!ReferenceEquals(pendingStart, ticket)) return false;
 				Stop();
-				throw;
+				if (ex is AudioBotException) throw;
+				throw Error.Exception(ex).LocalStr("Unable to start audio source.");
 			}
 		}
 
@@ -126,6 +155,7 @@ namespace TS3AudioBot.Audio
 				MergePipe.Add(source);
 				CurrentPlayerSource = source;
 			}
+			SourceAttachment = new object();
 			// Start Ticker
 			TimePipe.AudioTimer.Reset();
 			TimePipe.Paused = false;
@@ -144,6 +174,7 @@ namespace TS3AudioBot.Audio
 		public void Stop()
 		{
 			pendingStart = null;
+			SourceAttachment = null;
 			var oldSource = CurrentPlayerSource;
 			CurrentPlayerSource = null;
 			if (MergePipe.Count <= 1)
