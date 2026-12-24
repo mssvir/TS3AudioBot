@@ -22,7 +22,7 @@ namespace NLog {
 }
 namespace TSLib.Audio { public sealed class Meta { } }
 namespace TSLib.Helper {
-    public readonly struct Id { }
+    public readonly struct Id { public override string ToString()=>"fixture"; }
     internal static class Tools {
         internal static readonly Encoding Utf8Encoder=Encoding.UTF8;
         internal static void SetLogId(string value) { }

@@ -233,7 +233,8 @@ namespace TS3AudioBot.Audio
 			if (lastLink is null)
 				return "No current url active";
 			var pending = BeginReplacement(snapshot);
-			return pending == null ? "Playback superseded" : StartUrl(lastLink, value, pending, false);
+			if (pending == null) return "Playback superseded";
+			return StartUrl(lastLink, value, pending, false);
 		}
 
 		private R<FfmpegInstance, string> StartFfmpegProcess(string url, TimeSpan? offsetOpt)
