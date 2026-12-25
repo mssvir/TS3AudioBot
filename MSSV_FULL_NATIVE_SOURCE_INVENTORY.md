@@ -132,7 +132,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CallerInfo.cs` | R65 partial native_call_models.h and dispatcher budget adapter; authenticated provenance and trusted skip policy owner pending |
 | `TS3AudioBot/ClientCall.cs` | R65 source implementation complete; native_call_models.h typed client call and trusted rights context adapter; event owner wiring pending |
 | `TS3AudioBot/CommandSystem/Ast/AstCommand.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
-| `TS3AudioBot/CommandSystem/Ast/AstError.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Ast/AstError.cs` | R71 partial; native_ast_error.h bounded UTF16 error model and legacy marker formatting; parser error emission pending |
 | `TS3AudioBot/CommandSystem/Ast/AstNode.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/Ast/AstType.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/Ast/AstValue.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
@@ -196,7 +196,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/Const.cs` | R69 source implementation complete; native_bot_values.h path/config/session constants |
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseLevel.cs` | R63 source implementation complete; native_diagnostics.h; execution/parity pending |
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseMessage.cs` | R63 source implementation complete; native_diagnostics.h JSON fields; core diagnostics owner and parity pending |
-| `TS3AudioBot/Helper/IJsonConfig.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/IJsonConfig.cs` | R71 source implementation complete; native_json_config.h explicit JSON config interface, string mode, bounded parse and serialization; compact instead of indented |
 | `TS3AudioBot/Helper/ImageUtil.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/Interactive.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/LimitStream.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
@@ -334,8 +334,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Commands/TsConst.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Commands/TsString.cs` | Existing native ts_command_text.h escape/unescape reconciled; strict UTF-8/control limits intentionally differ |
 | `TSLib/ConnectionData.cs` | Reference retained; reconcile native coverage |
-| `TSLib/DisconnectEventArgs.cs` | Reference retained; reconcile native coverage |
-| `TSLib/EventDispatcher.cs` | Reference retained; reconcile native coverage |
+| `TSLib/DisconnectEventArgs.cs` | R71 source implementation complete; ts_command_results.h typed reason and optional owned error |
+| `TSLib/EventDispatcher.cs` | R71 partial; native_event_dispatch.h bounded FIFO and owner-driven dispatch; live connection executor wiring pending |
 | `TSLib/Full/Book/Book.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/Book/SpecialTypes.cs` | R65 source implementation complete; ts_helper_values.h bounded typed book values; cache owner wiring pending |
 | `TSLib/Full/ConnectionVoiceBinding.cs` | R70 partial; native_voice_receive_owner.h single-use binding; native transport must expose trusted outer sequence and visibility events before attach |
@@ -357,8 +357,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Generated/TsErrorCode.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Generated/TsPermission.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Generated/TsVersion.gen.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
-| `TSLib/Helper/AsyncEventHandler.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/CommandErrorExtensions.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/AsyncEventHandler.cs` | R71 partial; native_event_dispatch.h explicit completion tokens and async fan-out; shared executor wake/owner integration pending |
+| `TSLib/Helper/CommandErrorExtensions.cs` | R71 source implementation complete; ts_command_results.h owned command failure, formatting, permission translation and typed result helpers; async orchestration external |
 | `TSLib/Helper/DebugUtil.cs` | R66 source implementation complete; native_debug_hex.h bounded hex format/parser; invalid input explicitly rejected |
 | `TSLib/Helper/LogId.cs` | R65 source implementation complete; ts_helper_values.h typed signed log identifier, formatting and hash; caller wiring pending |
 | `TSLib/Helper/MissingEnumCaseException.cs` | R65 source implementation complete for C++ exception semantics; ts_helper_values.h; managed serialization intentionally absent |
@@ -367,11 +367,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Helper/SpanExtensions.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TSLib/Helper/SpanSplitter.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TSLib/Helper/Tools.cs` | Reference retained; reconcile native coverage |
-| `TSLib/LazyNotification.cs` | Reference retained; reconcile native coverage |
-| `TSLib/MessageProcessor.cs` | Reference retained; reconcile native coverage |
+| `TSLib/LazyNotification.cs` | R71 source implementation complete; ts_command_results.h owned decoded notification kind/rows |
+| `TSLib/MessageProcessor.cs` | R71 partial; existing ts_command_response.h and ts_notification_dispatch.h ordered response/classification plus new owning result/wait model; dependent notification correlation and query path pending |
 | `TSLib/Messages/BaseTypes.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Messages/Deserializer.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
-| `TSLib/Messages/MessageAdditions.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Messages/MessageAdditions.cs` | R71 source implementation complete; ts_command_results.h typed shared channel-create ID projection |
 | `TSLib/Messages/PermissionTransform.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/Messages/ResponseDictionary.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Properties.cs` | Reference retained; reconcile native coverage |
@@ -389,7 +389,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/TsVersion.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Types.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/Types.gen.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
-| `TSLib/WaitBlock.cs` | Reference retained; reconcile native coverage |
+| `TSLib/WaitBlock.cs` | R71 partial; ts_command_results.h owner-driven deadline and answer/notification completion; trusted request correlation and executor integration pending |
 | `TSLib/dnc2_compat/Extensions.cs` | R66 source implementation complete; native_compat_values.h duration division and dictionary removal |
 | `TSLib/dnc2_compat/Range.cs` | R66 source implementation complete; native_compat_values.h checked from-end indexes, ranges, borrowed slices and copies; managed covariance not applicable |
 | `conformance/audio_timing/Managed.cs` | Reference retained; reconcile native coverage |
@@ -540,3 +540,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented native endpoint snapshots, epoch and strict outer-sequence admission, separate authenticated/cleartext lanes, explicit sender visibility, saturating rate credit, serialized native mix ownership and single-use binding. Default rejects cleartext. No automatic voice subscription, recording or loopback. Existing observer does not carry the full outer sequence; trusted transport adapter and live lifecycle wiring remain pending. Failed or partially accepted codec input is never retried. Explicitly admitted sender only; authentication remains the transport's responsibility.
 - Added generic generation window and bounded growing ring queue with deterministic cleanup; existing fixed command path remains unchanged. Reconciled packet enum, native identity and QuickLZ equivalents; native bounds and no secret-string cache are deliberate. Generic queue caps at 65536 entries and requires nothrow movable values. No runtime execution.
 - Inventory: 392 reference paths; 221 mapped (56.38%), 171 unmapped. R70 maps 9 paths (7 source-complete standalone/reconciled, 2 partial); cumulative R63-R70 64 source-complete standalone/reconciled and 20 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R71 — Native command completion and event dispatch
+
+- Added owned command errors with checked unescaping and logical permission translation, typed disconnect/notification values, first-result and channel-create projections. Added owner-driven wait block with deadline and distinct response/notification completion. Do not reproduce unsafe type-only broadcast of dependent notifications: trusted request-specific correlation remains an explicit integration requirement. Existing exclusive ordered response lane is unchanged.
+- Added bounded serialized event queue and asynchronous completion-token fan-out without one thread per event/bot. Existing executor must schedule work and wake on completion; no executor integration yet. Added native JSON configuration interface with string mode and compact deterministic serialization; added bounded AST diagnostic formatting without altering parser acceptance. Caller owns event payload size, scheduling and lifetimes.
+- Inventory: 392 reference paths; 231 mapped (58.93%), 161 unmapped. R71 maps 10 paths (5 source-complete standalone, 5 partial); cumulative R63-R71 69 source-complete standalone/reconciled and 25 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
