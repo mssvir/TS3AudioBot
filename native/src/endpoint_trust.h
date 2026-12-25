@@ -3,6 +3,7 @@
 #define MSSV_ENDPOINT_TRUST_H
 
 #include "mssv/ts_identity.h"
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -34,12 +35,12 @@ inline bool decode_server_pin(std::string_view hex,PublicPoint& pin) noexcept
 class EndpointTrust final {
 public:
     EndpointTrust(const char* directory,std::string endpoint)
-        :key_(endpoint+".pin"),staged_(endpoint+".pending")
+        :key_(with_suffix(endpoint,".pin")),staged_(with_suffix(endpoint,".pending"))
     {
         if(directory[0]!='/')return;
         directory_.value=open(directory,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
         if(!owned(directory_.value,S_IFDIR))return;
-        const auto lockfile=endpoint+".lock";
+        const auto lockfile=with_suffix(endpoint,".lock");
         lock_.value=openat(directory_.value,lockfile.c_str(),
             O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
         if(!owned(lock_.value,S_IFREG)||flock(lock_.value,LOCK_EX|LOCK_NB)!=0)return;
@@ -103,6 +104,14 @@ public:
     }
 
 private:
+    // These are independent input ranges, not overlapping string edits.
+    static std::string with_suffix(std::string_view endpoint,std::string_view suffix)
+    {
+        std::string result(endpoint.size()+suffix.size(),'\0');
+        std::copy(endpoint.begin(),endpoint.end(),result.begin());
+        std::copy(suffix.begin(),suffix.end(),result.begin()+endpoint.size());
+        return result;
+    }
     struct Fd {
         int value=-1;
         Fd()=default;

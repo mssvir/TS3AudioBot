@@ -12,6 +12,7 @@ struct OwnedConnectionPlan {
     bool read_interest=false,write_interest=false,needs_work=false;
     std::optional<InitState::Time> deadline;
     bool normal_command=false,low_command=false;
+    std::optional<UdpOwnedPhase> bootstrap_phase;
 };
 struct OwnedConnectionIo {
     OwnedHandshakeStep step=OwnedHandshakeStep::waiting;
@@ -44,6 +45,7 @@ public:
     OwnedConnection& operator=(const OwnedConnection&)=delete;
     [[nodiscard]] std::uint64_t attempt() const noexcept {return driver_.attempt();}
     [[nodiscard]] bool ready() const noexcept {return driver_.ready();}
+    [[nodiscard]] BootstrapDiagnostic bootstrap_diagnostic() const noexcept {return driver_.bootstrap_diagnostic();}
 
     [[nodiscard]] std::optional<std::uint64_t> start(const sockaddr* endpoint,socklen_t length,
         ClientHandshakeMode mode,std::uint32_t timestamp,Time now,Time deadline,
@@ -72,6 +74,7 @@ public:
             const auto p=driver_.owned_bootstrap_plan(id,now);
             if(!p)return std::nullopt;
             using P=UdpOwnedPhase;
+            out.bootstrap_phase=p->phase;
             out.read_interest=p->read_interest;out.write_interest=p->write_interest;
             out.needs_work=p->phase==P::solve||p->phase==P::identity_reply||
                 p->phase==P::finish_init||p->phase==P::prepare_keys||p->phase==P::activate;
@@ -89,7 +92,8 @@ public:
         return out;
     }
     [[nodiscard]] OwnedConnectionIo service_io(std::uint64_t id,Time now,
-        bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+        bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        IncomingVoiceSink voice={}) noexcept
     {
         using R=OwnedHandshakeStep;using I=UdpCommandInput;
         if(!id||id!=attempt())return {R::stale,{}};
@@ -113,7 +117,7 @@ public:
             return {accepted?R::progress:R::waiting,{},accepted,transmitted};
         }
         if(!readable||!driver_.read_interest(session_epoch_))return {R::waiting,{}};
-        const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch);
+        const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch,voice);
         switch(input){
         case I::failed:return {R::failed,input};
         case I::stale:return {R::stale,input};

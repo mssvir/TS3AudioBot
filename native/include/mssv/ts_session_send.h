@@ -27,7 +27,7 @@ public:
     void reset() noexcept;
     [[nodiscard]] bool initialize(Direction direction,SendStart start,
         std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-        std::span<const std::uint8_t> shared,bool initial_ack_committed=false) noexcept;
+        std::span<const std::uint8_t> shared,std::uint16_t initial_ack_committed=false) noexcept;
     [[nodiscard]] bool ready() const noexcept {return material_.ready();}
     // Input header ID is assigned here. Failure after taking a sequence
     // invalidates the session to avoid gaps or nonce reuse.

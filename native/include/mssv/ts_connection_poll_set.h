@@ -50,7 +50,7 @@ public:
         [[nodiscard]] OwnedHandshakeStep run(Time now,std::uint64_t unix_seconds,
             std::size_t puzzle_budget,std::stop_token stop={}) const noexcept
         {
-            if(!bot||!ticket)return OwnedHandshakeStep::stale;
+            if(!bot||!ticket||!attempt)return OwnedHandshakeStep::stale;
             return bot->service_work(epoch,attempt,now,unix_seconds,puzzle_budget,stop);
         }
     };
@@ -128,6 +128,8 @@ public:
     }
     [[nodiscard]] std::optional<CommandRequest> recover(ConnectionPollHandle h,std::uint64_t epoch) noexcept
     {auto* bot=available(h);return bot?bot->recover(epoch):std::nullopt;}
+    [[nodiscard]] bool start(ConnectionPollHandle h,Time now,const ReconnectLaunch& launch) noexcept
+    {auto* bot=available(h);return bot&&bot->start(now,launch);}
     [[nodiscard]] bool confirm(ConnectionPollHandle h,std::uint64_t epoch,Time now) noexcept
     {auto* bot=available(h);return bot&&bot->confirmed(epoch,now);}
     [[nodiscard]] bool fail(ConnectionPollHandle h,std::uint64_t epoch,ReconnectReason reason,Time now) noexcept
@@ -208,6 +210,18 @@ public:
         const auto ticket=++next_work_ticket_;
         slots_[item.handle.slot].work_ticket=ticket;
         return WorkLease{item.handle,ticket,p.epoch,p.transport->attempt,bot};
+    }
+    // Hide a retired transport's retry deadline while its detached media
+    // is on a worker. Cleanup leases never run transport work.
+    [[nodiscard]] std::optional<WorkLease> acquire_cleanup(ConnectionPollHandle h,Time now) noexcept
+    {
+        auto* bot=available(h);
+        if(!bot||next_work_ticket_==std::numeric_limits<std::uint64_t>::max())return {};
+        const auto p=bot->plan(now);
+        if(p.phase!=ReconnectPhase::stopped&&p.phase!=ReconnectPhase::waiting)return {};
+        const auto ticket=++next_work_ticket_;
+        slots_[h.slot].work_ticket=ticket;
+        return WorkLease{h,ticket,p.epoch,0,bot};
     }
     // Call only AFTER a synchronized worker completion/cancellation or
     // failed admission. No implicit cancellation or join takes place.

@@ -3,6 +3,7 @@
 #define MSSV_TS_PLAYBACK_VOICE_SINK_H
 #include "mssv/playback_reactor.h"
 #include "mssv/ts_connection_poll_set.h"
+#include "mssv/ts_channel_membership.h"
 #include <concepts>
 #include <utility>
 #include <vector>
@@ -61,6 +62,13 @@ public:
         std::uint64_t attempt,VoiceCodec codec,Clock clock=nullptr,void* context=nullptr) noexcept
         requires std::same_as<Destination,ChannelVoiceDestination>
         :PlaybackVoiceSink(set,handle,epoch,attempt,codec,ChannelVoiceDestination{},clock,context) {}
+    // The guard is borrowed from the serialized owner and must outlive
+    // this sink. Recheck permission even when retrying a held packet.
+    PlaybackVoiceSink(PollSet& set,ConnectionPollHandle handle,std::uint64_t epoch,
+        std::uint64_t attempt,VoiceCodec codec,const ChannelPlaybackGuard& guard,
+        Clock clock=nullptr,void* context=nullptr) noexcept
+        requires std::same_as<Destination,ChannelVoiceDestination>
+        :PlaybackVoiceSink(set,handle,epoch,attempt,codec,clock,context) {guard_=&guard;}
     PlaybackVoiceSink(PollSet& set,ConnectionPollHandle handle,std::uint64_t epoch,
         std::uint64_t attempt,VoiceCodec codec,Destination destination,
         Clock clock=nullptr,void* context=nullptr) noexcept
@@ -93,7 +101,7 @@ public:
     }
     Result send(std::span<const std::uint8_t> packet) noexcept override
     {
-        if(retired_||packet.empty()||!epoch_||!attempt_)return Result::failed;
+        if(retired_||packet.empty()||!epoch_||!attempt_||(guard_&&!guard_->permits(epoch_)))return Result::failed;
         switch(stage(clock_(context_),packet)){
         case VoiceStageStatus::staged:return Result::accepted;
         case VoiceStageStatus::busy:return Result::would_block;
@@ -124,6 +132,7 @@ private:
     void* const context_;
     [[no_unique_address]] const Destination destination_;
     bool retired_=false;
+    const ChannelPlaybackGuard* guard_=nullptr;
 };
 } // namespace mssv::ts
 #endif

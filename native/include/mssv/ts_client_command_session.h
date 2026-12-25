@@ -6,18 +6,20 @@
 #include "mssv/ts_tracked_send.h"
 
 namespace mssv::ts {
-enum class CommandSessionInput { ignored,admitted,duplicate,control,bootstrap_ack,failed,stale };
+enum class CommandSessionInput { ignored,admitted,duplicate,control,bootstrap_ack,failed,stale,voice };
 struct CommandSessionMessage {
     SessionGateOutput status=SessionGateOutput::invalid;
     std::size_t size=0;
     std::optional<ResponseResult> response;
+    SessionCommandIssue issue=SessionCommandIssue::none;
+    CommandLexicalDiagnostic lexical{};
 };
 // Serialized post-key command owner. One key/epoch binds the sender,
 // receiver, outgoing ACK queue and exclusive tracked-response lane.
 // The caller MUST establish independent peer trust, negotiate fresh keys,
 // retain the same connected endpoint throughout, and (modern mode) have
 // actually sent clientek using the bootstrap path before begin_trusted.
-// No DNS, initial handshake, inbound voice, or implicit fallback. Legacy cleartext
+// No DNS, initial handshake or implicit fallback. Inbound voice is opt-in. Legacy cleartext
 // keepalive is explicitly opt-in and never renews authenticated idle.
 // All scratch spans are disjoint; callbacks may not retain/reenter.
 // On failure the owner clears protocol state; caller must close transport
@@ -53,7 +55,7 @@ public:
     [[nodiscard]] std::optional<std::uint64_t> begin_trusted(ClientHandshakeMode mode,
         std::uint64_t now,std::uint64_t deadline,std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
-        std::string_view clientinit,bool initial_ack_committed=false,
+        std::string_view clientinit,std::uint16_t initial_ack_committed=false,
         bool allow_early_clientek_ack=false) noexcept
     {
         constexpr auto cap=normal_outgoing_limit-mac_size-header_size(Direction::client_to_server);
@@ -143,7 +145,8 @@ public:
     // session admission. Only fresh admitted
     // command traffic or a matched fresh EAX ACK refreshes the idle clock.
     [[nodiscard]] CommandSessionInput receive(std::uint64_t id,std::uint64_t now,
-        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch) noexcept
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,
+        IncomingVoiceSink voice={}) noexcept
     {
         using R=CommandSessionInput;
         if(!active_||id!=epoch())return R::stale;
@@ -151,6 +154,9 @@ public:
         if(init_pending_)return R::ignored;
         const auto view=parse_datagram(Direction::server_to_client,raw);
         if(!view)return R::ignored;
+        if(view->header.type==Type::voice){
+            return voice.consume&&gate_.receive_voice(id,now,raw,scratch,voice)?R::voice:R::ignored;
+        }
         if(view->header.has(Flag::unencrypted)){
             if(!keepalive_||!ready())return R::ignored;
             const auto control=sender_.incoming_control(raw);
@@ -272,7 +278,7 @@ public:
     {
         if(!observe(id,now))return {SessionGateOutput::failed,0,{}};
         const auto result=gate_.take(id,now,lane,assembled,text);
-        if(result.status==SessionGateOutput::failed){abort();return {result.status,0,{}};}
+        if(result.status==SessionGateOutput::failed){abort();return {result.status,0,{},result.issue,result.lexical};}
         if(result.status==SessionGateOutput::confirmed){
             early_clientek_ack_=false;
             if(!clock_.reset(now)){abort();return {SessionGateOutput::failed,0,{}};}
@@ -284,7 +290,7 @@ public:
             const auto kind=out.response->kind;
             if(kind==ResponseInput::desynchronized||kind==ResponseInput::expired||kind==ResponseInput::invalid){
                 if(out.response->request)abandoned_=out.response->request;
-                abort();return {SessionGateOutput::failed,0,{}};
+                abort();return {SessionGateOutput::failed,0,{},SessionCommandIssue::response};
             }
         }
         return out;

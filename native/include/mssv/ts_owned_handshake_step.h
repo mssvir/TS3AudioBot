@@ -63,6 +63,7 @@ template<std::size_t SendCapacity,std::size_t AckCapacity>
         if(readable&&plan->read_interest)return input_result(driver.receive_initial_retry(attempt,ticks,raw));
         return R::waiting;
     case P::clientek:
+        if(readable&&plan->read_interest)return input_result(driver.receive_clientek_ack(attempt,ticks,raw));
         if(writable&&plan->write_interest)return poll_result(driver.poll_clientek(attempt,ticks));
         return R::waiting;
     case P::prepare_keys:case P::activate:return R::needs_work;

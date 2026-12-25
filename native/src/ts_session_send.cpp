@@ -16,7 +16,7 @@ void SessionSender::reset() noexcept
 }
 bool SessionSender::initialize(Direction direction,SendStart start,
     std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-    std::span<const std::uint8_t> shared,bool initial_ack_committed) noexcept
+    std::span<const std::uint8_t> shared,std::uint16_t initial_ack_committed) noexcept
 {
     if(ready())return false;
     reset();
@@ -24,12 +24,13 @@ bool SessionSender::initialize(Direction direction,SendStart start,
     if(start!=SendStart::zero&&start!=SendStart::legacy_client&&start!=SendStart::modern_client)
         return false;
     if(start!=SendStart::zero&&direction!=Direction::client_to_server)return false;
-    if(initial_ack_committed&&start==SendStart::zero)return false;
+    if(initial_ack_committed>32||(initial_ack_committed&&start==SendStart::zero))return false;
     if(!material_.initialize(alpha,beta,shared))return false;
     if(start!=SendStart::zero&&!sequences_.skip_legacy_client_init()){reset();return false;}
     if(start==SendStart::modern_client&&!sequences_.take(Type::command)){reset();return false;}
     // Bootstrap ACK ID 0 was actually sent before the key transition.
-    if(initial_ack_committed&&!sequences_.take(Type::ack)){reset();return false;}
+    for(std::uint16_t i=0;i<initial_ack_committed;++i)
+        if(!sequences_.take(Type::ack)){reset();return false;}
     direction_=direction;return true;
 }
 bool SessionSender::stage(Type type,std::uint8_t flags,std::uint16_t client_id,

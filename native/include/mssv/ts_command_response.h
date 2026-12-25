@@ -3,6 +3,7 @@
 #define MSSV_TS_COMMAND_RESPONSE_H
 #include "mssv/ts_command_requests.h"
 #include "mssv/ts_notification.h"
+#include <charconv>
 
 namespace mssv::ts {
 enum class ResponsePhase { idle,reserved,waiting,desynchronized };
@@ -37,6 +38,9 @@ public:
         if(!request)return std::nullopt;
         const auto size=build_tracked_command(command,fields,request->code,wire);
         if(!size){(void)requests_.cancel(request->code);return std::nullopt;}
+        clientinfo_target_=0;
+        if(command=="clientinfo"&&fields.size()==1&&fields.front().key=="clid")
+            clientinfo_target_=client_id(fields.front().value);
         body_size_=0;has_body_=false;current_=request;phase_=ResponsePhase::reserved;
         return PreparedRequest{*request,*size};
     }
@@ -72,12 +76,18 @@ public:
             return {ResponseInput::expired,poison()};
         ParsedCommandText parsed{};
         const auto kind=classify_incoming_command(wire,parsed).kind;
-        if(kind==IncomingCommandKind::notification||kind==IncomingCommandKind::unknown_notification)
-            return {ResponseInput::unrelated};
-        if(kind==IncomingCommandKind::invalid)
+        if(kind==IncomingCommandKind::notification||kind==IncomingCommandKind::unknown_notification){
+            // TeaSpeak sends the clientinfo row as an untagged notification.
+            // Normalize it only for the admitted request for that client.
+            // The matching terminal return_code still completes the request.
+            if(!is_clientinfo_reply(parsed))return {ResponseInput::unrelated};
+            command_detail::skip_spaces(wire);
+            wire.remove_prefix(parsed.name.size());
+            command_detail::skip_spaces(wire);
+        }else if(kind==IncomingCommandKind::invalid){
             return phase_==ResponsePhase::waiting?ResponseResult{ResponseInput::desynchronized,poison()}:
                 ResponseResult{ResponseInput::invalid};
-        if(kind==IncomingCommandKind::command_error){
+        }else if(kind==IncomingCommandKind::command_error){
             const auto error=parse_command_error(wire);
             if(!error)return phase_==ResponsePhase::waiting?
                 ResponseResult{ResponseInput::desynchronized,poison()}:ResponseResult{ResponseInput::invalid};
@@ -107,6 +117,26 @@ public:
         phase_=ResponsePhase::idle;body_size_=0;has_body_=false;return request;
     }
 private:
+    [[nodiscard]] static std::uint16_t client_id(std::string_view text) noexcept
+    {
+        if(text.empty())return 0;
+        std::uint16_t id=0;
+        const auto end=text.data()+text.size();
+        const auto result=std::from_chars(text.data(),end,id);
+        return result.ec==std::errc{}&&result.ptr==end?id:0;
+    }
+    [[nodiscard]] bool is_clientinfo_reply(const ParsedCommandText& parsed) const noexcept
+    {
+        if(phase_!=ResponsePhase::waiting||!clientinfo_target_||
+            parsed.name!="notifyclientinfo"||parsed.row_count!=1)return false;
+        std::uint16_t client=0;
+        for(std::size_t i=0;i<parsed.field_count;++i){
+            const auto& field=parsed.fields[i];
+            if(field.key=="return_code")return false;
+            if(field.key=="clid")client=client_id(field.value);
+        }
+        return client==clientinfo_target_;
+    }
     std::optional<CommandRequest> poison() noexcept
     {
         const auto request=requests_.drain_one();
@@ -118,6 +148,7 @@ private:
     std::optional<CommandRequest> current_;
     ResponsePhase phase_=ResponsePhase::idle;
     std::size_t body_size_=0;
+    std::uint16_t clientinfo_target_=0;
     bool has_body_=false;
 };
 } // namespace mssv::ts

@@ -229,15 +229,27 @@ public:
     // A held packet freezes that player's ticks until accepted or failed.
     [[nodiscard]] bool run_ready(std::uint64_t now_ns) noexcept
     {
+        return run_ready_if(now_ns,[](Token) noexcept {return true;});
+    }
+
+    // The owner may defer one attachment without pausing its timeline,
+    // retrying its held packet or blocking other eligible players. Predicate
+    // must not mutate/reenter the reactor. A deferred deadline is checked
+    // again when eligible; it is not extended. Token includes generation.
+    template<class Eligible>
+    [[nodiscard]] bool run_ready_if(std::uint64_t now_ns,Eligible&& eligible) noexcept
+    {
         if ((seen_time_ && now_ns < last_now_) ||
             now_ns > std::numeric_limits<std::uint64_t>::max() - transport_timeout_ns)
             return false;
         seen_time_ = true;
         last_now_ = now_ns;
         for (std::size_t n = 0; n < Capacity; ++n) {
-            auto& slot = slots_[(cursor_ + n) % Capacity];
+            const auto index=(cursor_ + n) % Capacity;
+            auto& slot = slots_[index];
             if (!slot.player || terminal(slot.interest.state) ||
-                slot.interest.state == State::paused) continue;
+                slot.interest.state == State::paused ||
+                !eligible(Token{index,slot.generation})) continue;
             const bool due = slot.interest.deadline_ns && now_ns >= *slot.interest.deadline_ns;
             if (slot.interest.state == State::blocked && due) {
                 fail(slot, ETIMEDOUT);

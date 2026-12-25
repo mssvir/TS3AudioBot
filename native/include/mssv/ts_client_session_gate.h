@@ -6,8 +6,14 @@
 #include "mssv/ts_notification.h"
 
 namespace mssv::ts {
-enum class SessionGateOutput { wait,pre_confirmation,confirmed,application,invalid,failed };
-struct SessionGateMessage {SessionGateOutput status;std::size_t size=0;};
+enum class SessionGateOutput { wait,pre_confirmation,confirmed,application,invalid,failed,ignored };
+enum class SessionCommandIssue : std::uint8_t {none,receive_decode,lexical,initserver_fields,initserver_lane,initserver_state,response};
+struct SessionGateMessage {
+    SessionGateOutput status;
+    std::size_t size=0;
+    SessionCommandIssue issue=SessionCommandIssue::none;
+    CommandLexicalDiagnostic lexical{};
+};
 // Client receive-side confirmation gate. The handshake owner must
 // establish independent peer trust, negotiate fresh key material, bind
 // the UDP endpoint and actually send clientek/clientinit before notifying
@@ -37,7 +43,7 @@ public:
     }
     [[nodiscard]] bool prepare_trusted(std::uint64_t epoch,std::uint64_t now,
         std::span<const std::uint8_t> alpha,std::span<const std::uint8_t> beta,
-        std::span<const std::uint8_t> shared,bool initial_ack_committed=false) noexcept
+        std::span<const std::uint8_t> shared,std::uint16_t initial_ack_committed=false) noexcept
     {
         if(!observe(epoch,now)||phase()!=ClientPhase::handshake)return false;
         if(!receiver_.initialize(alpha,beta,shared,initial_ack_committed)||!lifecycle_.trusted_keys_prepared(epoch)){
@@ -56,6 +62,13 @@ public:
     {
         if(!observe(epoch,now)||!receive_phase())return {};
         return receiver_.receive(raw,scratch);
+    }
+
+    [[nodiscard]] bool receive_voice(std::uint64_t epoch,std::uint64_t now,
+        std::span<const std::uint8_t> raw,std::span<std::uint8_t> scratch,IncomingVoiceSink sink) noexcept
+    {
+        if(!observe(epoch,now)||!application_ready())return false;
+        return receiver_.receive_voice(raw,scratch,sink);
     }
 
     [[nodiscard]] SessionReceiveResult receive_normal_ack(std::uint64_t epoch,std::uint64_t now,
@@ -77,15 +90,34 @@ public:
         const auto result=receiver_.take(lane,assembled,text);
         if(result.status==CommandReceiveOutput::wait)return {R::wait};
         if(result.status==CommandReceiveOutput::invalid)return {R::invalid};
-        if(result.status!=CommandReceiveOutput::ready)return fail(epoch);
+        if(result.status!=CommandReceiveOutput::ready)return fail(epoch,SessionCommandIssue::receive_decode);
         const std::string_view wire(reinterpret_cast<const char*>(text.data()),result.size);
         ParsedCommandText parsed{};
-        const auto classified=classify_incoming_command(wire,parsed);
-        if(classified.kind==IncomingCommandKind::invalid)return fail(epoch);
+        CommandLexicalDiagnostic lexical{};
+        const auto classified=classify_incoming_command(wire,parsed,&lexical);
+        if(classified.kind==IncomingCommandKind::invalid){
+            // TeaSpeak can send large permission catalogs before initserver
+            // and group catalogs after confirmation. The Native login/playback
+            // path has no consumer for these bootstrap catalogs. Commands
+            // have already passed EAX, ordering and whole-text limits. A
+            // discarded catalog cannot confirm or grant application access.
+            const bool group_catalog=lexical.notification==NotificationKind::ServerGroupList||
+                lexical.notification==NotificationKind::ChannelGroupList;
+            const bool bootstrap_permissions=!application_ready()&&
+                lexical.notification==NotificationKind::PermList;
+            const bool exceeds_catalog_storage=lexical.issue==CommandTextIssue::field_count||
+                lexical.issue==CommandTextIssue::row_count;
+            if(exceeds_catalog_storage&&((application_ready()&&group_catalog)||bootstrap_permissions))
+                return {R::ignored};
+            (void)close(epoch);
+            return {R::failed,0,SessionCommandIssue::lexical,lexical};
+        }
         if(classified.notification==NotificationKind::InitServer){
             const auto server=parse_initserver(wire);
-            if(lane!=Type::command||!server||!lifecycle_.authenticated_initserver(epoch,*server))
-                return fail(epoch);
+            if(lane!=Type::command)return fail(epoch,SessionCommandIssue::initserver_lane);
+            if(!server)return fail(epoch,SessionCommandIssue::initserver_fields);
+            if(!lifecycle_.authenticated_initserver(epoch,*server))
+                return fail(epoch,SessionCommandIssue::initserver_state);
             return {R::confirmed,result.size};
         }
         return {application_ready()?R::application:R::pre_confirmation,result.size};
@@ -105,8 +137,8 @@ private:
         if(!application_ready()&&now>=deadline_){(void)close(epoch);return false;}
         return true;
     }
-    [[nodiscard]] SessionGateMessage fail(std::uint64_t epoch) noexcept
-    {(void)close(epoch);return {SessionGateOutput::failed};}
+    [[nodiscard]] SessionGateMessage fail(std::uint64_t epoch,SessionCommandIssue issue) noexcept
+    {(void)close(epoch);return {SessionGateOutput::failed,0,issue};}
     ClientLifecycle lifecycle_;
     CommandReceiver receiver_;
     std::uint64_t last_now_=0,deadline_=0;

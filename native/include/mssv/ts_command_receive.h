@@ -5,6 +5,7 @@
 #include "mssv/ts_command_assembly.h"
 #include "mssv/ts_quicklz.h"
 #include "mssv/ts_command_text.h"
+#include "mssv/ts_voice_payload.h"
 
 namespace mssv::ts {
 struct CommandReceiveInput {
@@ -32,13 +33,13 @@ public:
     CommandReceiver& operator=(const CommandReceiver&)=delete;
     [[nodiscard]] bool initialize(std::span<const std::uint8_t> alpha,
         std::span<const std::uint8_t> beta,std::span<const std::uint8_t> shared,
-        bool initial_ack_committed=false) noexcept
+        std::uint16_t initial_ack_committed=false) noexcept
     {
         if(receiver_.ready()||failed_)return false;
         if(!receiver_.initialize(Direction::server_to_client,alpha,beta,shared))return false;
         // Move only the ordered lane, never mark public bootstrap input
         // as session-authenticated replay state.
-        if(initial_ack_committed&&!normal_.skip_initial()){reset();return false;}
+        if(initial_ack_committed&&!normal_.skip_initial(initial_ack_committed)){reset();return false;}
         return true;
     }
     void reset() noexcept
@@ -69,6 +70,33 @@ public:
             out.ack_generation=result.packet->generation;
         }
         return out;
+    }
+
+    // Voice is never queued or acknowledged as a command. An encrypted
+    // packet uses the session receiver's existing voice replay lane.
+    [[nodiscard]] bool receive_voice(std::span<const std::uint8_t> raw,
+        std::span<std::uint8_t> scratch,IncomingVoiceSink sink) noexcept
+    {
+        if(!ready()||!sink.consume)return false;
+        const auto packet=parse_datagram(Direction::server_to_client,raw);
+        if(!packet||packet->header.type!=Type::voice||packet->header.has(Flag::compressed)||
+            packet->header.has(Flag::fragmented))return false;
+        if(packet->header.has(Flag::unencrypted)){
+            if(!sink.allow_cleartext)return false;
+            const auto checked=receiver_.cleartext_voice(raw);
+            if(!checked)return false;
+            const auto voice=parse_incoming_voice(Type::voice,checked->payload);
+            return voice&&voice->sender_id&&sink.consume(sink.context,*voice,VoicePacketProtection::cleartext);
+        }
+        const auto admit=[](void* context,const OpenedPacket& opened,
+            std::span<const std::uint8_t> payload) noexcept
+        {
+            const auto& observer=*static_cast<const IncomingVoiceSink*>(context);
+            const auto voice=parse_incoming_voice(opened.header.type,payload);
+            return voice&&voice->sender_id&&
+                observer.consume(observer.context,*voice,VoicePacketProtection::authenticated);
+        };
+        return receiver_.receive_bounded(raw,scratch,127,127,admit,&sink).status==ReceiveStatus::admitted;
     }
 
     // Share the authenticated session receiver's ACK replay lane.
@@ -119,8 +147,11 @@ public:
             if(size>command_text_limit)return fail();
             std::copy_n(assembled.begin(),size,text.begin());
         }
-        if(!valid_command_utf8(std::string_view(reinterpret_cast<const char*>(text.data()),size)))
-            return fail();
+        // TeaSpeak may append a single wire terminator. Normalize only
+        // after successful authentication, assembly and decompression.
+        if(size&&text[size-1]==0)--size;
+        const std::string_view wire(reinterpret_cast<const char*>(text.data()),size);
+        if(wire.find('\0')!=std::string_view::npos||!valid_command_utf8(wire))return fail();
         return {CommandReceiveOutput::ready,size};
     }
 private:

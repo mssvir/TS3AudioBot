@@ -119,8 +119,8 @@ public:
         }
         return {Output::ready, first_header, generation, total, compressed};
     }
-    [[nodiscard]] bool skip_initial() noexcept
-    {return lane_==Type::command&&queue_.skip_initial();}
+    [[nodiscard]] bool skip_initial(std::uint16_t count=1) noexcept
+    {return lane_==Type::command&&queue_.skip_initial(count);}
     void reset() noexcept { queue_.reset(); }
 private:
     Type lane_;

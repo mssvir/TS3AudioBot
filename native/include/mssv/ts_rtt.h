@@ -50,6 +50,14 @@ private:
     return encode_ack(ping.header.packet_id);
 }
 struct UnauthenticatedPingRtt {std::uint64_t elapsed_us;};
+// Diagnostic counts only. A superseded/expired probe has no matched echo
+// within the tracked interval, not a proven dropped packet. Cleartext
+// echoes can be forged, and these statistics cannot authorize a session.
+struct PingProbeReceipt {
+    std::uint64_t sent=0,matched=0,superseded=0,expired=0;
+    std::optional<std::uint64_t> min_us,max_us;
+    bool pending=false;
+};
 // One most-recent probe, no allocation. Call record_sent only after
 // transport accepts a NEW ping. A newer sent ping replaces the old one.
 // The echoed ID is only 16 bits; delayed/forged matches remain possible,
@@ -57,12 +65,18 @@ struct UnauthenticatedPingRtt {std::uint64_t elapsed_us;};
 // feed an authenticated RTO estimator implicitly. Reset on new session.
 class PingProbe final {
 public:
-    void reset() noexcept {last_.reset();sent_us_=0;pending_=false;}
+    void reset() noexcept {last_.reset();sent_us_=0;pending_=false;receipt_={};}
     [[nodiscard]] bool pending() const noexcept {return pending_;}
+    [[nodiscard]] PingProbeReceipt receipt() const noexcept
+    {
+        auto out=receipt_;out.pending=pending_;return out;
+    }
     [[nodiscard]] bool record_sent(Sequence sequence,std::uint64_t now_us) noexcept
     {
         if(last_&&(now_us<sent_us_||sequence.generation<last_->generation||
             (sequence.generation==last_->generation&&sequence.id<=last_->id)))return false;
+        if(pending_)increment(receipt_.superseded);
+        increment(receipt_.sent);
         last_=sequence;sent_us_=now_us;pending_=true;return true;
     }
     [[nodiscard]] std::optional<UnauthenticatedPingRtt> observe_pong(
@@ -70,15 +84,23 @@ public:
     {
         if(!pending_||!last_||now_us<sent_us_)return std::nullopt;
         const auto elapsed=now_us-sent_us_;
-        if(elapsed>RttEstimator::max_sample_us){pending_=false;return std::nullopt;}
+        if(elapsed>RttEstimator::max_sample_us){
+            pending_=false;increment(receipt_.expired);return std::nullopt;
+        }
         if(pong.header.type!=Type::pong||
             pong.header.flags!=static_cast<std::uint8_t>(Flag::unencrypted)||
             pong.payload.size()!=2||read_be16(pong.payload.data())!=last_->id)
             return std::nullopt;
         pending_=false;
+        increment(receipt_.matched);
+        if(!receipt_.min_us||elapsed<*receipt_.min_us)receipt_.min_us=elapsed;
+        if(!receipt_.max_us||elapsed>*receipt_.max_us)receipt_.max_us=elapsed;
         return UnauthenticatedPingRtt{elapsed};
     }
 private:
+    static void increment(std::uint64_t& value) noexcept
+    {if(value!=std::numeric_limits<std::uint64_t>::max())++value;}
+    PingProbeReceipt receipt_{};
     std::optional<Sequence> last_;
     std::uint64_t sent_us_=0;
     bool pending_=false;
