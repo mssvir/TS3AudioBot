@@ -59,6 +59,76 @@ public:
         return [set=*this](auto& ctx,auto args){return set.execute(ctx,args);};
     }
 };
+// Typed conversion for explicit native command signatures. A mismatch is
+// distinguishable from a failed lazy subcommand (which must propagate).
+namespace native_bind {
+inline bool whitespace(char16_t c)noexcept{
+    return (c>=9&&c<=13)||c==32||c==0x85||c==0xa0||c==0x1680||
+        (c>=0x2000&&c<=0x200a)||c==0x2028||c==0x2029||c==0x202f||c==0x205f||c==0x3000;
+}
+inline std::u16string_view trim(std::u16string_view s)noexcept{
+    while(!s.empty()&&whitespace(s.front()))s.remove_prefix(1);
+    while(!s.empty()&&whitespace(s.back()))s.remove_suffix(1);
+    return s;
+}
+template<class T>requires(std::is_integral_v<T>&&!std::is_same_v<T,bool>)
+inline std::optional<T> integer(std::u16string_view text){
+    text=trim(text);if(text.empty()||text.size()>64)return {};
+    if(text.front()==u'+'){text.remove_prefix(1);if(text.empty()||text.front()<u'0'||text.front()>u'9')return {};}
+    auto raw=native_utf16_to_utf8(text);if(!raw)return {};
+    T n{};auto parsed=std::from_chars(raw->data(),raw->data()+raw->size(),n);
+    if(parsed.ec!=std::errc{}||parsed.ptr!=raw->data()+raw->size())return {};
+    return n;
+}
+template<class T>requires(std::is_integral_v<T>&&!std::is_same_v<T,bool>)
+inline std::optional<T> integer(const NativeCommandResult& result){
+    if(!result.ok())return {};
+    if(auto p=std::get_if<std::int64_t>(&result.value)){
+        if(!std::in_range<T>(*p))return {};
+        return static_cast<T>(*p);
+    }
+    auto s=result.text();return s?integer<T>(*s):std::nullopt;
+}
+// NumberStyles.Number-style decimal subset, invariant decimal/group
+// separators, leading or trailing sign, no exponent/NaN/infinity.
+inline std::optional<double> decimal(std::u16string_view text){
+    text=trim(text);if(text.empty()||text.size()>128)return {};
+    bool negative=false,sign=false,point=false,digit=false,group=false;
+    if(text.front()==u'+'||text.front()==u'-'){
+        sign=true;negative=text.front()==u'-';text.remove_prefix(1);
+    }
+    if(!text.empty()&&(text.back()==u'+'||text.back()==u'-')){
+        if(sign)return {};
+        negative=text.back()==u'-';text.remove_suffix(1);
+    }
+    std::string raw;if(negative)raw+='-';
+    for(auto c:text){
+        if(c>=u'0'&&c<=u'9'){raw+=static_cast<char>(c);digit=true;group=false;}
+        else if(c==u'.'&&!point&&!group){raw+='.';point=true;}
+        else if(c==u','&&!point&&digit&&!group)group=true;
+        else return {};
+    }
+    if(!digit||group)return {};
+    double n=0;auto p=std::from_chars(raw.data(),raw.data()+raw.size(),n,std::chars_format::fixed);
+    if(p.ec!=std::errc{}||p.ptr!=raw.data()+raw.size()||!std::isfinite(n))return {};
+    return n;
+}
+template<class T>requires(std::is_integral_v<T>&&!std::is_same_v<T,bool>)
+inline NativeOverload integer_overload(NativeParameterType type,std::function<NativeCommandResult(T)> call){
+    return {{type},
+        [](auto&,auto args)->std::optional<NativeCommandError>{
+            if(args.size()!=1)return NativeCommandError::missing_parameter;
+            auto r=args[0].evaluate();if(!r.ok())return r.error;
+            return integer<T>(r)?std::nullopt:std::optional(NativeCommandError::missing_parameter);
+        },
+        [call=std::move(call)](auto&,auto args)->NativeCommandResult{
+            if(args.size()!=1||!call)return NativeCommandResult::failure(NativeCommandError::internal_error);
+            auto r=args[0].evaluate();if(!r.ok())return r;
+            auto n=integer<T>(r);if(!n)return NativeCommandResult::failure(NativeCommandError::missing_parameter);
+            return call(*n);
+        }};
+}
+} // namespace native_bind
 // Bound arguments are factories evaluated in each invocation, with lazy
 // forwarding of supplied arguments. The command must be an admitted
 // handler (rights checks belong to the dispatcher/owner).

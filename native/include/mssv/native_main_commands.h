@@ -1,7 +1,7 @@
 // TS3AudioBot contributors. Licensed under OSL-3.0.
 // Concrete subset of MainCommands; register into a fresh staging registry.
 #pragma once
-#include "mssv/native_command_extensions.h"
+#include "mssv/native_expression_commands.h"
 #include "mssv/native_playlist_codec.h"
 #include "mssv/native_graph_player.h"
 #include "mssv/native_text_util.h"
@@ -9,7 +9,7 @@ namespace mssv {
 inline bool native_register_main_commands(NativeCommandDispatcher& d,NativePlaylistManager& queue,
     NativeGraphPlayer& player,std::function<std::uint64_t()> now){
     using R=NativeCommandResult;using E=NativeCommandError;
-    if(!now)return false;
+    if(!now||!native_register_expression_commands(d))return false;
     auto noargs=[](auto operation){
         return [operation](NativeCommandContext&,std::span<NativeLazyArgument> args)->R{
             if(!args.empty())return R::failure(E::command_error);return operation();

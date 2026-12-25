@@ -70,13 +70,24 @@ struct NativeCommandContext {
     CommandFilter filter=CommandFilter::ic3;
     std::size_t remaining_complexity=128;
     std::span<NativeLazyArgument> alias_arguments{};
+    bool alias_active=false;
+    std::size_t reentry_depth=0;
     [[nodiscard]] bool consume()noexcept{
         if(!remaining_complexity)return false;
         --remaining_complexity;return true;
     }
     [[nodiscard]] NativeCommandResult alias_argument(std::size_t i){
-        if(i>=alias_arguments.size())return NativeCommandResult::failure(NativeCommandError::missing_parameter);
-        return alias_arguments[i].evaluate();
+        if(!alias_active)return NativeCommandResult::failure(NativeCommandError::missing_context);
+        if(i>=alias_arguments.size())return {};
+        // Arguments are evaluated in the calling scope, not the current
+        // alias's parameter environment (avoid self-referential param).
+        auto prior=alias_arguments;
+        struct Restore {
+            NativeCommandContext& ctx;std::span<NativeLazyArgument> args;
+            ~Restore(){ctx.alias_arguments=args;ctx.alias_active=true;}
+        } restore{*this,prior};
+        alias_arguments={};alias_active=false;
+        return prior[i].evaluate();
     }
 };
 // Register all handlers before executing. A sealed registry is immutable;
@@ -118,9 +129,28 @@ public:
     }
     // Only admitted parsers construct an AST. No raw request bypasses rights.
     [[nodiscard]] NativeCommandResult execute_ast(const CommandAst& ast,NativeCommandContext& ctx)const{
+        return execute_ast_with_arguments(ast,ctx,{});
+    }
+    // eval forwards the original lazy values, never builds new command text
+    // out of argument strings. Reentrant executions share the rights/budget.
+    [[nodiscard]] NativeCommandResult execute_ast_with_arguments(const CommandAst& ast,NativeCommandContext& ctx,
+        std::span<NativeLazyArgument> extra)const{
         if(!sealed_||!ctx.authorize)return NativeCommandResult::failure(NativeCommandError::unauthorized);
-        try{return evaluate(ast,ast.root,ctx,0,false);}
+        if(ctx.reentry_depth>=16||extra.size()>1024||!ctx.consume())
+            return NativeCommandResult::failure(NativeCommandError::command_error);
+        ++ctx.reentry_depth;
+        struct Restore{std::size_t& depth;~Restore(){--depth;}} restore{ctx.reentry_depth};
+        try{return evaluate(ast,ast.root,ctx,0,false,extra);}
         catch(...){return NativeCommandResult::failure(NativeCommandError::internal_error);}
+    }
+    [[nodiscard]] NativeCommandResult execute_with_arguments(std::u16string_view request,NativeCommandContext& ctx,
+        std::span<NativeLazyArgument> extra)const{
+        if(!sealed_||!ctx.authorize)return NativeCommandResult::failure(NativeCommandError::unauthorized);
+        try{
+            auto ast=NativeCommandParser::parse(request);
+            if(!ast)return NativeCommandResult::failure(NativeCommandError::command_error);
+            return execute_ast_with_arguments(*ast,ctx,extra);
+        }catch(...){return NativeCommandResult::failure(NativeCommandError::internal_error);}
     }
 private:
     struct Node{
@@ -167,7 +197,7 @@ private:
         return node;
     }
     [[nodiscard]] NativeCommandResult evaluate(const CommandAst& ast,const CommandAstNode& n,
-        NativeCommandContext& ctx,std::size_t depth,bool tail)const{
+        NativeCommandContext& ctx,std::size_t depth,bool tail,std::span<NativeLazyArgument> extra={})const{
         if(depth>=max_depth)return NativeCommandResult::failure(NativeCommandError::command_error);
         if(n.kind!=CommandAstKind::command){
             if(tail)return {NativeTailString{std::u16string(ast.value(n)),std::u16string(ast.tail(n))},{}};
@@ -176,13 +206,15 @@ private:
         std::size_t tail_start=n.parameters.size();
         while(tail_start>1&&n.parameters[tail_start-1].kind==CommandAstKind::free_string)--tail_start;
         std::vector<NativeLazyArgument> args;
-        args.reserve(n.parameters.size());
+        if(n.parameters.size()>1024-extra.size())return NativeCommandResult::failure(NativeCommandError::command_error);
+        args.reserve(n.parameters.size()+extra.size());
         for(std::size_t i=0;i<n.parameters.size();++i){
             const auto* param=&n.parameters[i];
             args.emplace_back([this,&ast,&ctx,param,depth,i,tail_start]{
                 return evaluate(ast,*param,ctx,depth+1,i>=tail_start);
             });
         }
+        for(auto& argument:extra)args.emplace_back([p=&argument]{return p->evaluate();});
         return dispatch(root_,args,ctx,depth+1);
     }
     [[nodiscard]] NativeCommandResult dispatch(const Node& n,std::span<NativeLazyArgument> args,
@@ -219,10 +251,10 @@ private:
         if(n.handler)return n.handler(ctx,args);
         if(!n.alias)return NativeCommandResult::failure(NativeCommandError::function_not_found);
         struct Restore{
-            NativeCommandContext& ctx;std::span<NativeLazyArgument> prior;
-            ~Restore(){ctx.alias_arguments=prior;}
-        } restore{ctx,ctx.alias_arguments};
-        ctx.alias_arguments=args;
+            NativeCommandContext& ctx;std::span<NativeLazyArgument> prior;bool active;
+            ~Restore(){ctx.alias_arguments=prior;ctx.alias_active=active;}
+        } restore{ctx,ctx.alias_arguments,ctx.alias_active};
+        ctx.alias_arguments=args;ctx.alias_active=true;
         return evaluate(*n.alias,n.alias->root,ctx,depth+1,false);
     }
 };
