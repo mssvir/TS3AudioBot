@@ -4,6 +4,7 @@
 // Licensed under the Open Software License v. 3.0.
 #pragma once
 #include "mssv/native_resource_resolver.h"
+#include "mssv/native_audio_tags.h"
 #include <cstddef>
 #include <memory>
 
@@ -16,6 +17,16 @@ struct NativeMediaProbe {
     bool icy_stream=false;
     std::shared_ptr<const std::vector<std::byte>> image;
 };
+// Apply bytes read from an admitted media descriptor. Preserve existing
+// probe fields on malformed/unsupported tags; ICY metadata remains separate.
+inline bool native_apply_media_tag(NativeMediaProbe& probe,std::span<const std::byte> bytes){
+    if(probe.icy_stream)return false;
+    auto tag=native_read_audio_tag(bytes);if(!tag)return false;
+    auto image=tag->picture?std::make_shared<const std::vector<std::byte>>(std::move(*tag->picture)):nullptr;
+    if(tag->title)probe.title=std::move(tag->title);
+    if(image)probe.image=std::move(image);
+    return true;
+}
 struct NativeMediaPlaylistData {
     std::optional<ResourceText> title;
     struct Entry { ResourceText path;std::optional<ResourceText> title; };

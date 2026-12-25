@@ -3,6 +3,7 @@
 #define MSSV_NATIVE_AUDIO_PIPELINE_H
 
 #include "mssv/audio_packet_scheduler.h"
+#include "mssv/native_audio_values.h"
 #include "mssv/opus_stream.h"
 #include "mssv/pcm_processing.h"
 #include "mssv/pcm_frame.h"
@@ -51,6 +52,13 @@ public:
         if (!valid() || !std::isfinite(gain) || gain < 0.0f) return false;
         gain_ = gain;
         return true;
+    }
+
+    // Human-facing volume uses the legacy 40 dB logarithmic scale.
+    [[nodiscard]] bool set_human_volume(float value) noexcept
+    {
+        if(!std::isfinite(value))return false;
+        return set_gain(human_volume_to_factor(value));
     }
 
     [[nodiscard]] bool set_bitrate(std::int32_t bitrate) noexcept

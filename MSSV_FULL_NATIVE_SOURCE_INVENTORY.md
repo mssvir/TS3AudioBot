@@ -100,7 +100,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Algorithm/IFilterAlgorithm.cs` | C++ exact/ASCII IC3/prefix filter added (source-only; Hamming unsupported as in reference) |
 | `TS3AudioBot/Algorithm/LruCache.cs` | C++ bounded LRU added (source-only; stale-list removal fixed) |
 | `TS3AudioBot/Algorithm/TimedCache.cs` | C++ bounded monotonic timed cache added (source-only; capacity policy and synchronized cleanup) |
-| `TS3AudioBot/Audio/AudioValues.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/AudioValues.cs` | R63 source implementation complete; native_audio_values.h and pipeline human-volume adapter; execution/parity pending |
 | `TS3AudioBot/Audio/CustomTargetPipe.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegArguments.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegProcess.cs` | Reference retained; reconcile native coverage |
@@ -194,8 +194,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Error.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/AttributeStrings.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/Const.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/Diagnose/SelfDiagnoseLevel.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/Diagnose/SelfDiagnoseMessage.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/Diagnose/SelfDiagnoseLevel.cs` | R63 source implementation complete; native_diagnostics.h; execution/parity pending |
+| `TS3AudioBot/Helper/Diagnose/SelfDiagnoseMessage.cs` | R63 source implementation complete; native_diagnostics.h JSON fields; core diagnostics owner and parity pending |
 | `TS3AudioBot/Helper/IJsonConfig.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/ImageUtil.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/Interactive.cs` | Reference retained; reconcile native coverage |
@@ -226,7 +226,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Playlists/PlaylistManager.cs` | Native queue/resource data and codec counterpart (source-only; owner and durable storage pending) |
 | `TS3AudioBot/Playlists/Shuffle/IShuffleAlgorithm.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
 | `TS3AudioBot/Playlists/Shuffle/LinearFeedbackShiftRegister.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
-| `TS3AudioBot/Playlists/Shuffle/ListedShuffle.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Playlists/Shuffle/ListedShuffle.cs` | R63 source implementation complete; playlist_listed_shuffle.h, seeded stable permutation, bounded legacy playlist length; execution/parity pending |
 | `TS3AudioBot/Playlists/Shuffle/NormalOrder.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
 | `TS3AudioBot/Plugins/ITabPlugin.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Plugins/Plugin.cs` | Reference retained; reconcile native coverage |
@@ -239,8 +239,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Properties.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Properties/InternalsVisibleTo.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/AudioResource.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/ResourceFactories/AudioTags/AudioTagReader.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/AudioTags/BinaryReaderBigEndianExtensions.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/AudioTags/AudioTagReader.cs` | R63 partial native_audio_tags.h and native_media_provider.h adapter; descriptor I/O, unsupported ID3 flags and parity pending |
+| `TS3AudioBot/ResourceFactories/AudioTags/BinaryReaderBigEndianExtensions.cs` | R63 source implementation complete for bounded byte spans; native_audio_tags.h; strict syncsafe and short-read handling; execution/parity pending |
 | `TS3AudioBot/ResourceFactories/AudioTags/M3uReader.cs` | Native incremental M3U/HLS metadata reader added (source-only; URI validator integration pending) |
 | `TS3AudioBot/ResourceFactories/BandcampResolver.cs` | Native provider orchestration and typed backend contract (source-only; HTTP/extraction and integration pending) |
 | `TS3AudioBot/ResourceFactories/IPlaylistResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
@@ -492,3 +492,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 ### R62 — Generated native message catalog and decoder
 
 - Extracted 226 message schemas, 1226 field converters and 216 directional wire routes from the managed source. Native schema-based variant decoding, explicit permission transform, shared-prefix propagation and raw response dictionaries. Missing fields stay absent; invalid known values reject, unlike permissive managed defaults. Date/duration values retain wire units and enum values retain their numeric representation; typed consumers, enum validation, transport/event integration and parity are pending. No build or test run.
+
+### R63 — Audio metadata, volume, listed shuffle and diagnostic models
+
+- Implemented logarithmic human volume mapping in the native audio pipeline, stable seeded listed shuffle with the legacy subtractive random algorithm, bounded endian/syncsafe reads, ID3v1/v2.2/v2.3/v2.4 title and artwork decoding with an admitted media-probe adapter, and diagnostic level/message JSON models.
+- Listed shuffle is an alternate algorithm, not a change to the default LFSR. The 1000-item bound, strict syncsafe/truncated input rejection, UTF-16 BOM handling, corrected v2.2 frame accounting and rejection of transformed/extended ID3 frames are deliberate. Descriptor acquisition and media integration, diagnostics owner wiring and compatibility validation are still pending. No C# removals.
+- Inventory: 392 reference paths; 143 with native source coverage (36.48%), 249 unmapped. Of the 6 newly mapped paths, 5 have source-complete standalone implementations and 1 is partial. The 137 earlier mapped rows mix full and partial implementations without a uniform completeness audit; no claim that 143 are complete. No build, test, benchmark, runner dispatch, merge or release.
