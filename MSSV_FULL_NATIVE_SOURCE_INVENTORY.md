@@ -137,27 +137,27 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/Ast/AstType.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/Ast/AstValue.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/Ast/StringType.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
-| `TS3AudioBot/CommandSystem/BotCommand.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/BotCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandAttribute.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/CommandException.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/CommandManager.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandException.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
+| `TS3AudioBot/CommandSystem/CommandManager.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandParser.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/CommandResults/IAudioResourceResult.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/CommandResults/IWrappedResult.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/CommandResults/PickObjectCommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/CommandResults/TailString.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandResults/TailString.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandSystemExtensions.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/CommandSystemTypes.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Commands/AliasCommand.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Commands/AliasCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/Commands/AppliedCommand.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Commands/CommandGroup.cs` | C++ group selection added (source-only; handler dispatch remains) |
-| `TS3AudioBot/CommandSystem/Commands/FunctionCommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Commands/ICommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Commands/LazyCommand.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Commands/FunctionCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
+| `TS3AudioBot/CommandSystem/Commands/ICommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
+| `TS3AudioBot/CommandSystem/Commands/LazyCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/Commands/OverloadedFunctionCommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Commands/ResultCommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Commands/RootCommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/ExecutionInformation.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Commands/ResultCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
+| `TS3AudioBot/CommandSystem/Commands/RootCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
+| `TS3AudioBot/CommandSystem/ExecutionInformation.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/ICommandBag.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/StaticList.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Text/AppliedTextMod.cs` | Reference retained; reconcile native coverage |
@@ -412,3 +412,7 @@ Typed C++ rights declaration compiler links scope-aware group resolution, cycle 
 ## R42 source-only continuation
 
 Owner instruction: no test execution, compilation, benchmarking or runner dispatch during conversion. Native resource and playback metadata values, bounded playlist editing, playlist API data and incremental M3U reader added; source only. UTF-16 fields preserve managed indices, except title truncation avoids a dangling high surrogate. File cleanup delegates to a trusted scratch owner; M3U handles fragmented input and BOM explicitly, enforces finite limits and delegates URI validation. Persistence, JSON codec, live owner wiring and compatibility remain incomplete. No tests added or executed in this tranche.
+
+## R43 source-only continuation
+
+Native command execution now composes R39 AST and R40 group filtering: immutable registration tree, canonical command-right checks, complexity budget, typed errors/results, nested evaluation, lazy cached arguments, tail strings and alias scopes restored with RAII. Registration uses explicit handlers instead of reflection. Alias rights are additionally required, group traversal consumes budget and numeric/object name coercion is not enabled. Overload binding, asynchronous dependency resolution, concrete MainCommands, alias argument command, API and daemon integration remain open. No build, test, runner dispatch, deployment or new test files.
