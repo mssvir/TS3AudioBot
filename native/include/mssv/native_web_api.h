@@ -64,12 +64,14 @@ public:
         if(!ast||ast->root.kind!=CommandAstKind::command||!decode_ast(*ast,ast->root))return error(NativeCommandError::command_error);
         NativeCommandContext context;
         context.filter=filter;context.remaining_complexity=budget;
+        context.origin=NativeCommandContext::Origin::api;context.invoker_uid=data->client_uid.value;
         context.authorize=[&](auto right){return rights(*data,right);};
         auto result=dispatcher_.execute_ast(*ast,context);
         if(!result.ok())return error(*result.error);
         if(std::holds_alternative<std::monostate>(result.value))return {204,{}};
         NativeJson value;
-        if(auto text=result.text()){auto utf=native_utf16_to_utf8(*text);if(!utf)return error(NativeCommandError::internal_error);value.value=std::move(*utf);}
+        if(auto structured=std::get_if<NativeStructuredResult>(&result.value))value=std::move(structured->raw);
+        else if(auto text=result.text()){auto utf=native_utf16_to_utf8(*text);if(!utf)return error(NativeCommandError::internal_error);value.value=std::move(*utf);}
         else if(auto p=std::get_if<bool>(&result.value))value.value=*p;
         else if(auto p=std::get_if<std::int64_t>(&result.value))value.value=*p;
         else if(auto p=std::get_if<double>(&result.value))value.value=*p;

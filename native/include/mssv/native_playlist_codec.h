@@ -147,7 +147,7 @@ public:
     void set_loop(PlaylistLoop mode)noexcept{loop_=mode;}
     void set_seed(std::int32_t seed)noexcept{seed_=seed;shuffle_.set_seed(seed);}
     [[nodiscard]] bool set_index(std::int32_t i){
-        if(!sync())return false;
+        if(i<0||static_cast<std::size_t>(i)>=mix_.size()||!sync())return false;
         if(random_)return shuffle_.set_index(i);
         index_=i;return true;
     }
@@ -159,7 +159,7 @@ public:
     }
     [[nodiscard]] PlaylistEdit queue(NativePlaylistItem item){return mix_.add(std::move(item));}
     [[nodiscard]] PlaylistEdit queue(std::span<const NativePlaylistItem> items){return mix_.add_range(items);}
-    void clear()noexcept{mix_.clear();}
+    void clear()noexcept{mix_.clear();index_=0;(void)shuffle_.set_length(0);}
     [[nodiscard]] std::optional<NativePlaylistItem> move(PlaylistMove direction,bool manual=true){
         if(!sync())return {};
         if(direction==PlaylistMove::current||(loop_==PlaylistLoop::one&&!manual))return mix_.at(static_cast<std::size_t>(index()));

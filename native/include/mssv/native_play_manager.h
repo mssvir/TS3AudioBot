@@ -71,6 +71,13 @@ public:
         if(!queue_.set_index(static_cast<std::int32_t>(size)))return Outcome::invalid;
         return move(who,PlaylistMove::current,true);
     }
+    Outcome jump(const NativeInvokerData& who,std::int32_t index){
+        if(phase_==Phase::blocked)return Outcome::busy;
+        if(index<0||static_cast<std::size_t>(index)>=queue_.current_list().size())return Outcome::invalid;
+        if(serial_==std::numeric_limits<Ticket>::max())return Outcome::exhausted;
+        if(!queue_.set_index(index))return Outcome::invalid;
+        return move(who,PlaylistMove::current,true);
+    }
     Outcome move(const NativeInvokerData& who,PlaylistMove dir,bool manual=true){
         if(phase_==Phase::blocked)return Outcome::busy;
         if(!issue_ticket())return Outcome::exhausted;

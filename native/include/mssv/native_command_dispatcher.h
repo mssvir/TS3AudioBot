@@ -6,6 +6,7 @@
 #pragma once
 #include "mssv/native_command_parser.h"
 #include "mssv/native_command_filter.h"
+#include "mssv/native_json.h"
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -26,7 +27,10 @@ enum class NativeCommandError : std::uint8_t {
     not_supported=16, missing_context=17
 };
 struct NativeTailString {std::u16string content,tail;};
-using NativeCommandValue=std::variant<std::monostate,std::u16string,NativeTailString,std::int64_t,double,bool>;
+// Owned raw API value and independent chat display. No reflection or
+// implicit reparsing of the display string as JSON.
+struct NativeStructuredResult {NativeJson raw;std::optional<std::u16string> display;};
+using NativeCommandValue=std::variant<std::monostate,std::u16string,NativeTailString,std::int64_t,double,bool,NativeStructuredResult>;
 struct NativeCommandResult {
     NativeCommandValue value{};
     std::optional<NativeCommandError> error;
@@ -38,6 +42,7 @@ struct NativeCommandResult {
         if(!ok())return {};
         if(auto p=std::get_if<std::u16string>(&value))return *p;
         if(auto p=std::get_if<NativeTailString>(&value))return p->content;
+        if(auto p=std::get_if<NativeStructuredResult>(&value);p&&p->display)return *p->display;
         if(std::holds_alternative<std::monostate>(value))return std::u16string_view{};
         return {};
     }
@@ -72,6 +77,11 @@ struct NativeCommandContext {
     std::span<NativeLazyArgument> alias_arguments{};
     bool alias_active=false;
     std::size_t reentry_depth=0;
+    // Set only by authenticated adapters. No command argument can set
+    // either field. In-process fixtures may supply an explicit principal.
+    enum class Origin {unspecified,teamspeak,api};
+    Origin origin=Origin::unspecified;
+    std::optional<std::string> invoker_uid;
     [[nodiscard]] bool consume()noexcept{
         if(!remaining_complexity)return false;
         --remaining_complexity;return true;

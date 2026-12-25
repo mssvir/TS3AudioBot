@@ -137,6 +137,16 @@ public:
         if(i>=size())return PlaylistEdit::bad_index;
         items_.erase(items_.begin()+static_cast<std::ptrdiff_t>(i));return PlaylistEdit::ok;
     }
+    [[nodiscard]] PlaylistEdit move_item(std::size_t from,std::size_t to){
+        if(from>=size()||to>=size())return PlaylistEdit::bad_index;
+        if(from<to)std::rotate(items_.begin()+from,items_.begin()+from+1,items_.begin()+to+1);
+        else if(from>to)std::rotate(items_.begin()+to,items_.begin()+from,items_.begin()+from+1);
+        return PlaylistEdit::ok;
+    }
+    [[nodiscard]] PlaylistEdit rename_item(std::size_t i,ResourceText title){
+        if(i>=size())return PlaylistEdit::bad_index;
+        items_[i].resource.title=std::move(title);return PlaylistEdit::ok;
+    }
     void clear()noexcept{items_.clear();}
 private:
     ResourceText title_;

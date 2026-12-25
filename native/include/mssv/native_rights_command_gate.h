@@ -67,6 +67,7 @@ public:
         if(!granted)return R::failure(E::missing_context);
         NativeCommandContext context;
         context.filter=filter;context.remaining_complexity=budget;
+        context.origin=NativeCommandContext::Origin::teamspeak;context.invoker_uid=call.client_uid.value;
         context.authorize=[policy,mask=*granted](std::u16string_view name){
             auto utf=native_utf16_to_utf8(name);return utf&&policy->permits_mask(mask,*utf);
         };

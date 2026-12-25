@@ -1,0 +1,77 @@
+// TS3AudioBot contributors. Licensed under OSL-3.0.
+// Legacy-compatible playlist file format, serialized native directory owner.
+#pragma once
+#include "mssv/native_playlist_codec.h"
+#include "mssv/native_config_repository.h"
+#include <sys/file.h>
+namespace mssv {
+class NativePlaylistStore {
+    using I=NativeConfigIo;
+    native_config_io_detail::Fd dir_;
+    bool ready_=false;
+    static bool valid(std::string_view id)noexcept{return native_config_io_detail::name_ok(id);}
+    I settle(I status)noexcept{
+        if(status==I::uncertain)ready_=false;
+        return status;
+    }
+    I save(std::string_view id,const NativePlaylist& list,bool replace){
+        if(!ready_||!valid(id))return I::invalid;
+        auto raw=NativePlaylistCodec::encode(list);if(!raw)return I::invalid;
+        return settle(native_config_io_detail::write_file(dir_.value,std::string(id).c_str(),*raw,replace));
+    }
+public:
+    explicit NativePlaylistStore(int directory):dir_(native_config_io_detail::open_dir(directory,".")){
+        if(dir_)ready_=flock(dir_.value,LOCK_EX|LOCK_NB)==0;
+    }
+    NativePlaylistStore(const NativePlaylistStore&)=delete;
+    NativePlaylistStore& operator=(const NativePlaylistStore&)=delete;
+    [[nodiscard]] bool ready()const noexcept{return ready_;}
+    struct Read {I status;std::optional<NativePlaylist> list;};
+    [[nodiscard]] Read read(std::string_view id)const{
+        if(!ready_||!valid(id))return {I::invalid,{}};
+        std::string raw;
+        auto status=native_config_io_detail::read_file(dir_.value,std::string(id).c_str(),raw);
+        if(status!=I::ok)return {status,{}};
+        auto decoded=NativePlaylistCodec::decode(raw);
+        // Unknown/obsolete records must not disappear during a rewrite.
+        // Fail closed until an explicit offline conversion admits them.
+        if(!decoded||decoded->skipped||decoded->version<0)return {I::invalid,{}};
+        return {I::ok,std::move(decoded->playlist)};
+    }
+    [[nodiscard]] I create(std::string_view id,std::u16string_view title){
+        NativePlaylist list;list.set_title(title);return save(id,list,false);
+    }
+    template<class Edit>[[nodiscard]] I edit(std::string_view id,Edit&& edit){
+        auto old=read(id);if(!old.list)return old.status;
+        auto status=edit(*old.list);if(status!=I::ok)return status;
+        return save(id,*old.list,true);
+    }
+    [[nodiscard]] I merge(std::string_view destination,std::string_view source){
+        auto other=read(source);if(!other.list)return other.status;
+        return edit(destination,[&](NativePlaylist& list){
+            if(other.list->size()>NativePlaylist::max_songs-list.size())return I::invalid;
+            if(other.list->size()==0)return I::ok;
+            return list.add_range(other.list->items())==PlaylistEdit::ok?I::ok:I::invalid;
+        });
+    }
+    [[nodiscard]] I erase(std::string_view id){
+        auto existing=read(id);if(!existing.list)return existing.status;
+        auto name=std::string(id);
+        if(unlinkat(dir_.value,name.c_str(),0)!=0)return I::io_error;
+        return settle(native_config_io_detail::sync(dir_.value)?I::ok:I::uncertain);
+    }
+    [[nodiscard]] std::optional<std::vector<NativePlaylistInfo>> list(std::string_view contains={})const{
+        if(!ready_||contains.size()>64)return {};
+        auto files=native_config_io_detail::entries(dir_.value);if(!files)return {};
+        std::vector<NativePlaylistInfo> out;
+        for(auto& id:*files){
+            if(!valid(id)||id.find(contains)==id.npos)continue;
+            if(out.size()>=256)return {};
+            auto row=read(id);if(!row.list)return {};
+            auto name=native_utf8_to_utf16(id);if(!name)return {};
+            out.push_back({std::move(*name),row.list->title(),row.list->size(),0,{}});
+        }
+        return out;
+    }
+};
+}
