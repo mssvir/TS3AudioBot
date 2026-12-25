@@ -124,8 +124,8 @@ def main():
         stop(proc)
 
     invalid = [b"a\na\n", b"a\t\n", b"a\tserver\textra", b"\n", b"\xff", b"n" * 129,
-               b"a\t" + b"s" * 257, b"\n".join(str(i).encode() for i in range(33)),
-               b"x" * (32 * 386 + 1)]
+               b"a\t" + b"s" * 257, b"\n".join(str(i).encode() for i in range(97)),
+               b"x" * (96 * 386 + 1)]
     for metadata, mode in [(value, 0o600) for value in invalid] + [(b"one", 0o644)]:
         with daemon(metadata, mode) as (_, proc):
             output, error = proc.communicate(timeout=5)

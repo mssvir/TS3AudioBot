@@ -17,7 +17,13 @@
 
 namespace {
 using namespace mssv::ts;
-constexpr std::size_t bot_capacity=8;
+// Capacity is admission, not a claim of concurrent live transport proof.
+constexpr std::size_t bot_capacity=64;
+constexpr std::size_t template_capacity=96;
+constexpr std::size_t catalog_capacity=bot_capacity+template_capacity;
+// Names and display servers are bounded by 128 and 256 UTF-8 bytes;
+// even doubled JSON escapes and object syntax fit this per-response bound.
+constexpr std::size_t catalog_body_capacity=catalog_capacity*(2*(128+256)+96)+2;
 struct Fd {
     int value=-1;
     ~Fd(){if(value>=0)(void)::close(value);}
@@ -75,7 +81,7 @@ struct Credential {
     }
 };
 struct OfflineTemplates {
-    static constexpr std::size_t capacity=32;
+    static constexpr std::size_t capacity=template_capacity;
     // One row per template, with an optional tab-separated display server.
     // This startup snapshot contains metadata only. It never supplies a
     // connection address or any credentials.
@@ -115,7 +121,7 @@ bool parse_fd(std::string_view text,int& value) noexcept
 using Queue=ConnectionWorkQueue<bot_capacity,2,bot_capacity,2,2>;
 using Reactor=mssv::PlaybackReactor<mssv::NativePlaybackSession,bot_capacity>;
 using Lifecycle=NativeBotLifecycle<Queue,Reactor,bot_capacity>;
-using Http=NativeHttpLocalPool<8,65536>;
+using Http=NativeHttpLocalPool<8,catalog_body_capacity>;
 struct Runtime {
     Lifecycle bots{};
     Http http{};
@@ -456,13 +462,14 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
     if(runtime->bots.queue().wake_error()||
         !runtime->http.adopt_listener(listener.value,geteuid(),std::chrono::milliseconds{5000}))return 2;
     listener.value=-1;
-    std::array<Autoplay,bot_capacity> autoplay{};
-    auto active=std::span{autoplay}.first(autoplay_fds.size());
+    // Large capacity-dependent startup storage stays off the thread stack.
+    auto autoplay=std::make_unique<std::array<Autoplay,bot_capacity>>();
+    auto active=std::span{*autoplay}.first(autoplay_fds.size());
     {
-        std::array<PreparedAutoplay,bot_capacity> prepared{};
+        auto prepared=std::make_unique<std::array<PreparedAutoplay,bot_capacity>>();
         // Admit every profile before opening any voice transport.
         for(std::size_t i=0;i<active.size();++i){
-            if(!active[i].prepare(playback[i].value,runtime->bots,decoder,active.first(i),prepared[i])){
+            if(!active[i].prepare(playback[i].value,runtime->bots,decoder,active.first(i),(*prepared)[i])){
                 std::fputs("Invalid local daemon autoplay configuration\n",stderr);
                 return runtime->bots.shutdown()?2:3;
             }
@@ -471,7 +478,7 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
             active[i].tagged_events=active.size()>1;
         }
         for(std::size_t i=0;i<active.size();++i){
-            if(!active[i].start(runtime->bots,prepared[i])){
+            if(!active[i].start(runtime->bots,(*prepared)[i])){
                 std::fputs("Local daemon autoplay startup failed\n",stderr);
                 return runtime->bots.shutdown()?2:3;
             }
@@ -499,7 +506,7 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
         }
         const auto fresh=Http::Time::clock::now();
         const auto snapshot=runtime->bots.registry().list(fresh);
-        if(!runtime->poll.finish_http<160>(fresh,false,Credential::lookup,&credentials,
+        if(!runtime->poll.finish_http<catalog_capacity>(fresh,false,Credential::lookup,&credentials,
             Credential::right,&credentials,std::span{snapshot.items}.first(snapshot.count),templates.view())){
             status=3;break;
         }
