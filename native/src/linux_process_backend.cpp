@@ -10,6 +10,8 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstring>
+#include <stdexcept>
 #include <fcntl.h>
 #include <limits>
 #include <mutex>
@@ -150,7 +152,20 @@ std::string redact_text(
 
         std::size_t position{0};
         while ((position = text.find(literal, position)) != std::string::npos) {
-            text.replace(position, literal.size(), redaction_marker);
+            // The marker is static and the literal is separate from text.
+            // Avoid GCC 15's newer alias-aware std::string replacement ABI
+            // while preserving the previous redaction and truncation rules.
+            const auto old_size=text.size();
+            const auto tail=old_size-position-literal.size();
+            const auto base=old_size-literal.size();
+            if(redaction_marker.size()>text.max_size()-base)
+                throw std::length_error("redaction size");
+            const auto new_size=base+redaction_marker.size();
+            if(new_size>old_size)text.resize(new_size);
+            std::memmove(text.data()+position+redaction_marker.size(),
+                text.data()+position+literal.size(),tail);
+            std::memcpy(text.data()+position,redaction_marker.data(),redaction_marker.size());
+            if(new_size<old_size)text.resize(new_size);
             position += redaction_marker.size();
         }
     }
@@ -443,7 +458,10 @@ private:
         const auto remaining = max_bytes_ - buffer_.size();
         const auto accepted = std::min(remaining, size);
         try {
-            buffer_.append(data, accepted);
+            // data belongs to the pipe-reader's separate stack buffer.
+            const auto previous=buffer_.size();
+            buffer_.resize(previous+accepted);
+            if(accepted)std::memcpy(buffer_.data()+previous,data,accepted);
         } catch (...) {
             truncated_ = true;
             return;

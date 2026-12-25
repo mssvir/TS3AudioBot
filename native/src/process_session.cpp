@@ -86,7 +86,8 @@ bool append_argument(const char* value, std::size_t& remaining, std::string& out
     if (value == nullptr || remaining == 0) { return false; }
     const auto length = strnlen(value, remaining);
     if (length == remaining) { return false; }
-    out.assign(value, length);
+    // Independent range construction avoids newer alias-aware replace ABI.
+    out = std::string(value, length);
     remaining -= length + 1;
     return true;
 }

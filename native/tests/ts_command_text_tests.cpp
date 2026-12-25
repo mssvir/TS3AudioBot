@@ -12,6 +12,7 @@
 #include "mssv/ts_client_cache.h"
 #include "mssv/ts_channel_event.h"
 #include "mssv/ts_channel_cache.h"
+#include "mssv/ts_channel_membership.h"
 #include <limits>
 #include <array>
 #include <iostream>
@@ -280,6 +281,16 @@ void notification_classification()
     expect(result.kind==K::notification&&result.notification==N::InitIvExpand2,"handshake type");
     result=classify_incoming_command("error id=0 msg=ok return_code=7",parsed);
     expect(result.kind==K::command_error&&result.notification==N::CommandError,"error routing class");
+    result=classify_incoming_command("channellist cid=1 channel_topic|cid=2 channel_topic",parsed);
+    expect(result.kind==K::notification&&result.notification==N::ChannelList&&
+        parsed.row_count==2&&parsed.fields[1].key=="channel_topic"&&parsed.fields[1].value.empty(),
+        "TeaSpeak channel list accepts empty field tokens");
+    result=classify_incoming_command("cid=401 client_away_message",parsed);
+    expect(result.kind==K::response&&parsed.field_count==2&&parsed.fields[1].value.empty(),
+        "TeaSpeak response accepts an empty optional field");
+    expect(classify_incoming_command("notifyfuture field",parsed).kind==K::invalid&&
+        classify_incoming_command("channellist cid=1 cid",parsed).kind==K::invalid,
+        "empty-field mode preserves command names and duplicate checks");
     result=classify_incoming_command("clid=1|clid=2",parsed);
     expect(result.kind==K::response&&parsed.row_count==2&&parsed.name.empty(),"response without spaces");
     result=classify_incoming_command(" ",parsed);
@@ -287,13 +298,60 @@ void notification_classification()
     result=classify_incoming_command("notifyfuture field=value",parsed);
     expect(result.kind==K::unknown_notification&&result.notification==N::Unknown&&
         parsed.name=="notifyfuture","unknown is not response");
+    using H=UnknownCommandHead;
+    static_assert(static_cast<unsigned>(H::notify_client_info)==6);
+    // Synthetic fields only; live evidence identified the name and bare
+    // field error, not the actual payload or a typed response schema.
+    std::string observed="notifyclientinfo clid=7 client_away_message client_description=";
+    observed.append(1818-observed.size(),'x');
+    CommandLexicalDiagnostic client_info_diagnostic{};
+    result=classify_incoming_command(observed,parsed,&client_info_diagnostic);
+    expect(result.kind==K::unknown_notification&&result.notification==N::Unknown&&
+        parsed.name=="notifyclientinfo"&&parsed.field_count==3&&
+        parsed.fields[1].key=="client_away_message"&&parsed.fields[1].value.empty()&&
+        client_info_diagnostic.issue==CommandTextIssue::none,
+        "observed TeaSpeak name accepts bare fields without typed routing");
+    expect(classify_incoming_command("notifyclientinfo clid=7 clid",parsed).kind==K::invalid&&
+        classify_incoming_command("notifyclientinfo -uid",parsed).kind==K::invalid&&
+        classify_incoming_command("notifyclientinfo a=bad\\q",parsed).kind==K::invalid&&
+        classify_incoming_command("notifyclientinfox client_away_message",parsed).kind==K::invalid&&
+        classify_incoming_command("error id=0 msg",parsed).kind==K::invalid,
+        "exact lexical exception keeps structural and strict error checks");
+    const std::array diagnostic_cases{
+        std::pair{std::string_view{"notifyclientlist clid=7 client_away_message"},H::notify_client_list},
+        std::pair{std::string_view{"notifychannellist cid=7 channel_topic"},H::notify_channel_list},
+        std::pair{std::string_view{"notifyfuture secret_value"},H::other_notify},
+        std::pair{std::string_view{"private_token field"},H::other_name},
+        std::pair{std::string_view{"client_nickname clid=7 client_away_message"},H::client_field},
+        std::pair{std::string_view{"cid channel_topic"},H::cid}
+    };
+    for(const auto& entry:diagnostic_cases){
+        CommandLexicalDiagnostic diagnostic{};
+        expect(classify_incoming_command(entry.first,parsed,&diagnostic).kind==K::invalid&&
+            diagnostic.issue==CommandTextIssue::bare_field&&diagnostic.notification==N::Unknown&&
+            diagnostic.unknown_head==entry.second&&parsed.field_count==0,
+            "unknown bare-field diagnostics never change routing");
+    }
+    CommandLexicalDiagnostic known_diagnostic{};
+    expect(classify_incoming_command("channellist cid=7 channel_topic",parsed,&known_diagnostic).kind==K::notification&&
+        known_diagnostic.unknown_head==H::none,"known message unchanged");
+    expect(classify_incoming_command("notifyfuture field=value",parsed,&known_diagnostic).kind==K::unknown_notification&&
+        known_diagnostic.unknown_head==H::none,"valid unknown message unchanged");
     const std::array<std::string_view,7> bad{
         "Notifytextmessage msg=hi","notifytextmessage -uid","error id=0 msg=bad\\q",
         "clid=1||clid=2","|a=b","notifyclientmoved clid=1 clid=2","a=\xed\xa0\x80"};
-    for(const auto wire:bad){
-        const auto invalid=classify_incoming_command(wire,parsed);
+    using I=CommandTextIssue;
+    constexpr std::array reasons{I::invalid_name,I::incoming_option,I::invalid_value,
+        I::empty_row,I::invalid_name,I::duplicate_field,I::invalid_input};
+    constexpr std::array names{N::Unknown,N::TextMessage,N::CommandError,
+        N::Unknown,N::Unknown,N::ClientMoved,N::Unknown};
+    for(std::size_t i=0;i<bad.size();++i){
+        CommandLexicalDiagnostic diagnostic{};
+        const auto invalid=classify_incoming_command(bad[i],parsed,&diagnostic);
         expect(invalid.kind==K::invalid&&parsed.name.empty()&&parsed.row_count==0&&
             parsed.field_count==0&&parsed.option_count==0,"invalid incoming clears output");
+        expect(diagnostic.issue==reasons[i]&&diagnostic.notification==names[i]&&
+            diagnostic.size==bad[i].size(),"invalid incoming returns only typed diagnostics");
     }
 }
 void request_tracking()
@@ -337,6 +395,29 @@ void client_lifecycle()
     const auto init=parse_initserver(R"(initserver aclid=65535 pv=123 virtualserver_version=3.13.7 virtualserver_platform=Linux future=x)");
     expect(init&&init->client_id==65535&&init->protocol_version==123&&
         init->server_platform=="Linux","initserver identity fields");
+    const std::string_view teaspeak="initserver virtualserver_welcomemessage aclid=7 virtualserver_platform=Linux";
+    ParsedCommandText bare{};
+    const auto from_teaspeak=parse_initserver(teaspeak);
+    expect(classify_incoming_command(teaspeak,bare).notification==NotificationKind::InitServer&&
+        bare.field_count==3&&bare.fields[0].key=="virtualserver_welcomemessage"&&
+        bare.fields[0].value.empty()&&from_teaspeak&&from_teaspeak->client_id==7,
+        "TeaSpeak bare initserver fields are empty values");
+    expect(!parse_initserver("initserver aclid virtualserver_welcomemessage")&&
+        !parse_initserver("initserver aclid=7 aclid")&&
+        !parse_initserver("initserver aclid=7 virtualserver_welcomemessage virtualserver_welcomemessage=hi")&&
+        !parse_command_text("clientinit client_nickname",CommandTextKind::named,bare)&&
+        !parse_command_text("notifyclientupdated clid=7 client_nickname",CommandTextKind::named,bare),
+        "required values and duplicate fields remain strict");
+    std::string long_init="initserver aclid=7";
+    for(unsigned i=0;i<70;++i)long_init+=" x"+std::to_string(i)+"=v";
+    expect(parse_initserver(long_init)&&parse_initserver(long_init)->client_id==7,
+        "documented wide initserver schema");
+    ParsedCommandText wide{};
+    expect(classify_incoming_command(long_init,wide).notification==NotificationKind::InitServer&&
+        wide.field_count==71,"wide initserver classification");
+    expect(!parse_initserver(long_init+" aclid=8"),"wide duplicate client id rejected");
+    for(unsigned i=70;i<128;++i)long_init+=" x"+std::to_string(i)+"=v";
+    expect(!parse_initserver(long_init),"wide initserver still bounded");
     for(const std::string_view bad:{"initserver","initserver aclid=0","initserver aclid=65536",
         "initserver aclid=1x","initserver aclid=1|aclid=2","initserver aclid=1 pv=-1"})
         expect(!parse_initserver(bad),"invalid initserver");
@@ -622,7 +703,9 @@ void response_lane()
         !lane.prepare("whoami",{},11,0,100,wire),"exclusive response lane");
     expect(lane.mark_admitted()&&!lane.cancel_unsent(),"admitted cannot cancel");
     expect(lane.receive("clid=42",10).kind==R::body&&
-        lane.receive("notifytextmessage msg=hi",11).kind==R::unrelated,"body and notification");
+        lane.receive("notifytextmessage msg=hi",11).kind==R::unrelated&&
+        lane.receive("notifyclientinfo clid=7 cid=401 client_away_message",11).kind==R::unrelated,
+        "body and notifications; client info cannot become correlated response");
     const auto done=lane.receive("error id=0 msg=ok return_code=1",12);
     expect(done.kind==R::completed&&done.request&&done.request->token==10&&done.body=="clid=42"&&
         done.error&&done.error->ok()&&lane.phase()==P::idle,"correlated body");
@@ -683,6 +766,158 @@ void exercise()
     expect(!build_command_text("cmd",many,out),"too many fields");
     expect(build_command_text("whoami",{},out)==6,"empty parameter list");
 }
+void channel_snapshot()
+{
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ResponseResult result{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
+    result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_base64HashClientUID=opaque";
+    using I=ChannelSnapshotIssue;
+    static_assert(static_cast<unsigned>(I::empty_body)==7&&static_cast<unsigned>(I::uid_mismatch)==14);
+    expect(verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::none,"correlated self channel snapshot");
+    expect(inspect_self_channel_snapshot(result,8,42,uid,7)==I::token_mismatch&&
+        inspect_self_channel_snapshot(result,7,43,uid,7)==I::wrong_channel&&
+        inspect_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=",7)==I::uid_mismatch,
+        "distinct redacted mismatch reasons");
+    expect(!verify_self_channel_snapshot(result,8,42,uid,7)&&
+        !verify_self_channel_snapshot(result,7,43,uid,7)&&
+        !verify_self_channel_snapshot(result,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=",7),
+        "wrong token, channel or identity cannot verify");
+    result.body={};
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::empty_body&&
+        !verify_self_channel_snapshot(result,7,42,uid,7),"empty response cannot verify");
+    result.body="client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::missing_channel,"missing channel reason");
+    result.body="cid=0 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::invalid_channel,"invalid channel reason");
+    result.body="cid=42";
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::missing_uid,"missing UID rejected");
+    result.body="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::client_id_mismatch,
+        "an echoed client id must match the authenticated session");
+    result.body="clid=7x cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(inspect_self_channel_snapshot(result,7,42,uid,7)==I::client_id_mismatch,
+        "an echoed client id must be a complete decimal value");
+    result.body="cid=42 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::invalid_syntax,"duplicate channel rejected");
+    result.body="cid=42|client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::row_shape,"multirow response rejected");
+    result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    result.error->id=1;
+    expect(!verify_self_channel_snapshot(result,7,42,uid,7)&&
+        inspect_self_channel_snapshot(result,7,42,uid,7)==I::server_error,"error response rejected");
+    ParsedCommandText parsed{};
+    expect(!parse_command_text("cid=42 UnknownKey=x",CommandTextKind::response,parsed)&&
+        !parse_command_text("clientinfo client_base64HashClientUID=x",CommandTextKind::named,parsed),
+        "mixed-case exception scoped to exact response key");
+    expect(classify_incoming_command("notifyclientinfo clid=7 client_base64HashClientUID=opaque",parsed).kind==
+        IncomingCommandKind::unknown_notification&&
+        classify_incoming_command("notifyexample client_base64HashClientUID=opaque",parsed).kind==
+        IncomingCommandKind::invalid,"mixed-case ClientInfo field allowed only on its server response");
 }
-int main(){try{utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
+void clientinfo_response_lane()
+{
+    using R=ResponseInput;
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const std::string_view info=
+        "notifyclientinfo clid=7 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= "
+        "client_away_message client_base64HashClientUID=opaque";
+    const std::array<CommandField,1> fields{{{"clid","7"}}};
+    std::array<char,256> body{},wire{};
+    CommandResponse lane(body);
+    expect(lane.receive(info,0).kind==R::unrelated,"unsolicited clientinfo is unrelated");
+    const auto request=lane.prepare("clientinfo",fields,7,0,100,wire);
+    expect(request&&request->request.code==1&&lane.receive(info,0).kind==R::unrelated&&
+        lane.mark_admitted(),"only an admitted clientinfo query can take a notification row");
+    expect(lane.receive("notifyclientinfo clid=8 cid=42",1).kind==R::unrelated&&
+        lane.receive("notifyclientinfo clid=7 cid=42 return_code=1",1).kind==R::unrelated&&
+        lane.receive("notifyclientinfo clid=7 cid=42|clid=8",1).kind==R::unrelated,
+        "ignore other clients, unexpected tags and multirow notifications");
+    const auto partial=lane.receive(info,2);
+    expect(partial.kind==R::body&&!partial.request&&partial.body.empty(),
+        "notification alone never completes the request");
+    const auto done=lane.receive("error id=0 msg=ok return_code=1",3);
+    expect(verify_self_channel_snapshot(done,7,42,uid,7)&&
+        !verify_self_channel_snapshot(done,7,43,uid,7)&&
+        !verify_self_channel_snapshot(done,7,42,"BBBBBBBBBBBBBBBBBBBBBBBBBBB=",7),
+        "TeaSpeak row and tagged completion still require the expected channel and UID");
+    expect(lane.receive(info,4).kind==R::unrelated,"late clientinfo cannot start another response");
+
+    expect(lane.prepare("clientinfo",fields,8,4,100,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive(info,5).kind==R::body,"second clientinfo query");
+    const auto wrong_code=lane.receive("error id=0 msg=ok return_code=1",6);
+    expect(wrong_code.kind==R::desynchronized&&wrong_code.body.empty(),
+        "wrong terminal code cannot verify a TeaSpeak row");
+
+    (void)lane.reset_disconnected();
+    expect(lane.prepare("clientinfo",fields,9,0,100,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive(info,1).kind==R::body&&
+        lane.receive("clid=7 cid=42",2).kind==R::desynchronized,
+        "multiple candidate rows fail closed");
+
+    (void)lane.reset_disconnected();
+    expect(lane.prepare("clientinfo",fields,10,0,100,wire).has_value()&&lane.mark_admitted()&&
+        lane.receive(info,1).kind==R::body,"stage a row followed by server rejection");
+    const auto denied=lane.receive("error id=1 msg=denied return_code=1",2);
+    expect(denied.kind==R::completed&&denied.body.empty()&&
+        !verify_self_channel_snapshot(denied,10,42,uid,7),"server rejection discards the row");
+}
+void clientinfo_notification_shape()
+{
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const auto inspect=[&](std::string_view wire){
+        return inspect_clientinfo_notification_shape(wire,7,42,uid);
+    };
+    expect(inspect("notifyclientinfo clid=7 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA= client_away_message")==255,
+        "single self notification shape");
+    expect(inspect("notifyclientinfo clid=9 cid=43 client_unique_identifier=BBBBBBBBBBBBBBBBBBBBBBBBBBB=")==87,
+        "other client/channel/UID never marked matching");
+    expect(inspect("notifyclientinfo clid=7 ctid=42 client_channel_id=42 return_code=1")==7951,
+        "alternate fields reported without granting proof");
+    expect(inspect("notifyclientinfo clid=7 clid=7")==0&&
+        inspect("notifyclientinfo clid=7|clid=9")==1&&
+        inspect("notifyclientmoved clid=7 ctid=42")==0,"invalid or different notification");
+}
+void channel_playback_guard()
+{
+    const std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ResponseResult result{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
+    result.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ChannelPlaybackGuard guard;
+    expect(!guard.permits(1)&&!guard.begin(1,7,0,7,uid),"no implicit authorization");
+    expect(guard.begin(1,7,42,7,uid)&&!guard.permits(1),"snapshot required");
+    expect(guard.observe(1,"notifycliententerview clid=7 ctid=42")&&
+        guard.observe(1,"notifyclientmoved clid=9 ctid=50")&&!guard.permits(1),
+        "notifications alone cannot grant permission");
+    expect(guard.confirm_snapshot(1,result)&&guard.permits(1)&&!guard.permits(2),
+        "snapshot bound to current epoch");
+    expect(guard.observe(1,"notifyclientmoved clid=9 ctid=42")&&guard.permits(1),
+        "other client move has no effect");
+    expect(!guard.observe(1,"  notifyclientmoved clid=7 ctid=43")&&!guard.permits(1)&&
+        !guard.confirm_snapshot(1,result),"self move revokes without automatic recovery");
+    expect(guard.begin(2,7,42,7,uid)&&!guard.permits(2)&&
+        !guard.confirm_snapshot(1,result)&&guard.confirm_snapshot(2,result),
+        "new epoch needs its own snapshot");
+    expect(!guard.observe(1,"notifyclientleftview clid=7")&&guard.permits(2),
+        "stale epoch cannot revoke current session");
+    expect(!guard.observe(2,"notifyclientleftview clid=7")&&!guard.permits(2),
+        "self leave revokes");
+    expect(guard.begin(3,7,42,7,uid)&&
+        !guard.observe(3,"notifycliententerview clid=7 ctid=43")&&!guard.confirm_snapshot(3,result),
+        "wrong initial channel fails closed");
+    expect(guard.begin(4,7,42,7,uid)&&guard.confirm_snapshot(4,result)&&
+        !guard.observe(4,"notifychanneldeleted cid=42")&&!guard.permits(4),
+        "approved channel deletion revokes");
+    expect(guard.begin(5,7,42,7,uid)&&
+        !guard.observe(5,"notifyclientmoved clid=7 ctid=invalid")&&!guard.permits(5),
+        "malformed relevant notification revokes");
+    expect(guard.begin(6,7,42,7,uid)&&guard.confirm_snapshot(6,result),"last snapshot");
+    guard.close(6);
+    expect(!guard.permits(6)&&!guard.begin(6,7,42,7,uid),"closed epoch cannot be reused");
+}
+}
+int main(){try{clientinfo_response_lane();clientinfo_notification_shape();channel_playback_guard();channel_snapshot();utf8();parsing();multi_serialization();client_commands();command_errors();shared_rows();notification_classification();request_tracking();client_lifecycle();notification_dispatch();typed_text_messages();typed_client_events();visible_client_cache();typed_client_batches();typed_channel_events();channel_routing_cache();channel_batch_cache();response_lane();exercise();std::cout<<"mssv command text tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

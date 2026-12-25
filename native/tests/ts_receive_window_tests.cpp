@@ -1,4 +1,5 @@
 #include "mssv/ts_receive_window.h"
+#include "mssv/ts_voice_delivery_window.h"
 #include <iostream>
 #include <stdexcept>
 
@@ -40,6 +41,27 @@ void rollover()
     q.reset();
     expect(q.window().base() == 0 && q.window().generation() == 0 && q.count() == 0, "reset");
 }
+void voice_delivery()
+{
+    using Window=VoiceDeliveryWindow<8>;
+    using I=Window::Input;
+    Window w,other;
+    expect(w.observe(0)==I::inactive&&!w.begin(0,0)&&!w.begin(0,9),"delivery bounds");
+    expect(w.begin(65534,6)&&!w.begin(0,1)&&other.begin(0,2),"independent windows");
+    // Expected IDs: 65534,65535,0,1,2,3. Missing first, interior and last;
+    // receive a reordered packet, then duplicate and outside packets.
+    expect(w.observe(1)==I::unique&&w.observe(65535)==I::reordered&&
+        w.observe(2)==I::unique&&w.observe(1)==I::duplicate&&
+        w.observe(4)==I::outside&&w.observe(65533)==I::outside,"delivery wrap and loss injection");
+    const auto r=w.receipt();
+    expect(r.expected==6&&r.unique==3&&r.missing==3&&r.reordered==1&&
+        r.duplicates==1&&r.outside==2,"delivery receipt separates loss, reorder, duplicate");
+    expect(other.observe(0)==I::unique&&other.receipt().missing==1,"independent receipt");
+    w.reset();
+    expect(w.observe(1)==I::inactive&&w.receipt().expected==0&&w.begin(0,2)&&
+        w.observe(0)==I::unique&&w.observe(1)==I::unique&&w.receipt().missing==0&&
+        w.receipt().duplicates==0&&other.receipt().missing==1,"fresh epoch no inherited counts");
+}
 void voice()
 {
     ReceiveWindow<32768> w;
@@ -55,7 +77,7 @@ void voice()
 int main()
 {
     try {
-        reorder(); rollover(); voice();
+        reorder(); rollover(); voice(); voice_delivery();
         std::cout << "mssv TeamSpeak receive window tests: ok\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
