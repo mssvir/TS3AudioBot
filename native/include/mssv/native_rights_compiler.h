@@ -117,10 +117,12 @@ private:
                 const auto prefix=term.substr(0,star);
                 const auto legacy_prefix=term.substr(0,star-1);
                 for(std::size_t i=0;i<names_.size();++i){
-                    // Legacy StartsWith removes the dot. Reject a policy if
-                    // that would differ from the explicit namespace boundary.
-                    if(names_[i].starts_with(legacy_prefix)&&!names_[i].starts_with(prefix))return false;
-                    if(names_[i].starts_with(prefix))result.set(i);
+                    // Legacy includes the base command itself. Include it
+                    // plus its dot-delimited children, but fail closed on
+                    // an unrelated prefix (cmd.helpful vs cmd.help.*).
+                    const bool member=names_[i]==legacy_prefix||names_[i].starts_with(prefix);
+                    if(names_[i].starts_with(legacy_prefix)&&!member)return false;
+                    if(member)result.set(i);
                 }
             }
         }

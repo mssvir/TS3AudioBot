@@ -175,6 +175,29 @@ public:
         auto i=std::find(registered_.begin(),registered_.end(),right);if(i==registered_.end())return false;
         auto mask=evaluate(context);return mask&&mask->test(static_cast<std::size_t>(i-registered_.begin()));
     }
+    [[nodiscard]] bool permits_mask(const Mask& granted,std::string_view right)const noexcept{
+        auto i=std::find(registered_.begin(),registered_.end(),right);
+        return i!=registered_.end()&&granted.test(static_cast<std::size_t>(i-registered_.begin()));
+    }
+    // A configured but empty matcher cannot match. A nonempty matcher
+    // needs evidence of the corresponding field (or its known absence)
+    // from the trusted owner. Missing evidence must not skip a deny branch.
+    struct Evidence {
+        bool host=false,bot=false,uid=false,server_groups=false,channel_group=false,
+             visibility=false,api_ip=false,api_token=false,permissions=false;
+    };
+    [[nodiscard]] std::optional<Mask> evaluate_complete(const NativeRightsContext& c,const Evidence& e)const{
+        if(!c.is_api)return {};
+        auto need=[](const auto& field,bool available){return !field||field->empty()||available;};
+        for(const auto& r:rules_){
+            const auto& m=r.match;
+            if(!need(m.hosts,e.host)||!need(m.bots,e.bot)||!need(m.uids,e.uid)||
+                !need(m.server_groups,e.server_groups)||!need(m.channel_groups,e.channel_group)||
+                !need(m.visibilities,e.visibility)||!need(m.permissions,e.permissions)||
+                (*c.is_api&&(!need(m.ips,e.api_ip)||!need(m.tokens,e.api_token))))return {};
+        }
+        return evaluate(c);
+    }
     [[nodiscard]] bool needs_server_groups()const noexcept{
         return std::any_of(rules_.begin(),rules_.end(),[](const auto& r){return r.match.server_groups.has_value();});
     }
