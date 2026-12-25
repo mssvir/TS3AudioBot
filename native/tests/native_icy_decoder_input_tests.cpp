@@ -4,6 +4,7 @@
 #include <iostream>
 #include <poll.h>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 using mssv::NativePlaybackSession;
