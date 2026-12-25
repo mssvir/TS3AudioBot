@@ -36,6 +36,8 @@
     <PackageReference Include="CommandLineParser" Version="2.8.0" />
     <PackageReference Include="NLog" Version="4.7.3" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <!-- Preserve the exact 277 patched RID-specific transitive URI dependency. -->
+    <PackageReference Include="System.Private.Uri" Version="4.3.2" />
     <PackageReference Include="LiteDB" Version="5.0.17" />
     <PackageReference Include="Microsoft.AspNetCore.Cors" Version="2.3.15" />
     <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.3.15" />

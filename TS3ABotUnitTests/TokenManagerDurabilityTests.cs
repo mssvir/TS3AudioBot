@@ -19,6 +19,9 @@ namespace TS3ABotUnitTests
 		[SetUp]
 		public void CreateScratchPath()
 		{
+			var expectedRuntime = Environment.GetEnvironmentVariable("MSSV_TEST_TOKEN_RUNTIME");
+			if (expectedRuntime != null)
+				Assert.AreEqual(expectedRuntime, Environment.Version.ToString(), "exact compatibility runtime");
 			var expectedOffset = Environment.GetEnvironmentVariable("MSSV_TEST_TOKEN_UTC_OFFSET");
 			if (expectedOffset != null)
 			{

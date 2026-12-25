@@ -41,6 +41,8 @@
     <PackageReference Include="Portable.BouncyCastle" Version="1.8.6.7" />
     <PackageReference Include="Splamy.Ed25519.Toolkit" Version="1.0.3" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <!-- Preserve the exact 277 patched RID-specific transitive URI dependency. -->
+    <PackageReference Include="System.Private.Uri" Version="4.3.2" />
     <PackageReference Include="System.IO.Pipelines" Version="6.0.3" />
   </ItemGroup>
   <ItemGroup>
