@@ -257,12 +257,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/SoundcloudResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/TwitchResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/Youtube/Json.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/Youtube/LoaderPriority.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/Youtube/PlaybackMode.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/Youtube/VideoCodec.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/Youtube/VideoData.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/Youtube/LoaderPriority.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
+| `TS3AudioBot/ResourceFactories/Youtube/PlaybackMode.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
+| `TS3AudioBot/ResourceFactories/Youtube/VideoCodec.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
+| `TS3AudioBot/ResourceFactories/Youtube/VideoData.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/YoutubeResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/YoutubeDlHelper.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/YoutubeDlHelper.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/Rights/CreateFileSettings.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Rights/ExecuteContext.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
 | `TS3AudioBot/Rights/Matchers/MatchApiCallerIp.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
@@ -428,3 +428,7 @@ Native rights context and typed matcher evaluation now cover host, bot, client U
 ## R46 source-only continuation
 
 Native resolver registry implements resource/by-ID, playlist, restore-link, search and thumbnail capabilities, stable matching certainty and explicit type selection. It preserves the first OnlyIfLast fallback and all Always candidates, with cancellation/deadline and explicit admission boundaries. Provider implementations (Media, YouTube, SoundCloud, Twitch, Bandcamp), full asynchronous integration, URI policy and error/localization parity remain open. No build, test, runner dispatch or release.
+
+## R47 source-only continuation
+
+Native YouTube/yt-dlp data structures, codec/format ranking, HLS detection, metadata mapping and literal argv construction. Explicit executable pinning, ignore-config, no shell and rejection of missing URL/invalid bitrates are conservative changes; implicit runtime discovery, process execution, JSON decoding, provider orchestration and full duration parity remain open. No build, test, runner dispatch or release.
