@@ -103,7 +103,7 @@ namespace TS3AudioBot.Sessions
 			}
 		}
 
-		private static DateTime NormalizeExpiryUtc(DateTime value)
+		internal static DateTime NormalizeExpiryUtc(DateTime value)
 		{
 			// LiteDB preserves MaxValue as its special unlimited-date value.
 			if (value == DateTime.MaxValue || value == DateTime.MinValue)
