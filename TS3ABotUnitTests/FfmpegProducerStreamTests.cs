@@ -251,6 +251,54 @@ namespace TS3ABotUnitTests
 			}
 		}
 
+		[TestCase(false)]
+		[TestCase(true)]
+		public async Task SupersededIcyHeadersCancelTransportBeforeServerRelease(bool replace)
+		{
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+			var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var aborted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			int starts = 0;
+			using var host = WebServer.CreateListenerBuilder(new[] { "http://127.0.0.1" }, 0)
+				.Configure(app => app.Run(async ctx =>
+				{
+					using var registration = ctx.RequestAborted.Register(() => aborted.TrySetResult(true));
+					requested.TrySetResult(true);
+					try { await release.Task.WaitAsync(ctx.RequestAborted); }
+					catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { }
+				})).Build();
+			try
+			{
+				await host.StartAsync(timeout.Token);
+				var addresses = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+				var uri = new Uri(addresses.Addresses.Single());
+				Assert.AreEqual("127.0.0.1", uri.Host);
+				using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () =>
+				{
+					Interlocked.Increment(ref starts);
+					return new FixtureProcess();
+				});
+				var pending = producer.StartForPlayer(uri.AbsoluteUri, null, true);
+				await requested.Task.WaitAsync(timeout.Token);
+				if (replace) Assert.IsTrue((await producer.StartForPlayer("synthetic", null, false)).Ok);
+				else producer.AudioStop();
+				using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+				Assert.IsFalse((await pending.WaitAsync(deadline.Token)).Ok);
+				await aborted.Task.WaitAsync(deadline.Token);
+				Assert.IsFalse(release.Task.IsCompleted, "server must not release headers to finish cancellation");
+				Assert.AreEqual(replace ? 1 : 0, Volatile.Read(ref starts));
+				if (replace) Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+				else Assert.IsNull(producer.Position);
+			}
+			finally
+			{
+				release.TrySetResult(true);
+				using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+				await host.StopAsync(stop.Token);
+			}
+		}
+
 		[Test]
 		[Timeout(10000)]
 		public void CleanIcyEofDrainsActualChildOutputBeforeRetirement()

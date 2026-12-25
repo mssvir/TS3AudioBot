@@ -51,6 +51,70 @@ namespace TS3AudioBot.Audio
 		private readonly PlaybackSourceSlot<FfmpegInstance> source = new PlaybackSourceSlot<FfmpegInstance>();
 		private FfmpegInstance? ffmpegInstance => source.Current.Value;
 
+		// A pending HTTP request has exactly two owners: the operation and the
+		// registration slot. Transfer the slot reference before cancelling so
+		// completion cannot dispose its CTS concurrently with Cancel().
+		private sealed class IcyRequest
+		{
+			internal readonly PlaybackSourceSlot<FfmpegInstance>.State Pending;
+			internal readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
+			private int references = 2;
+			internal IcyRequest(PlaybackSourceSlot<FfmpegInstance>.State pending) => Pending = pending;
+			internal void Release()
+			{
+				if (Interlocked.Decrement(ref references) == 0) Cancellation.Dispose();
+			}
+			internal void CancelAndRelease()
+			{
+				try { Cancellation.Cancel(); }
+				catch (AggregateException ex) { Log.Debug(ex, "ICY request cancellation callback failed"); }
+				finally { Release(); }
+			}
+		}
+
+		private readonly object icyRequestGate = new object();
+		private IcyRequest? icyRequest;
+
+		private IcyRequest? RegisterIcyRequest(PlaybackSourceSlot<FfmpegInstance>.State pending)
+		{
+			IcyRequest? previous;
+			IcyRequest current;
+			lock (icyRequestGate)
+			{
+				if (!source.IsCurrent(pending)) return null;
+				previous = icyRequest;
+				current = new IcyRequest(pending);
+				icyRequest = current;
+			}
+			previous?.CancelAndRelease();
+			return current;
+		}
+
+		private void CancelSupersededIcyRequest()
+		{
+			IcyRequest? previous;
+			lock (icyRequestGate)
+			{
+				previous = icyRequest;
+				if (previous == null || source.IsCurrent(previous.Pending)) return;
+				icyRequest = null;
+			}
+			previous.CancelAndRelease();
+		}
+
+		private void CompleteIcyRequest(IcyRequest request)
+		{
+			lock (icyRequestGate)
+			{
+				if (ReferenceEquals(icyRequest, request))
+				{
+					icyRequest = null;
+					request.Release();
+				}
+			}
+			request.Release();
+		}
+
 		private sealed class EndEvent : EventArgs
 		{
 			internal readonly object Generation;
@@ -76,6 +140,7 @@ namespace TS3AudioBot.Audio
 			PlaybackSourceSlot<FfmpegInstance>.State? expected = null)
 		{
 			var next = source.Begin(expected, out var retired);
+			if (next != null) CancelSupersededIcyRequest();
 			CloseRetired(retired);
 			return next;
 		}
@@ -280,7 +345,9 @@ namespace TS3AudioBot.Audio
 		private async Task<R<FfmpegInstance, string>> StartFfmpegProcessIcy(string url,
 			PlaybackSourceSlot<FfmpegInstance>.State pending, bool recovery)
 		{
-			if (!source.IsCurrent(pending)) return "Playback superseded";
+			var request = RegisterIcyRequest(pending);
+			if (request == null) return "Playback superseded";
+			var cancellation = request.Cancellation.Token;
 			Log.Trace("Start icy-stream request");
 
 			try
@@ -288,7 +355,7 @@ namespace TS3AudioBot.Audio
 				var response = await WebWrapper
 					.Request(url)
 					.WithHeader("Icy-MetaData", "1")
-					.UnsafeResponse();
+					.UnsafeResponse(cancellation);
 
 				if (!int.TryParse(response.Headers.GetSingle("icy-metaint"), out var metaint) || metaint <= 0)
 				{
@@ -298,7 +365,7 @@ namespace TS3AudioBot.Audio
 
 				try
 				{
-					var stream = await response.Content.ReadAsStreamAsync();
+					var stream = await response.Content.ReadAsStreamAsync(cancellation);
 					return StartIcyStream(url, stream, metaint, response, pending, recovery);
 				}
 				catch
@@ -307,12 +374,17 @@ namespace TS3AudioBot.Audio
 					throw;
 				}
 			}
+			catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+			{
+				return "Playback superseded";
+			}
 			catch (Exception ex)
 			{
 				var error = $"Unable to create icy-stream ({ex.Message})";
 				Log.Warn(ex, error);
 				return error;
 			}
+			finally { CompleteIcyRequest(request); }
 		}
 
 		// Own the supplied stream (and optional HTTP response) on every path.

@@ -156,15 +156,22 @@ namespace TS3AudioBot.Helper
 		public static Task ToStream(this HttpRequestMessage request, Func<Stream, Task> body)
 			=> request.ToAction(async response => await body(await response.Content.ReadAsStreamAsync()));
 
-		public static async Task<HttpResponseMessage> UnsafeResponse(this HttpRequestMessage request)
+		public static Task<HttpResponseMessage> UnsafeResponse(this HttpRequestMessage request)
+			=> request.UnsafeResponse(CancellationToken.None);
+
+		public static async Task<HttpResponseMessage> UnsafeResponse(this HttpRequestMessage request, CancellationToken cancellationToken)
 		{
 			try
 			{
 				using (request)
 				{
-					var response = await httpClient.SendDefaultAsync(request);
+					var response = await httpClient.SendDefaultAsync(request, cancellationToken);
 					return response;
 				}
+			}
+			catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+			{
+				throw;
 			}
 			catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException)
 			{
@@ -180,11 +187,20 @@ namespace TS3AudioBot.Helper
 		public static string? GetSingle(this HttpHeaders headers, string name)
 			=> headers.TryGetValues(name, out var hvals) ? hvals.FirstOrDefault() : null;
 
-		private static async Task<HttpResponseMessage> SendDefaultAsync(this HttpClient client, HttpRequestMessage request)
+		private static async Task<HttpResponseMessage> SendDefaultAsync(this HttpClient client, HttpRequestMessage request,
+			CancellationToken cancellationToken = default)
 		{
-			var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-			CheckOkReturnCodeOrThrow(response);
-			return response;
+			var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+			try
+			{
+				CheckOkReturnCodeOrThrow(response);
+				return response;
+			}
+			catch
+			{
+				response.Dispose();
+				throw;
+			}
 		}
 
 		private static AudioBotException ToLoggedError(Exception ex)

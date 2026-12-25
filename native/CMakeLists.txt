@@ -374,6 +374,15 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
     endif()
 endif()
 
+# Native application-domain migration boundaries (no service or network).
+foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permission_match)
+    add_executable(mssv_${domain_target}_tests tests/${domain_target}_tests.cpp)
+    target_include_directories(mssv_${domain_target}_tests PRIVATE include)
+    target_compile_features(mssv_${domain_target}_tests PRIVATE cxx_std_20)
+    list(APPEND MSSV_TEST_TARGETS mssv_${domain_target}_tests)
+    add_test(NAME mssv_${domain_target}_tests COMMAND mssv_${domain_target}_tests)
+endforeach()
+
 foreach(test_target IN LISTS MSSV_TEST_TARGETS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
