@@ -408,7 +408,7 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
 endif()
 
 # Native application-domain migration boundaries (no service or network).
-foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permission_match playlist_shuffle bot_registry config_value stream_generation native_rights_tree native_command_parser native_command_filter native_cache native_rights_compiler ranking_policy ranking_legacy_plugins ranking_channel_plugins ranking_external_status legacy_media_group ranking_onboarding_cycle)
+foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permission_match playlist_shuffle bot_registry config_value stream_generation native_rights_tree native_command_parser native_command_filter native_cache native_rights_compiler ranking_policy ranking_legacy_plugins ranking_channel_plugins ranking_external_status legacy_media_group ranking_onboarding_cycle managed_utility_reference managed_resource_reference)
     add_executable(mssv_${domain_target}_tests tests/${domain_target}_tests.cpp)
     target_include_directories(mssv_${domain_target}_tests PRIVATE include)
     target_compile_features(mssv_${domain_target}_tests PRIVATE cxx_std_20)

@@ -77,6 +77,22 @@ void stereo_cases()
     expect(mssv_pcm_mono_to_stereo(data.data(), 4, MSSV_PCM_MAX_BYTES + 1u) == -1 && data == input, "oversize capacity");
     expect(mssv_pcm_mono_to_stereo(data.data(), 4, data.size()) == 0 &&
         data == std::array<uint8_t,10>{0x00,0x80, 0x00,0x80, 0xff,0x7f, 0xff,0x7f, 0xbb,0xcc}, "stereo and canary");
+
+    // Managed NativePcmParityTests sizes with independent byte reference and
+    // canary. Seeded deterministic source bytes need not duplicate .NET RNG.
+    for(uint32_t samples:{1u,960u,65536u}){
+        std::vector<uint8_t> actual(samples*4u+2u,0xa5),expected=actual;
+        for(uint32_t i=0;i<samples;++i){
+            const auto v=static_cast<uint16_t>(i*7919u+1234u);
+            actual[i*2u]=static_cast<uint8_t>(v);
+            actual[i*2u+1u]=static_cast<uint8_t>(v>>8u);
+            expected[i*4u]=expected[i*4u+2u]=static_cast<uint8_t>(v);
+            expected[i*4u+1u]=expected[i*4u+3u]=static_cast<uint8_t>(v>>8u);
+        }
+        expect(mssv_pcm_mono_to_stereo(actual.data(),samples*2u,static_cast<uint32_t>(actual.size()))==0&&actual==expected,
+            "managed stereo sizes and canary");
+    }
+
     expect(mssv_pcm_mono_to_stereo(nullptr, 0, 0) == 0, "empty");
     expect(mssv_pcm_mono_to_stereo(nullptr, 0, 2) == -1, "invalid capacity with null");
 }
