@@ -261,7 +261,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/Youtube/PlaybackMode.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/VideoCodec.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/VideoData.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
-| `TS3AudioBot/ResourceFactories/Youtube/YoutubeResolver.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/Youtube/YoutubeResolver.cs` | Native provider orchestration, typed backend, resource/playlist/search/thumbnail paths (source-only; actual process and HTTP/JSON adapters pending) |
 | `TS3AudioBot/ResourceFactories/YoutubeDlHelper.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/Rights/CreateFileSettings.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Rights/ExecuteContext.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
@@ -432,3 +432,7 @@ Native resolver registry implements resource/by-ID, playlist, restore-link, sear
 ## R47 source-only continuation
 
 Native YouTube/yt-dlp data structures, codec/format ranking, HLS detection, metadata mapping and literal argv construction. Explicit executable pinning, ignore-config, no shell and rejection of missing URL/invalid bitrates are conservative changes; implicit runtime discovery, process execution, JSON decoding, provider orchestration and full duration parity remain open. No build, test, runner dispatch or release.
+
+## R48 source-only continuation
+
+Native YouTube provider composes the resource registry, format ranking, direct/auto/streaming fallback, metadata, owned scratch cleanup, URL/ID/timestamp parsing, playlists, search and thumbnails. Only explicit YouTube hosts and bounded identifiers are accepted; short-video links added. Backend process, HTTP, JSON, public API-key pagination and worker integration are not implemented here. Callback admission is not a substitute for endpoint or filesystem policy. No test, build, runner dispatch or release.
