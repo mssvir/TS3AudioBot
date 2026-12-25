@@ -147,6 +147,7 @@ public:
     }
 
     [[nodiscard]] bool set_gain(float value) noexcept { return pipeline_.set_gain(value); }
+    [[nodiscard]] bool set_human_volume(float value) noexcept { return pipeline_.set_human_volume(value); }
     [[nodiscard]] bool set_bitrate(int32_t value) noexcept { return pipeline_.set_bitrate(value); }
 
     // Stop (also used before replacing the decoder on seek). Cleanup

@@ -2,6 +2,8 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <limits>
 #include <cstdint>
 namespace mssv {
 // Seeded System.Random compatibility algorithm used by .NET 6's Random(int).
@@ -9,27 +11,30 @@ namespace mssv {
 class LegacySeededRandom final {
     static constexpr std::int64_t big=2147483647;
     std::array<std::int64_t,56> s_{};
+    static constexpr std::int64_t wrap(std::int64_t n)noexcept{
+        return std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(n));
+    }
     int a_=0,b_=21;
 public:
     explicit LegacySeededRandom(std::int32_t seed) noexcept {
-        const auto magnitude=seed==INT32_MIN?big:(seed<0?-static_cast<std::int64_t>(seed):seed);
+        const auto magnitude=seed==std::numeric_limits<std::int32_t>::min()?big:(seed<0?-static_cast<std::int64_t>(seed):seed);
         auto mj=161803398-magnitude;
         s_[55]=mj;
         std::int64_t mk=1;
         for(int i=1;i<55;++i){
             const int ii=(21*i)%55;
-            s_[ii]=mk;mk=mj-mk;if(mk<0)mk+=big;mj=s_[ii];
+            s_[ii]=mk;mk=wrap(mj-mk);if(mk<0)mk+=big;mj=s_[ii];
         }
         for(int k=1;k<5;++k)
             for(int i=1;i<56;++i){
-                s_[i]-=s_[1+(i+30)%55];
+                s_[i]=wrap(s_[i]-s_[1+(i+30)%55]);
                 if(s_[i]<0)s_[i]+=big;
             }
     }
     [[nodiscard]] std::int32_t next() noexcept {
         if(++a_>=56)a_=1;
         if(++b_>=56)b_=1;
-        auto n=s_[a_]-s_[b_];
+        auto n=wrap(s_[a_]-s_[b_]);
         if(n==big)--n;
         if(n<0)n+=big;
         s_[a_]=n;

@@ -101,13 +101,13 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Algorithm/LruCache.cs` | C++ bounded LRU added (source-only; stale-list removal fixed) |
 | `TS3AudioBot/Algorithm/TimedCache.cs` | C++ bounded monotonic timed cache added (source-only; capacity policy and synchronized cleanup) |
 | `TS3AudioBot/Audio/AudioValues.cs` | R63 source implementation complete; native_audio_values.h and pipeline human-volume adapter; execution/parity pending |
-| `TS3AudioBot/Audio/CustomTargetPipe.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/CustomTargetPipe.cs` | R64 partial native_voice_targets.h owned channel/client/group subscriptions and immutable destination snapshot; dynamic reattachment and live transport owner pending |
 | `TS3AudioBot/Audio/FfmpegArguments.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegProcess.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegProducer.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegStartAdmissionGate.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/IPlayerSource.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/IVoiceTarget.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/IVoiceTarget.cs` | R64 partial native_voice_targets.h typed target interface/state; existing sink attachment owner pending |
 | `TS3AudioBot/Audio/NativeFfmpegProcess.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeFfmpegSession.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeOpusDecoder.cs` | Reference retained; reconcile native coverage |
@@ -124,7 +124,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/Player.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/SongEndEventArgs.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/SongInfoChanged.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/StallCheckPipe.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/StallCheckPipe.cs` | R64 source implementation complete; native_audio_pipes.h legacy call-count cooldown; caller wiring pending |
 | `TS3AudioBot/Audio/StreamAudioPlayerSource.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/VoiceReceiveAdmission.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Bot.cs` | Reference retained; reconcile native coverage |
@@ -306,12 +306,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Web/Model/PlaylistItemGetData.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Web/Model/QueueInfo.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/WebServer.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/AudioInterfaces.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/AudioMeta.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/AudioPacketReader.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/AudioPipeExtensions.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/AudioTools.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/CheckActivePipe.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/AudioInterfaces.cs` | R64 source implementation complete; native_audio_pipes.h native graph interfaces and sample model; caller wiring pending |
+| `TSLib/Audio/AudioMeta.cs` | R64 source implementation complete; native_audio_pipes.h synchronous metadata views; caller wiring pending |
+| `TSLib/Audio/AudioPacketReader.cs` | R64 source implementation complete; native_audio_pipes.h reuses ts_voice_payload.h parser; strict codec validation and caller wiring pending |
+| `TSLib/Audio/AudioPipeExtensions.cs` | R64 source implementation complete; native_audio_pipes.h explicit Chain owner and into adapter; caller wiring pending |
+| `TSLib/Audio/AudioTools.cs` | R64 source implementation complete; native_audio_pipes.h adapter to existing bounded PCM expansion; execution/parity pending |
+| `TSLib/Audio/CheckActivePipe.cs` | R64 source implementation complete; native_audio_pipes.h; caller wiring pending |
 | `TSLib/Audio/ClientMixdown.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/DecoderPipe.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/EncoderPipe.cs` | Reference retained; reconcile native coverage |
@@ -319,12 +319,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Audio/Opus/OpusDecoder.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/Opus/OpusEncoder.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/PassiveMergePipe.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/PassiveSplitterPipe.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/PassiveSplitterPipe.cs` | R64 source implementation complete; native_audio_pipes.h bounded synchronous fan-out; caller wiring pending |
 | `TSLib/Audio/PreciseAudioTimer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/PreciseTimedPipe.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/StaticMetaPipe.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/StaticMetaPipe.cs` | R64 source implementation complete; native_audio_pipes.h owned target configuration and synchronous metadata forwarding; caller wiring pending |
 | `TSLib/Audio/StreamAudioProducer.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/VolumePipe.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/VolumePipe.cs` | R64 source implementation complete; native_audio_pipes.h gain normalization and PCM backend; caller wiring pending |
 | `TSLib/Commands/CommandMultiParameter.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
 | `TSLib/Commands/CommandOption.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
 | `TSLib/Commands/CommandParameter.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
@@ -498,3 +498,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented logarithmic human volume mapping in the native audio pipeline, stable seeded listed shuffle with the legacy subtractive random algorithm, bounded endian/syncsafe reads, ID3v1/v2.2/v2.3/v2.4 title and artwork decoding with an admitted media-probe adapter, and diagnostic level/message JSON models.
 - Listed shuffle is an alternate algorithm, not a change to the default LFSR. The 1000-item bound, strict syncsafe/truncated input rejection, UTF-16 BOM handling, corrected v2.2 frame accounting and rejection of transformed/extended ID3 frames are deliberate. Descriptor acquisition and media integration, diagnostics owner wiring and compatibility validation are still pending. No C# removals.
 - Inventory: 392 reference paths; 143 with native source coverage (36.48%), 249 unmapped. Of the 6 newly mapped paths, 5 have source-complete standalone implementations and 1 is partial. The 137 earlier mapped rows mix full and partial implementations without a uniform completeness audit; no claim that 143 are complete. No build, test, benchmark, runner dispatch, merge or release.
+
+### R64 — Native synchronous audio graph and target selection
+
+- Added bounded native metadata/graph interfaces, mono expansion adapter, active filter, volume pipe, stall cooldown, static metadata, packet reader, fan-out and explicit chain ownership. Added voice target subscription state and snapshot selection for the existing immutable PlaybackVoiceSink destinations. Exposed human volume on NativePlaybackSession; made the seeded shuffle arithmetic explicitly unchecked 32-bit compatible.
+- Graph callbacks are serialized and borrow spans only during the call; no implicit lifetime, cycle or concurrent graph mutation handling. Splitter capped at 32 sinks and PCM scratch at 1 MiB. Managed CloneMeta has no implemented behavior, and metadata remains shared between synchronous consumers. Nonfinite gain, malformed payload and invalid target counts reject. Temporary channel semantics follow the documented interface rather than the inverted legacy implementation. Dynamic target reattachment and final application wiring remain pending.
+- Inventory: 392 reference paths; 155 with native source coverage (39.54%), 237 unmapped. Of 18 paths newly mapped in R63-R64, 15 source-complete standalone implementations and 3 partial. Earlier 137 remain mixed and require a completeness audit. No build, test, benchmark, runner dispatch, merge or release; C# sources retained.
