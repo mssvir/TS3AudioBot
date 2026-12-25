@@ -23,29 +23,29 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/OnlineCounter/OnlineCount.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/AdminModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/AfkModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Constants.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/IChannelManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/ICommandHandler.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/ICommandModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/ILocalizationManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/IServerGroupManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/IUserRepository.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Interfaces/IUserStatusUpdater.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/LocalizationManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Models/TSUser.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Constants.cs` | R85 source implementation complete standalone; ranking_constants.h historical profile values, message templates and rank thresholds; disabled until explicit deployment configuration |
+| `Plugins/RankingSystem/Interfaces/IChannelManager.cs` | R85 source contract complete standalone; ranking_interfaces.h callback-based native channel service interface |
+| `Plugins/RankingSystem/Interfaces/ICommandHandler.cs` | R85 source contract complete standalone; ranking_interfaces.h trusted message command callback contract |
+| `Plugins/RankingSystem/Interfaces/ICommandModule.cs` | R85 source contract complete standalone; ranking_interfaces.h and ranking_commands.h native command registration contract |
+| `Plugins/RankingSystem/Interfaces/ILocalizationManager.cs` | R85 source contract complete standalone; ranking_interfaces.h native localization data contract |
+| `Plugins/RankingSystem/Interfaces/IServerGroupManager.cs` | R85 source contract complete standalone; ranking_interfaces.h async native group service contract |
+| `Plugins/RankingSystem/Interfaces/IUserRepository.cs` | R85 source contract complete standalone; ranking_interfaces.h typed owner-side persistence contract |
+| `Plugins/RankingSystem/Interfaces/IUserStatusUpdater.cs` | R85 source contract complete standalone; ranking_interfaces.h callback-based status update contract |
+| `Plugins/RankingSystem/LocalizationManager.cs` | R85 source implementation complete standalone; ranking_localization.h legacy missing-translation marker variant over shared data-only loader |
+| `Plugins/RankingSystem/Models/TSUser.cs` | R85 source implementation complete standalone; ranking_user.h all persistent model fields, managed tick representation and typed identifiers |
 | `Plugins/RankingSystem/Modules/OnboardingCommandModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/OnboardingModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/OnlineCounterModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/Ranking.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/RankingModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/Services/ChannelManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Services/CommandManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Services/LocalizationManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Services/MockUserRepository.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Services/CommandManager.cs` | R85 partial; ranking_commands.h normalized registry, staged module registration and trusted command dispatch; async module and live transport hookup pending |
+| `Plugins/RankingSystem/Services/LocalizationManager.cs` | R85 source implementation complete standalone; ranking_localization.h JSON pack/directory load, country-language map and English/key fallback |
+| `Plugins/RankingSystem/Services/MockUserRepository.cs` | R85 partial; ranking_user_repository.h shared NativeDbStore-backed typed CRUD/lookup/predicate adapter; legacy LiteDB import and large DB parity pending |
 | `Plugins/RankingSystem/Services/ServerGroupManager.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/Services/UserStatusUpdater.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/StatisticsModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/TSUserRepository.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/TSUserRepository.cs` | R85 partial; ranking_user_repository.h native persistent typed user records and unique UID admission; legacy LiteDB import and migration pending |
 | `Plugins/Watchparty/Watch.cs` | Reference retained; reconcile native coverage |
 | `Plugins/whatIsPlaying/YouTube.cs` | Reference retained; reconcile native coverage |
 | `Plugins/whatIsPlaying/nowPlaying.cs` | Reference retained; reconcile native coverage |
@@ -628,3 +628,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Reviewed PacketHandler responsibilities against the existing UDP/session/reliable-send, authenticated receive/replay, ACK, command reassembly, retransmission, RTT and keepalive implementation. Added pre-admission optional diagnostics binding to the existing owner. This is partial reconciliation, not a new complete transport: outgoing fragmentation and server listen are not ported.
 - Added Full client adapter borrowing the sole authenticated connection owner, with attempt-scoped Book/event dispatch and copied tracked response completion. Only admitted single-row non-hybrid commands are submitted; hybrid completion requires request-specific correlation and is not guessed from event type. No replacement sender/counter or new public plugin receive API. Query command-buffer cleansing and notification admission tightened.
 - Inventory: 392 reference paths; 295 mapped/reconciled (75.26%), 97 unmapped. R84 covers 2 partial paths, including prior transport reconciliation. Cumulative R63-R84 90 source-complete standalone/reconciled and 68 partial, earlier 137 mixed. All TS3AudioBot and TSLib paths have a documented mapping/reconciliation, not full parity. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R85 — Ranking plugin value models, service contracts and persistence
+
+- Ported all 24 TSUser persisted fields and the 46 historical rank thresholds, message templates and profile constants. The inherited channel/group IDs are historical defaults only; no plugin is enabled and no server permissions or groups are changed.
+- Added seven callback/value service contracts, typed NativeDbStore-backed user CRUD with explicit storage errors, data-only localization packs with both managed fallback behaviors, and a sealed authorized command registry. No managed LiteDB import, live plugin composition, or asynchronous service implementation claimed. Interface migrations count as contracts, not implementations of the consuming services.
+- Inventory: 392 reference paths; 309 mapped/reconciled (78.83%), 83 unmapped. R85 covers 11 standalone implementations/contracts and 3 partial paths; cumulative R63-R85 101 source-complete standalone/reconciled and 71 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
