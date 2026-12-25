@@ -105,8 +105,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/FfmpegArguments.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegProcess.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegProducer.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/FfmpegStartAdmissionGate.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/IPlayerSource.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/FfmpegStartAdmissionGate.cs` | R69 source implementation complete; existing spawn_admission_gate.h/.cpp and process_supervisor.h; reconciled equivalent native implementation using steady clock, no duplicate code |
+| `TS3AudioBot/Audio/IPlayerSource.cs` | R69 source implementation complete; native_playback_source.h typed source interface and callbacks; asynchronous seek orchestration belongs to owner |
 | `TS3AudioBot/Audio/IVoiceTarget.cs` | R64 partial native_voice_targets.h typed target interface/state; existing sink attachment owner pending |
 | `TS3AudioBot/Audio/NativeFfmpegProcess.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeFfmpegSession.cs` | Reference retained; reconcile native coverage |
@@ -120,12 +120,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/PlayInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Audio/PlayInfoEventArgs.cs` | R65 source implementation complete; native_call_models.h playback event data model; event emission owner pending |
 | `TS3AudioBot/Audio/PlayManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/PlaybackSourceSlot.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/PlaybackSourceSlot.cs` | R69 source implementation complete; native_playback_source.h atomic immutable shared snapshots and conditional publication/retirement |
 | `TS3AudioBot/Audio/Player.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/SongEndEventArgs.cs` | R65 source implementation complete; native_call_models.h native end event; event emission owner pending |
 | `TS3AudioBot/Audio/SongInfoChanged.cs` | R65 source implementation complete; native_call_models.h title and generation event model; event emission owner pending |
 | `TS3AudioBot/Audio/StallCheckPipe.cs` | R64 source implementation complete; native_audio_pipes.h legacy call-count cooldown; caller wiring pending |
-| `TS3AudioBot/Audio/StreamAudioPlayerSource.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/StreamAudioPlayerSource.cs` | R69 source implementation complete; native_playback_source.h owned stream adapter, EOF once and unsupported seek |
 | `TS3AudioBot/Audio/VoiceReceiveAdmission.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Bot.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/BotManager.cs` | Reference retained; reconcile native coverage |
@@ -191,9 +191,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Environment/Stats.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Environment/SystemData.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Environment/SystemMonitor.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Error.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/AttributeStrings.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/Const.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Error.cs` | R69 source implementation complete; native_bot_values.h native exception message precedence and nested exception pointers |
+| `TS3AudioBot/Helper/AttributeStrings.cs` | R69 source implementation complete; native_bot_values.h warning text |
+| `TS3AudioBot/Helper/Const.cs` | R69 source implementation complete; native_bot_values.h path/config/session constants |
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseLevel.cs` | R63 source implementation complete; native_diagnostics.h; execution/parity pending |
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseMessage.cs` | R63 source implementation complete; native_diagnostics.h JSON fields; core diagnostics owner and parity pending |
 | `TS3AudioBot/Helper/IJsonConfig.cs` | Reference retained; reconcile native coverage |
@@ -211,9 +211,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/History/SearchQuery.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/SmartHistoryFormatter.cs` | Native token-budget history formatting (source-only; localization/owner wiring pending) |
 | `TS3AudioBot/InvokerData.cs` | R65 source implementation complete; native_call_models.h UID and anonymous data model; caller wiring pending |
-| `TS3AudioBot/Limits.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Limits.cs` | R69 source implementation complete; native_bot_values.h exact legacy image limits; backend-specific tighter bounds unchanged |
 | `TS3AudioBot/Localization/DynamicResourceManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Localization/LocalStr.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Localization/LocalStr.cs` | R69 source implementation complete; native_bot_values.h owning localized string value; translation manager separate |
 | `TS3AudioBot/Localization/LocalizationManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Localization/strings.Designer.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/MainCommands.cs` | Reference retained; reconcile native coverage |
@@ -263,7 +263,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/Youtube/VideoData.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/YoutubeResolver.cs` | Native provider orchestration, typed backend, resource/playlist/search/thumbnail paths (source-only; actual process and HTTP/JSON adapters pending) |
 | `TS3AudioBot/ResourceFactories/YoutubeDlHelper.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
-| `TS3AudioBot/Rights/CreateFileSettings.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Rights/CreateFileSettings.cs` | R69 source implementation complete; native_bot_values.h typed rights-file creation settings; durable write owner pending |
 | `TS3AudioBot/Rights/ExecuteContext.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
 | `TS3AudioBot/Rights/Matchers/MatchApiCallerIp.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
 | `TS3AudioBot/Rights/Matchers/MatchBot.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
@@ -320,8 +320,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Audio/Opus/OpusEncoder.cs` | R68 source implementation complete; native_opus_codec.h generic aligned PCM encoder, bitrate, FEC and sample format; linked libopus consumer wiring pending |
 | `TSLib/Audio/PassiveMergePipe.cs` | R68 source implementation complete; native_audio_codec_pipes.h owned producer collection, single bypass, bounded merge and clipping; graph owner wiring pending |
 | `TSLib/Audio/PassiveSplitterPipe.cs` | R64 source implementation complete; native_audio_pipes.h bounded synchronous fan-out; caller wiring pending |
-| `TSLib/Audio/PreciseAudioTimer.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/PreciseTimedPipe.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/PreciseAudioTimer.cs` | R69 source implementation complete; native_timed_audio_pipe.h general byte clock; production packet clock remains separate |
+| `TSLib/Audio/PreciseTimedPipe.cs` | R69 partial; native_timed_audio_pipe.h reactor-driven bounded ticks, pause/reset and sample alignment; live reactor registration pending |
 | `TSLib/Audio/StaticMetaPipe.cs` | R64 source implementation complete; native_audio_pipes.h owned target configuration and synchronous metadata forwarding; caller wiring pending |
 | `TSLib/Audio/StreamAudioProducer.cs` | R68 source implementation complete; native_audio_codec_pipes.h owned native istream source; nonblocking path uses existing descriptor pump |
 | `TSLib/Audio/VolumePipe.cs` | R64 source implementation complete; native_audio_pipes.h gain normalization and PCM backend; caller wiring pending |
@@ -528,3 +528,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented native EncoderPipe with bounded fragmentation, bitrate, reset and terminal downstream failure; DecoderPipe reuses the bounded per-sender decoder pool with epoch lifecycle and explicit cleanup. Added generic libopus encoder/decoder wrappers for all supported sample rates, direct bitrate/FEC controls and aligned PCM. No managed codec fallback or P/Invoke loader.
 - Added owned blocking stream producer, owned passive merge collection using existing PCM accumulation and clipping, and client mixdown using the existing bounded stereo ring mixer. Single-source metadata passes through; multi-source reads retain the legacy 4096-byte limit, reject odd lengths and avoid the legacy nonzero-offset bug. Graph mutation is serialized, sources/sinks must not reenter, decoder admission and actual live graph ownership remain separate. Partial mixer input must not be retried wholesale. Generic libopus wrapper requires the existing libopus headers/library; no new build target or production wiring yet.
 - Inventory: 392 reference paths; 200 mapped (51.02%), 192 unmapped. R68 maps 12 paths (10 source-complete standalone, 2 partial); cumulative R63-R68 46 source-complete standalone and 17 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R69 — Native timed graph and generation-safe playback sources
+
+- Added general PCM byte timer and bounded reactor-driven timed pipe without a new thread per bot. Explicit monotonic time, checked format/byte count, pause/reset and no zero-read spin. The transport-accepted production packet clock remains unchanged; graph scheduling and async source integration remain pending. A failed downstream write terminates the current timed pipe; no wholesale retry.
+- Added atomic immutable playback source snapshots with stale publication/retirement rejection, typed source interfaces and owned generic stream source with single EOF notification. Lifecycle changes allocate snapshots; ordinary reads do not allocate, but atomic shared_ptr need not be lock-free. Source cleanup and seek orchestration remain explicit owner responsibilities. Also ported path/limit constants, localized string, exception and rights settings. Reconciled the already-implemented SpawnAdmissionGate; no duplicate implementation.
+- Inventory: 392 reference paths; 212 mapped (54.08%), 180 unmapped. R69 maps 12 paths (11 source-complete standalone or reconciled, 1 partial); cumulative R63-R69 57 source-complete standalone/reconciled and 18 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
