@@ -264,19 +264,19 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/Youtube/YoutubeResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/YoutubeDlHelper.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Rights/CreateFileSettings.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/ExecuteContext.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchApiCallerIp.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchBot.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchChannelGroupId.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchClientGroupId.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchClientUid.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchHost.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchIsApi.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchPermission.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchToken.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/MatchVisibility.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/Matcher.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/Matchers/PermCompare.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Rights/ExecuteContext.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchApiCallerIp.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchBot.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchChannelGroupId.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchClientGroupId.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchClientUid.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchHost.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchIsApi.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchPermission.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchToken.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/MatchVisibility.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/Matcher.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
+| `TS3AudioBot/Rights/Matchers/PermCompare.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
 | `TS3AudioBot/Rights/ParseContext.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Rights/RightsDecl.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Rights/RightsGroup.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
@@ -420,3 +420,7 @@ Native command execution now composes R39 AST and R40 group filtering: immutable
 ## R44 source-only continuation
 
 Native history state preserves record IDs, first invoker, play count, last-play UTC ticks, legacy resource key, rename/removal and version-zero resource type migration. It implements typed title/UID/time filtering (the current managed Search constructs but never applies these predicates), explicit bounded deleted-ID reuse, overflow and legacy-key collision refusal. This is a storage-independent domain model, not an installed persistent replacement. Durable transactions, LiteDB export/import, full Unicode folding, formatter/TeamSpeak lookup and owner integration remain open. No build, test, runner dispatch or release.
+
+## R45 source-only continuation
+
+Native rights context and typed matcher evaluation now cover host, bot, client UID, server/channel groups, API principal type, normalized IP, token, visibility and resolved TeamSpeak permission comparisons. Configured empty fields differ from missing fields; malformed matchers invalidate the full evaluation. Missing API provenance fails closed, API token/IP matching requires an authenticated API context, and duplicate resolved permission IDs are rejected. The result is intended for the R38 tree after R41 normalization; TOML parsing, actual trusted context acquisition and daemon/dispatcher wiring remain open. No build, test, runner dispatch or release.
