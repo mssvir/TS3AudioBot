@@ -110,10 +110,10 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/IVoiceTarget.cs` | R64 partial native_voice_targets.h typed target interface/state; existing sink attachment owner pending |
 | `TS3AudioBot/Audio/NativeFfmpegProcess.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeFfmpegSession.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativeOpusDecoder.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativeOpusEncoder.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativePcmGain.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativePcmMix.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/NativeOpusDecoder.cs` | R68 source implementation complete; native_audio_codec_pipes.h existing decoder pool and direct ABI; managed pin and loader replaced by linked native target; graph owner wiring pending |
+| `TS3AudioBot/Audio/NativeOpusEncoder.cs` | R68 partial; native_audio_codec_pipes.h direct linked stream and existing opus_stream ABI; native config and diagnostic integration pending |
+| `TS3AudioBot/Audio/NativePcmGain.cs` | R68 partial; existing native_audio_pipes.h VolumePipe direct PCM ABI; native config/diagnostics and compatibility policy pending |
+| `TS3AudioBot/Audio/NativePcmMix.cs` | R68 source implementation complete; native_audio_codec_pipes.h direct existing PCM arithmetic ABI in owned merge; graph owner wiring pending |
 | `TS3AudioBot/Audio/NativeSessionLibrary.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeVoiceMix.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | Reference retained; reconcile native coverage |
@@ -312,18 +312,18 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Audio/AudioPipeExtensions.cs` | R64 source implementation complete; native_audio_pipes.h explicit Chain owner and into adapter; caller wiring pending |
 | `TSLib/Audio/AudioTools.cs` | R64 source implementation complete; native_audio_pipes.h adapter to existing bounded PCM expansion; execution/parity pending |
 | `TSLib/Audio/CheckActivePipe.cs` | R64 source implementation complete; native_audio_pipes.h; caller wiring pending |
-| `TSLib/Audio/ClientMixdown.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/DecoderPipe.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/EncoderPipe.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/Opus/NativeMethods.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/Opus/OpusDecoder.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/Opus/OpusEncoder.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Audio/PassiveMergePipe.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/ClientMixdown.cs` | R68 source implementation complete; native_audio_codec_pipes.h existing PcmManagedMixdown ring adapter; graph owner wiring pending |
+| `TSLib/Audio/DecoderPipe.cs` | R68 source implementation complete; native_audio_codec_pipes.h existing bounded decoder pool adapter, epoch and sender cleanup; graph owner wiring pending |
+| `TSLib/Audio/EncoderPipe.cs` | R68 source implementation complete; native_audio_codec_pipes.h linked native stream, fragmentation, bitrate, sample format and forwarding; graph owner wiring pending |
+| `TSLib/Audio/Opus/NativeMethods.cs` | R68 source implementation complete; native_opus_codec.h direct libopus public API and error/application equivalents; managed P/Invoke preload intentionally eliminated |
+| `TSLib/Audio/Opus/OpusDecoder.cs` | R68 source implementation complete; native_opus_codec.h generic aligned PCM decoder and format, legacy no-FEC decode; linked libopus consumer wiring pending |
+| `TSLib/Audio/Opus/OpusEncoder.cs` | R68 source implementation complete; native_opus_codec.h generic aligned PCM encoder, bitrate, FEC and sample format; linked libopus consumer wiring pending |
+| `TSLib/Audio/PassiveMergePipe.cs` | R68 source implementation complete; native_audio_codec_pipes.h owned producer collection, single bypass, bounded merge and clipping; graph owner wiring pending |
 | `TSLib/Audio/PassiveSplitterPipe.cs` | R64 source implementation complete; native_audio_pipes.h bounded synchronous fan-out; caller wiring pending |
 | `TSLib/Audio/PreciseAudioTimer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/PreciseTimedPipe.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/StaticMetaPipe.cs` | R64 source implementation complete; native_audio_pipes.h owned target configuration and synchronous metadata forwarding; caller wiring pending |
-| `TSLib/Audio/StreamAudioProducer.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Audio/StreamAudioProducer.cs` | R68 source implementation complete; native_audio_codec_pipes.h owned native istream source; nonblocking path uses existing descriptor pump |
 | `TSLib/Audio/VolumePipe.cs` | R64 source implementation complete; native_audio_pipes.h gain normalization and PCM backend; caller wiring pending |
 | `TSLib/Commands/CommandMultiParameter.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
 | `TSLib/Commands/CommandOption.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
@@ -522,3 +522,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented typed session associations, response callback state, anonymous sessions and per-connection epoch/client-generation handles to prevent stale client ID reuse. Session counts and keys are bounded; values remain caller-controlled. Response execution is synchronous for now and must be adapted to the native service owner. Token metadata uses the existing checked expiry policy; new token issuance remains with the native store.
 - Added linked native plugin interfaces, metadata, explicit factories, core/bot/command scope, owned instances, lifecycle failure cleanup, transactional command publication/removal contract, lookup, enable/disable, per-bot teardown and status formatting. The publication owner must revoke and quiesce handlers before shutdown; no dynamic module ABI, filesystem discovery, resolver plugin loading or CLR is introduced. Existing managed plugins are retained and not yet ported. Explicit shutdown is mandatory; destruction with live registrations is fail-fast. Plugin callbacks must be serialized, non-reentrant and publication exceptions must leave the registry unchanged.
 - Inventory: 392 reference paths; 188 mapped (47.96%), 204 unmapped. R67 maps 12 paths (6 source-complete standalone, 6 partial); cumulative R63-R67 36 source-complete standalone and 15 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R68 — Linked Opus codec and PCM graph completion
+
+- Implemented native EncoderPipe with bounded fragmentation, bitrate, reset and terminal downstream failure; DecoderPipe reuses the bounded per-sender decoder pool with epoch lifecycle and explicit cleanup. Added generic libopus encoder/decoder wrappers for all supported sample rates, direct bitrate/FEC controls and aligned PCM. No managed codec fallback or P/Invoke loader.
+- Added owned blocking stream producer, owned passive merge collection using existing PCM accumulation and clipping, and client mixdown using the existing bounded stereo ring mixer. Single-source metadata passes through; multi-source reads retain the legacy 4096-byte limit, reject odd lengths and avoid the legacy nonzero-offset bug. Graph mutation is serialized, sources/sinks must not reenter, decoder admission and actual live graph ownership remain separate. Partial mixer input must not be retried wholesale. Generic libopus wrapper requires the existing libopus headers/library; no new build target or production wiring yet.
+- Inventory: 392 reference paths; 200 mapped (51.02%), 192 unmapped. R68 maps 12 paths (10 source-complete standalone, 2 partial); cumulative R63-R68 46 source-complete standalone and 17 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
