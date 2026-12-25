@@ -325,14 +325,14 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Audio/StaticMetaPipe.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/StreamAudioProducer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/VolumePipe.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/CommandMultiParameter.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/CommandOption.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/CommandParameter.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/ICommandPart.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/TsCommand.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/TsCommand.gen.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Commands/CommandMultiParameter.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
+| `TSLib/Commands/CommandOption.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
+| `TSLib/Commands/CommandParameter.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
+| `TSLib/Commands/ICommandPart.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
+| `TSLib/Commands/TsCommand.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
+| `TSLib/Commands/TsCommand.gen.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
 | `TSLib/Commands/TsConst.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
-| `TSLib/Commands/TsString.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Commands/TsString.cs` | Existing native ts_command_text.h escape/unescape reconciled; strict UTF-8/control limits intentionally differ |
 | `TSLib/ConnectionData.cs` | Reference retained; reconcile native coverage |
 | `TSLib/DisconnectEventArgs.cs` | Reference retained; reconcile native coverage |
 | `TSLib/EventDispatcher.cs` | Reference retained; reconcile native coverage |
@@ -484,3 +484,7 @@ Generated native catalog from pinned managed sources: 23 enums, 197 error entrie
 ## R60 source-only continuation
 
 Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UID syntax validation and channel path helper. Dynamic server permission ID mapping is separated from logical enum ordinals, with ordered permission overview folding based on the managed precedence implementation. Unknown/duplicate mappings reject rather than map to zero. No claim of live protocol interoperability. No build/test/runner dispatch.
+
+### R61 — Owning typed protocol command builder
+
+- Native typed scalar/optional/multi-column parameters, explicit options, owned values, bounded wire generation and response expectation using the existing native lexical layer. Raw command bypass and automatic enum-flag option expansion remain outside this port. Existing TsString wire escaping reconciled. No build or test run.
