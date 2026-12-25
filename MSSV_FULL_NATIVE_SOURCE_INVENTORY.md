@@ -119,9 +119,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | R70 partial; native_voice_receive_owner.h serialized admission + mix, sender cleanup and expiry; transport integration pending |
 | `TS3AudioBot/Audio/PlayInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Audio/PlayInfoEventArgs.cs` | R65 source implementation complete; native_call_models.h playback event data model; event emission owner pending |
-| `TS3AudioBot/Audio/PlayManager.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/PlayManager.cs` | R78 partial; native_play_manager.h queue commands, generation-scoped resolve/start hooks, bounded retry, deferred EOF, attributes and metadata; actual worker dispatch, scratch cleanup, stats and live integration pending |
 | `TS3AudioBot/Audio/PlaybackSourceSlot.cs` | R69 source implementation complete; native_playback_source.h atomic immutable shared snapshots and conditional publication/retirement |
-| `TS3AudioBot/Audio/Player.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/Player.cs` | R78 partial; native_graph_player.h linked PCM merge/timing/gain/Opus graph, source tickets, seek/pause/volume, queued source events and one-shot mix; async FFmpeg adapter and production transport wiring pending |
 | `TS3AudioBot/Audio/SongEndEventArgs.cs` | R65 source implementation complete; native_call_models.h native end event; event emission owner pending |
 | `TS3AudioBot/Audio/SongInfoChanged.cs` | R65 source implementation complete; native_call_models.h title and generation event model; event emission owner pending |
 | `TS3AudioBot/Audio/StallCheckPipe.cs` | R64 source implementation complete; native_audio_pipes.h legacy call-count cooldown; caller wiring pending |
@@ -168,7 +168,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/Text/TextModBuilder.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
 | `TS3AudioBot/CommandSystem/Text/TextModFlag.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
 | `TS3AudioBot/CommandSystem/Text/TextModHelper.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
-| `TS3AudioBot/CompatibilityProbe.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CompatibilityProbe.cs` | R78 partial; native_compatibility_probe.h read-only offline native document validation via native_db_store.h decoder; legacy LiteDB read compatibility remains pending |
 | `TS3AudioBot/Config/Config.cs` | R76 partial; native_config_repository.h native root/profile read/create/save/copy/delete, TOML writer and layered schema cache; live config wiring, unknown key and comment preservation, full legacy TOML pending |
 | `TS3AudioBot/Config/ConfigArray.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigDynamicTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
@@ -298,7 +298,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Web/Api/JsonError.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/JsonObject.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/JsonValue.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
-| `TS3AudioBot/Web/Api/OpenApiGenerator.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Api/OpenApiGenerator.cs` | R78 partial; native_openapi.h explicit native command/parameter metadata, schema generation, overload deduplication, server entries and basic auth; complete command registry metadata and API publication pending |
 | `TS3AudioBot/Web/Api/TimeSpanConverter.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/WebApi.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/Model/CurrentSongInfo.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
@@ -585,3 +585,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added native offline token snapshot serializer with exact header, ordinal UTF-16 UID ordering, strict credential/expiry validation and cleansed output ownership. Existing native snapshot reader/store retained. Actual LiteDB extraction is still absent; no credentials or production files accessed.
 - Added bounded native document store (dedicated private directory, owner lock, versioned JSON, atomic whole-document replacement, CRUD and metadata) and core version 0-to-1 upgrade. This is not a LiteDB reader or a high-throughput history database; indexed collections, migration and live integration remain pending. No DB opened or upgraded in this stage.
 - Inventory: 392 reference paths; 258 mapped (65.82%), 134 unmapped. R77 maps 4 paths (2 source-complete standalone, 2 partial); cumulative R63-R77 80 source-complete standalone/reconciled and 41 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R78 — Native player graph, playback queue and API documentation
+
+- Added generic linked native player graph using existing PCM mixer, timed pipe, gain, stall and Opus encoder. Source tickets reject stale starts; owner-polled callbacks and deferred mix retirement avoid source destruction during reads. Existing production transport-accepted packet clock remains independent. Actual asynchronous FFmpeg source startup, transport ownership and cleanup integration remain pending.
+- Added owner-driven play queue state with bounded retries, generation-scoped resolution/start/after hooks, deferred natural EOF and resource updates. Worker dispatch, source stop/temporary-file cleanup, event fanout and usage stats wiring remain explicit owner responsibilities. No runtime execution.
+- Added OpenAPI generation from explicit admitted command metadata with basic auth, server entries, typed parameters/returns and first-overload deduplication. No endpoint exposed; complete metadata and publication pending. Added read-only native document probe, not a LiteDB compatibility claim.
+- Inventory: 392 reference paths; 262 mapped (66.84%), 130 unmapped. R78 maps 4 partial paths; cumulative R63-R78 80 source-complete standalone/reconciled and 45 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.

@@ -60,6 +60,15 @@ class NativeDbStore {
         return std::get_if<Object>(&i->second.value);
     }
 public:
+    // Read-only validation of an offline native document file. No flock,
+    // database creation, metadata insertion or service startup.
+    [[nodiscard]] static NativeConfigIo probe_offline(int directory,const char* name=filename){
+        using namespace native_config_io_detail;
+        if(!name||!component(name))return NativeConfigIo::invalid;
+        std::string raw;auto status=read_file(directory,name,raw);
+        if(status!=NativeConfigIo::ok)return status;
+        return decode(raw)?NativeConfigIo::ok:NativeConfigIo::invalid;
+    }
     // Single owner, dedicated 0700 directory, no live LiteDB access.
     explicit NativeDbStore(int dir):dir_(native_config_io_detail::open_dir(dir,".")){}
     NativeDbStore(const NativeDbStore&)=delete;NativeDbStore& operator=(const NativeDbStore&)=delete;
