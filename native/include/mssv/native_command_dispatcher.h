@@ -113,8 +113,14 @@ public:
         try{
             auto ast=NativeCommandParser::parse(request);
             if(!ast)return NativeCommandResult::failure(NativeCommandError::command_error);
-            return evaluate(*ast,ast->root,ctx,0,false);
+            return execute_ast(*ast,ctx);
         }catch(...){return NativeCommandResult::failure(NativeCommandError::internal_error);}
+    }
+    // Only admitted parsers construct an AST. No raw request bypasses rights.
+    [[nodiscard]] NativeCommandResult execute_ast(const CommandAst& ast,NativeCommandContext& ctx)const{
+        if(!sealed_||!ctx.authorize)return NativeCommandResult::failure(NativeCommandError::unauthorized);
+        try{return evaluate(ast,ast.root,ctx,0,false);}
+        catch(...){return NativeCommandResult::failure(NativeCommandError::internal_error);}
     }
 private:
     struct Node{

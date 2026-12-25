@@ -141,6 +141,9 @@ public:
     explicit NativePlaylistManager(std::function<std::int32_t()> next_seed={}):next_seed_(std::move(next_seed)){mix_.set_title(u"Now Playing");}
     [[nodiscard]] const NativePlaylist& current_list()const noexcept{return mix_;}
     [[nodiscard]] std::int32_t index()const noexcept{return random_?shuffle_.index():index_;}
+    [[nodiscard]] PlaylistLoop loop()const noexcept{return loop_;}
+    [[nodiscard]] bool random()const noexcept{return random_;}
+    [[nodiscard]] std::int32_t seed()const noexcept{return seed_;}
     void set_loop(PlaylistLoop mode)noexcept{loop_=mode;}
     void set_seed(std::int32_t seed)noexcept{seed_=seed;shuffle_.set_seed(seed);}
     [[nodiscard]] bool set_index(std::int32_t i){
