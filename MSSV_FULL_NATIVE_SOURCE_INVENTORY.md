@@ -333,7 +333,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Commands/TsCommand.gen.cs` | Native owning typed command builder in ts_command_builder.h; raw/enum-option convenience and caller integration remain |
 | `TSLib/Commands/TsConst.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Commands/TsString.cs` | Existing native ts_command_text.h escape/unescape reconciled; strict UTF-8/control limits intentionally differ |
-| `TSLib/ConnectionData.cs` | Reference retained; reconcile native coverage |
+| `TSLib/ConnectionData.cs` | R81 source implementation complete standalone; ts_connection_data.h owning full/basic connection values, identity and signed-version fields, default values, SHA1/base64 protocol password and clientinit projection; Linux admission only |
 | `TSLib/DisconnectEventArgs.cs` | R71 source implementation complete; ts_command_results.h typed reason and optional owned error |
 | `TSLib/EventDispatcher.cs` | R71 partial; native_event_dispatch.h bounded FIFO and owner-driven dispatch; live connection executor wiring pending |
 | `TSLib/Full/Book/Book.cs` | Reference retained; reconcile native coverage |
@@ -341,14 +341,14 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Full/ConnectionVoiceBinding.cs` | R70 partial; native_voice_receive_owner.h single-use binding; native transport must expose trusted outer sequence and visibility events before attach |
 | `TSLib/Full/GenerationWindow.cs` | R70 source implementation complete; native_ring_queue.h generic checked window and existing ts_receive_window.h wire implementation |
 | `TSLib/Full/IdentityData.cs` | R70 source implementation complete; existing ts_identity.h/.cpp Identity and IdentityOffsets reconciled; private key exports caller-owned, no cached secret strings |
-| `TSLib/Full/License.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/License.cs` | R81 reconciled existing native implementations; ts_license.h/.cpp parse and hash, ts_modern_key.h/.cpp root-based Edwards chain derivation; pinned proof/time admission and stricter bounds intentionally retained; no new runtime port |
 | `TSLib/Full/NetworkStats.cs` | R65 partial ts_network_stats.h and opt-in post-key UDP driver instrumentation; bounded exact-ms rate history, ping deviation and status builder; bootstrap, measured loss and automatic reply owner pending |
-| `TSLib/Full/Packet.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/Packet.cs` | R81 source implementation complete standalone/reconciled; ts_owned_packet.h owned direction/generation/header/raw/plaintext model plus ts_packet.h wire helpers and ts_retransmit.h sealed retransmission timing; raw parsing never authenticates |
 | `TSLib/Full/PacketHandler.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/PacketType.cs` | R70 source implementation complete; existing ts_packet.h wire enum and flags reconciled; zero flag represented by zero |
 | `TSLib/Full/QuickerLz.cs` | R70 source implementation complete; existing ts_quicklz.h bounded level-1 encoder/decoder reconciled; caller output and scratch replace static shared buffers |
 | `TSLib/Full/RingQueue.cs` | R70 source implementation complete; native_ring_queue.h growing generic owning queue and existing fixed command receive queue |
-| `TSLib/Full/TsCrypt.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/TsCrypt.cs` | R81 partial; ts_crypto_helpers.h hash/signature helpers and protocol password plus existing ts_crypto.cpp, ts_identity.cpp, ts_init_state.cpp and ts_modern_key.cpp; full managed parity audit and handshake integration remain pending |
 | `TSLib/Full/TsFullClient.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/TsFullClient.gen.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Generated/Book.cs` | Reference retained; reconcile native coverage |
@@ -362,11 +362,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Helper/DebugUtil.cs` | R66 source implementation complete; native_debug_hex.h bounded hex format/parser; invalid input explicitly rejected |
 | `TSLib/Helper/LogId.cs` | R65 source implementation complete; ts_helper_values.h typed signed log identifier, formatting and hash; caller wiring pending |
 | `TSLib/Helper/MissingEnumCaseException.cs` | R65 source implementation complete for C++ exception semantics; ts_helper_values.h; managed serialization intentionally absent |
-| `TSLib/Helper/NativeLibraryLoader.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/NativeLibraryLoader.cs` | R81 partial; ts_native_library_loader.h pinned Linux RAII loader, symbol admission and architecture folder; Windows managed path discovery intentionally omitted, integration pending |
 | `TSLib/Helper/R.cs` | R66 source implementation complete; native_result.h typed result/error, maps, flatten and unwrap; explicit native ownership |
 | `TSLib/Helper/SpanExtensions.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TSLib/Helper/SpanSplitter.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
-| `TSLib/Helper/Tools.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/Tools.cs` | R81 partial; ts_tools.h checked UTC Unix time, modulo/clamp, explicit enum flags, unbiased random selection and owner-local log tag; managed replacement UTF8 and diagnostic parity pending |
 | `TSLib/LazyNotification.cs` | R71 source implementation complete; ts_command_results.h owned decoded notification kind/rows |
 | `TSLib/MessageProcessor.cs` | R71 partial; existing ts_command_response.h and ts_notification_dispatch.h ordered response/classification plus new owning result/wait model; dependent notification correlation and query path pending |
 | `TSLib/Messages/BaseTypes.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
@@ -374,12 +374,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Messages/MessageAdditions.cs` | R71 source implementation complete; ts_command_results.h typed shared channel-create ID projection |
 | `TSLib/Messages/PermissionTransform.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/Messages/ResponseDictionary.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
-| `TSLib/Properties.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Properties.cs` | R81 reconciled managed-only assembly metadata; existing friend/public API boundaries retained, no new public receive plugin API; native/NATIVE_ACCESS_POLICY.md |
 | `TSLib/Query/TsQueryClient.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Query/TsQueryClient.gen.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Scheduler/DedicatedTaskScheduler.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Scheduler/DispatcherHelper.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Scheduler/TickWorker.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Scheduler/DedicatedTaskScheduler.cs` | R81 partial; ts_owner_scheduler.h bounded cross-thread posting, owner-polled timer/task dispatch, cleanup admission; no per-bot thread, .NET async task/future equivalence and reactor wiring pending |
+| `TSLib/Scheduler/DispatcherHelper.cs` | R81 source implementation complete standalone; ts_owner_scheduler.h dispatcher title/log ID formatting |
+| `TSLib/Scheduler/TickWorker.cs` | R81 source implementation complete standalone; ts_owner_scheduler.h generation-safe positive-interval timer creation/enable/disable/update/removal and monotonic dispatch |
 | `TSLib/TsBaseFunctions.FileTransfer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/TsBaseFunctions.cs` | Reference retained; reconcile native coverage |
 | `TSLib/TsBaseFunctions.gen.cs` | Reference retained; reconcile native coverage |
@@ -605,3 +605,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added epoch-scoped bot client snapshot and presence policy with escaped TS command construction, native web enable/bind planning and bounded directory-relative static serving. No permission grants, socket listener or runtime routing was invoked. Existing transport/lifecycle stays sole owner.
 - Added optional libcurl worker request adapter with explicitly approved numeric address per hop, TLS certificate verification, response caps, cancellation and redirect restrictions (GET only; no HTTPS downgrade or forwarded arbitrary credentials). Added optional MagickWand raster resize and JPEG/GIF encoding, requiring independently admitted installed policy and startup resource limits. Both dependencies and owner integration remain unqualified; no network/image operation performed.
 - Inventory: 392 reference paths; 273 mapped/reconciled (69.64%), 119 unmapped. R80 maps 4 partial paths; cumulative R63-R80 82 source-complete standalone/reconciled and 54 partial, earlier 137 mixed. All TS3AudioBot reference paths now have a mapping or explicit managed-only reconciliation; this is NOT complete migration or parity. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R81 — TSLib scheduler, connection models and cryptographic helper reconciliation
+
+- Ported owner-polled scheduler and generation-safe timers with bounded task posting and no dedicated bot thread; scheduler integration and managed async task equivalence remain pending. Added connection configuration ownership, protocol password hashing and clientinit field projection, native helper values, signed-version verification and owned packet model. Existing transport trust/retransmission and cryptographic activation gates remain unchanged.
+- Reviewed existing license parsing and mathematical key derivation against the managed source; counted this as reconciliation, not newly authored code. Native proof/time/pin admission and stricter bounds retained. Added pinned Linux library loader; no Windows discovery or unpinned fallback. Reconciled TSLib assembly visibility metadata without widening receive APIs.
+- Inventory: 392 reference paths; 283 mapped/reconciled (72.19%), 109 unmapped. R81 covers 4 standalone implementations, 4 partial paths, 1 prior native implementation reconciliation and 1 managed-only metadata reconciliation; cumulative R63-R81 88 source-complete standalone/reconciled and 58 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
