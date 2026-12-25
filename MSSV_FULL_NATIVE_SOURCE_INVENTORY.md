@@ -15,7 +15,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/ExternalAPI/ChatGPT.cs` | R88 partial; native/include/mssv/native_plugin_chat.h bounded chat-completions JSON request/response and safe display; trusted key loading, approved HTTPS POST and command lifecycle pending |
 | `Plugins/GameServer/Empyrion.cs` | R89 partial; native/include/mssv/ranking_external_status.h bounded BattleMetrics endpoint, response and channel naming; approved HTTP worker, CSV activity/vote data and event scheduling pending |
 | `Plugins/Obsolete/AfkChecker/CheckAfk.cs` | R87 partial; native/include/mssv/ranking_moderation.h historic idle warning/move decisions with configured thresholds; polling, transport, notice/poke and cancellation hookup pending |
-| `Plugins/Obsolete/BetterYouTube/BetterYT.cs` | Reference retained; reconcile native coverage |
+| `Plugins/Obsolete/BetterYouTube/BetterYT.cs` | R90 partial; native/include/mssv/native_legacy_media_plugins.h canonical link cleaning and existing native YouTube provider resolution/search; dedicated download-mode selection, worker and command registration pending |
 | `Plugins/Obsolete/Controls/TSChannelCreator.cs` | R88 partial; native/include/mssv/ranking_auto_channel.h watched-channel bot navigation and validated user-channel spec; password, create response correlation, group grant and authorized command/event wiring pending |
 | `Plugins/Obsolete/Core/CoreModule.cs` | R88 partial; native/include/mssv/ranking_channel_activity.h monotonic per-user/channel online-time accounting and top channel ordering; snapshot/event scheduling, report publication and live integration pending |
 | `Plugins/Obsolete/KBDB/DB.cs` | R88 standalone source implementation; native/include/mssv/legacy_kb_db.h legacy JSON record load/add/update/delete, checked ID allocation and existing directory-relative atomic persistence; worker hookup, import qualification and compilation pending |
@@ -42,13 +42,13 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/RankingSystem/Services/CommandManager.cs` | R85 partial; ranking_commands.h normalized registry, staged module registration and trusted command dispatch; async module and live transport hookup pending |
 | `Plugins/RankingSystem/Services/LocalizationManager.cs` | R85 source implementation complete standalone; ranking_localization.h JSON pack/directory load, country-language map and English/key fallback |
 | `Plugins/RankingSystem/Services/MockUserRepository.cs` | R85 partial; ranking_user_repository.h shared NativeDbStore-backed typed CRUD/lookup/predicate adapter; legacy LiteDB import and large DB parity pending |
-| `Plugins/RankingSystem/Services/ServerGroupManager.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Services/ServerGroupManager.cs` | R90 partial; native/include/mssv/ranking_group_requests.h epoch/UID/DB-ID checked group request preparation over existing native view and base commands; correlated hybrid group-list completion, authorized dispatch and async interface integration pending |
 | `Plugins/RankingSystem/Services/UserStatusUpdater.cs` | R86 partial; native/include/mssv/ranking_policy.h staged online time/score, thresholds, levels, duration formatting, notices and rank-change planning; persistence, messages, onboarding and async orchestration pending |
 | `Plugins/RankingSystem/StatisticsModule.cs` | R86 partial; native/include/mssv/ranking_online_counter.h initial poll skip and bounded compatible JSON sample append; durable storage, timestamp provider and scheduling pending |
 | `Plugins/RankingSystem/TSUserRepository.cs` | R85 partial; ranking_user_repository.h native persistent typed user records and unique UID admission; legacy LiteDB import and migration pending |
 | `Plugins/Watchparty/Watch.cs` | R87 partial; native/include/mssv/native_watch_party.h JSON POST body and bounded validated response URL; approved HTTPS POST worker and authorized command registration pending |
-| `Plugins/whatIsPlaying/YouTube.cs` | Reference retained; reconcile native coverage |
-| `Plugins/whatIsPlaying/nowPlaying.cs` | Reference retained; reconcile native coverage |
+| `Plugins/whatIsPlaying/YouTube.cs` | R90 partial; native/include/mssv/native_legacy_media_plugins.h canonical YouTube ID, bounded metadata response, ISO duration and daily request counter; credentialed request scheduling and lifecycle pending |
+| `Plugins/whatIsPlaying/nowPlaying.cs` | R90 partial; native/include/mssv/native_legacy_media_plugins.h literal local MP3 lookup, paged list, random selection and safe track announcement; confined catalog integration, playback command/event binding and channel commander pending |
 | `TS3ABotUnitTests/ActualIcyDecoderTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/BackwardCompatibilityTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/BotCommandTests.cs` | Reference retained; reconcile native coverage |
@@ -663,3 +663,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added legacy newcomer message and poke generation using admitted client snapshots, bounded user lists and neutralized user-supplied BBCode. Duplicate welcome from membership in both historical newcomer groups is intentionally coalesced. Event and authorized send integration pending.
 - Exposed legacy KBDB whole-list save using the existing checked atomic writer. Added deterministic source-only tests for new policies.
 - Inventory: 392 reference paths; 328 mapped/reconciled (83.67%), 64 unmapped. R89 maps 3 partial paths; cumulative R63-R89 102 source-complete standalone/reconciled and 89 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R90 — Legacy media adapters and epoch-bound group requests
+
+- Reused NativeYoutubeProvider for canonical link and first-result resolution, avoiding the managed hardcoded executable and independent subprocess. Direct-download selection and worker admission must be provided by the owner; no process executed. Added validated video metadata formatting, bounded ISO duration, daily counter and admitted MP3 catalog with literal search, paged list and caller-supplied unbiased index. No arbitrary path enumeration, implicit volume changes or live playback; command/events still pending.
+- Added UID/DB-ID and epoch-bound group-list/mutation request preparation over NativeTsClientView and base requests. Explicit authorization and group allowlist are required; the hybrid response correlation needed by NativeFullClient remains unresolved. No IServerGroupManager implementation or actual sends claimed.
+- Added deterministic source checks and CMake registration; no execution.
+- Inventory: 392 reference paths; 332 mapped/reconciled (84.69%), 60 unmapped. R90 maps 4 partial paths; cumulative R63-R90 102 source-complete standalone/reconciled and 93 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
