@@ -115,8 +115,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/NativePcmGain.cs` | R68 partial; existing native_audio_pipes.h VolumePipe direct PCM ABI; native config/diagnostics and compatibility policy pending |
 | `TS3AudioBot/Audio/NativePcmMix.cs` | R68 source implementation complete; native_audio_codec_pipes.h direct existing PCM arithmetic ABI in owned merge; graph owner wiring pending |
 | `TS3AudioBot/Audio/NativeSessionLibrary.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativeVoiceMix.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/NativeVoiceMix.cs` | R70 source implementation complete; native_voice_receive_owner.h linked mix ABI ownership and checked read/count/lifecycle; no managed loader |
+| `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | R70 partial; native_voice_receive_owner.h serialized admission + mix, sender cleanup and expiry; transport integration pending |
 | `TS3AudioBot/Audio/PlayInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Audio/PlayInfoEventArgs.cs` | R65 source implementation complete; native_call_models.h playback event data model; event emission owner pending |
 | `TS3AudioBot/Audio/PlayManager.cs` | Reference retained; reconcile native coverage |
@@ -126,7 +126,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/SongInfoChanged.cs` | R65 source implementation complete; native_call_models.h title and generation event model; event emission owner pending |
 | `TS3AudioBot/Audio/StallCheckPipe.cs` | R64 source implementation complete; native_audio_pipes.h legacy call-count cooldown; caller wiring pending |
 | `TS3AudioBot/Audio/StreamAudioPlayerSource.cs` | R69 source implementation complete; native_playback_source.h owned stream adapter, EOF once and unsupported seek |
-| `TS3AudioBot/Audio/VoiceReceiveAdmission.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/VoiceReceiveAdmission.cs` | R70 source implementation complete; native_voice_receive_owner.h endpoint snapshot, epoch, replay and rate admission |
 | `TS3AudioBot/Bot.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/BotManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CallerInfo.cs` | R65 partial native_call_models.h and dispatcher budget adapter; authenticated provenance and trusted skip policy owner pending |
@@ -338,16 +338,16 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/EventDispatcher.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/Book/Book.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/Book/SpecialTypes.cs` | R65 source implementation complete; ts_helper_values.h bounded typed book values; cache owner wiring pending |
-| `TSLib/Full/ConnectionVoiceBinding.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/GenerationWindow.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/IdentityData.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/ConnectionVoiceBinding.cs` | R70 partial; native_voice_receive_owner.h single-use binding; native transport must expose trusted outer sequence and visibility events before attach |
+| `TSLib/Full/GenerationWindow.cs` | R70 source implementation complete; native_ring_queue.h generic checked window and existing ts_receive_window.h wire implementation |
+| `TSLib/Full/IdentityData.cs` | R70 source implementation complete; existing ts_identity.h/.cpp Identity and IdentityOffsets reconciled; private key exports caller-owned, no cached secret strings |
 | `TSLib/Full/License.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/NetworkStats.cs` | R65 partial ts_network_stats.h and opt-in post-key UDP driver instrumentation; bounded exact-ms rate history, ping deviation and status builder; bootstrap, measured loss and automatic reply owner pending |
 | `TSLib/Full/Packet.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/PacketHandler.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/PacketType.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/QuickerLz.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/RingQueue.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/PacketType.cs` | R70 source implementation complete; existing ts_packet.h wire enum and flags reconciled; zero flag represented by zero |
+| `TSLib/Full/QuickerLz.cs` | R70 source implementation complete; existing ts_quicklz.h bounded level-1 encoder/decoder reconciled; caller output and scratch replace static shared buffers |
+| `TSLib/Full/RingQueue.cs` | R70 source implementation complete; native_ring_queue.h growing generic owning queue and existing fixed command receive queue |
 | `TSLib/Full/TsCrypt.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/TsFullClient.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/TsFullClient.gen.cs` | Reference retained; reconcile native coverage |
@@ -534,3 +534,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added general PCM byte timer and bounded reactor-driven timed pipe without a new thread per bot. Explicit monotonic time, checked format/byte count, pause/reset and no zero-read spin. The transport-accepted production packet clock remains unchanged; graph scheduling and async source integration remain pending. A failed downstream write terminates the current timed pipe; no wholesale retry.
 - Added atomic immutable playback source snapshots with stale publication/retirement rejection, typed source interfaces and owned generic stream source with single EOF notification. Lifecycle changes allocate snapshots; ordinary reads do not allocate, but atomic shared_ptr need not be lock-free. Source cleanup and seek orchestration remain explicit owner responsibilities. Also ported path/limit constants, localized string, exception and rights settings. Reconciled the already-implemented SpawnAdmissionGate; no duplicate implementation.
 - Inventory: 392 reference paths; 212 mapped (54.08%), 180 unmapped. R69 maps 12 paths (11 source-complete standalone or reconciled, 1 partial); cumulative R63-R69 57 source-complete standalone/reconciled and 18 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R70 — Native receive ownership and protocol containers
+
+- Implemented native endpoint snapshots, epoch and strict outer-sequence admission, separate authenticated/cleartext lanes, explicit sender visibility, saturating rate credit, serialized native mix ownership and single-use binding. Default rejects cleartext. No automatic voice subscription, recording or loopback. Existing observer does not carry the full outer sequence; trusted transport adapter and live lifecycle wiring remain pending. Failed or partially accepted codec input is never retried. Explicitly admitted sender only; authentication remains the transport's responsibility.
+- Added generic generation window and bounded growing ring queue with deterministic cleanup; existing fixed command path remains unchanged. Reconciled packet enum, native identity and QuickLZ equivalents; native bounds and no secret-string cache are deliberate. Generic queue caps at 65536 entries and requires nothrow movable values. No runtime execution.
+- Inventory: 392 reference paths; 221 mapped (56.38%), 171 unmapped. R70 maps 9 paths (7 source-complete standalone/reconciled, 2 partial); cumulative R63-R70 64 source-complete standalone/reconciled and 20 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
