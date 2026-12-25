@@ -200,9 +200,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/ImageUtil.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/Interactive.cs` | R73 partial; native_interactive.h bounded synchronous CLI prompts and EOF cancellation; async setup orchestration pending |
 | `TS3AudioBot/Helper/LimitStream.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
-| `TS3AudioBot/Helper/TextUtil.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/TextUtil.cs` | R75 partial; native_text_util.h answer, BB URL and quotes, unbiased random token and bounded simple/digital/XML duration parsing; .NET Unicode and extreme duration parity pending |
 | `TS3AudioBot/Helper/TomlTools.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
-| `TS3AudioBot/Helper/Util.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/Util.cs` | R75 partial; native_util.h byte formatting, reversible seed mapping, filename check, successful-result selection and dictionary/value helpers; JSONPath, embedded resources and task/log integration pending |
 | `TS3AudioBot/Helper/WebWrapper.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/History/AudioLogEntry.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/HistoryManager.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
@@ -286,13 +286,13 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Sessions/ApiToken.cs` | R67 source implementation complete; native_user_sessions.h legacy token metadata and existing TokenExpiry; no duplicate secret storage |
 | `TS3AudioBot/Sessions/NativeTokenSnapshotExporter.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Sessions/SessionManager.cs` | R67 source implementation complete; native_user_sessions.h epoch/generation-scoped client session create/get/remove; connection owner wiring pending |
-| `TS3AudioBot/Sessions/TokenManager.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Sessions/TokenManager.cs` | R75 partial; native_token_manager.h facade reuses native_token_store.h, token_expiry.h and UTC clock for durable issuance/lookup/revocation; DB conversion and expiry maintenance/live wiring pending |
 | `TS3AudioBot/Sessions/UserSession.cs` | R67 partial; native_user_sessions.h bounded typed association and synchronous response callback; asynchronous service response wiring pending |
 | `TS3AudioBot/Setup.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Ts3Client.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Upgrader.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/ApiCall.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/DataStream.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Api/ApiCall.cs` | R75 partial; native_api_stream.h trusted-principal call metadata and anonymous factory; plaintext token intentionally not retained, typed URI/IP and live routing pending |
+| `TS3AudioBot/Web/Api/DataStream.cs` | R75 partial; native_api_stream.h bounded owner-polled producer/sink with backpressure, EOF, cancellation and no text projection; HTTP response header and asynchronous adapter wiring pending |
 | `TS3AudioBot/Web/Api/JsonArray.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/JsonEmpty.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/JsonError.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
@@ -565,3 +565,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Embedded all 291 managed default resources and generated matching named accessors. Added bounded data-only JSON pack publication and explicit per-owner culture selection, parent fallback and invariant default lookup. No managed DLL loading; conversion and external acquisition of historical translation assemblies and application wiring remain pending. The native culture syntax check is not a full CultureInfo registry.
 - Added all legacy YouTube API/player response DTOs with strict typed JSON decoding, optional values and bounded arrays, retaining the old misspelled height key as fallback. No network calls; existing yt-dlp provider unchanged. Added owner-local lazy injector filter selection and native command result text projection, preserving error results; asynchronous command and culture-sensitive object formatting remain partial.
 - Inventory: 392 reference paths; 246 mapped (62.76%), 146 unmapped. R74 maps 5 paths (3 source-complete standalone, 2 partial); cumulative R63-R74 77 source-complete standalone/reconciled and 32 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R75 — Native text utilities, token manager and API stream boundary
+
+- Ported common text/seed/filename/byte utilities and bounded duration parsing (ordered simple units, digital and XML duration); random tokens use unbiased OpenSSL sampling. Native limits reject oversized values instead of reproducing managed overflow behavior. Unicode regex/JSONPath, resource discovery, async log adapters and exact extreme-duration compatibility remain pending.
+- Added TokenManager facade using the existing durable single-owner store and checked UTC expiry arithmetic. Only committed issuance returns a UID:token string; owner must cleanse it. No plaintext token logging or automatic deletion during lookup. Existing native 64-hex token format retained, no duplicate persistence backend. LiteDB import and expiry maintenance remain pending.
+- Added bounded API call metadata from admitted principals (no retained plaintext token) and owner-driven response streaming with partial sink consumption, backpressure, cancellation and EOF. No HTTP framing integration or per-stream thread.
+- Inventory: 392 reference paths; 251 mapped (64.03%), 141 unmapped. R75 maps 5 paths (5 partial); cumulative R63-R75 77 source-complete standalone/reconciled and 37 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
