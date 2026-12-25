@@ -293,18 +293,18 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Upgrader.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/Api/ApiCall.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/Api/DataStream.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/JsonArray.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/JsonEmpty.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/JsonError.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/JsonObject.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/JsonValue.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Api/JsonArray.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
+| `TS3AudioBot/Web/Api/JsonEmpty.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
+| `TS3AudioBot/Web/Api/JsonError.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
+| `TS3AudioBot/Web/Api/JsonObject.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
+| `TS3AudioBot/Web/Api/JsonValue.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/OpenApiGenerator.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Api/TimeSpanConverter.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Api/TimeSpanConverter.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Api/WebApi.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Model/CurrentSongInfo.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Model/CurrentSongInfo.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/Model/PlaylistInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Web/Model/PlaylistItemGetData.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/Web/Model/QueueInfo.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Model/QueueInfo.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
 | `TS3AudioBot/Web/WebServer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/AudioInterfaces.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/AudioMeta.cs` | Reference retained; reconcile native coverage |
@@ -452,3 +452,7 @@ Native typed configuration tree, bounded path/wildcard/index selection, schema v
 ## R52 source-only continuation
 
 Explicit root and bot configuration schema replaces reflective property discovery, preserving managed keys and defaults across connection, identity, audio, reconnect, history, events, web, paths and YouTube. Secret classification and conservative numeric range checks are deliberate; uint64 signed legacy representation, empty tables, time validation, password hashing, cross-field constraints and serialization remain open. No build/test/runner dispatch.
+
+## R53 source-only continuation
+
+Native bounded JSON parser/writer supports strict UTF-8/UTF-16 conversion, Unicode surrogate validation, signed/unsigned integers, finite floats, arrays and objects. Rejects duplicate keys, malformed escapes and over-limit input. API result/error/empty bodies and current song, playlist and queue JSON models added; exact wire order, TimeSpan rounding, error details and HTTP integration remain open. No build/test/runner dispatch.
