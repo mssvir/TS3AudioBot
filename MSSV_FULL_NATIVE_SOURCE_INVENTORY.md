@@ -331,7 +331,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Commands/ICommandPart.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Commands/TsCommand.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Commands/TsCommand.gen.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Commands/TsConst.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Commands/TsConst.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Commands/TsString.cs` | Reference retained; reconcile native coverage |
 | `TSLib/ConnectionData.cs` | Reference retained; reconcile native coverage |
 | `TSLib/DisconnectEventArgs.cs` | Reference retained; reconcile native coverage |
@@ -354,9 +354,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Generated/Book.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Generated/M2B.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Generated/Messages.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Generated/TsErrorCode.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Generated/TsPermission.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Generated/TsVersion.gen.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Generated/TsErrorCode.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
+| `TSLib/Generated/TsPermission.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
+| `TSLib/Generated/TsVersion.gen.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Helper/AsyncEventHandler.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/CommandErrorExtensions.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/DebugUtil.cs` | Reference retained; reconcile native coverage |
@@ -384,9 +384,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/TsBaseFunctions.cs` | Reference retained; reconcile native coverage |
 | `TSLib/TsBaseFunctions.gen.cs` | Reference retained; reconcile native coverage |
 | `TSLib/TsDnsResolver.cs` | Reference retained; reconcile native coverage |
-| `TSLib/TsEnums.cs` | Reference retained; reconcile native coverage |
+| `TSLib/TsEnums.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/TsPermissionHelper.cs` | Reference retained; reconcile native coverage |
-| `TSLib/TsVersion.cs` | Reference retained; reconcile native coverage |
+| `TSLib/TsVersion.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Types.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Types.gen.cs` | Reference retained; reconcile native coverage |
 | `TSLib/WaitBlock.cs` | Reference retained; reconcile native coverage |
@@ -476,3 +476,7 @@ Native TOML subset parser covers ordinary/quoted/dotted keys, tables, arrays of 
 ## R58 source-only continuation
 
 Native rights policy connects R57 TOML tree, R41 compiler and R45 matcher evaluation. Parses add/deny/include, nested rules/groups, all matcher families, strict typed permission expressions and visibility, with injected IP and permission-name mapping. The policy owns all borrowed strings, computes required TS context fields and fails closed on unknown keys and absent provenance. No default-policy generation, reload owner, registered command integration or live rights claims. No build/test/runner dispatch.
+
+## R59 source-only continuation
+
+Generated native catalog from pinned managed sources: 23 enums, 197 error entries, 250 logical permission entries, 144 historical version records and 23 protocol limits. Includes name/description lookup, build selection and a caller-supplied mandatory signature verifier. Logical permission ordinals must not be used as dynamic server IDs. Existing native transport types remain separate until owner integration. No build/test/runner dispatch.
