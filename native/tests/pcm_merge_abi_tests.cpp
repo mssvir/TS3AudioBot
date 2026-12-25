@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/pcm_processing.h"
+#include "mssv/native_audio_codec_pipes.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -50,9 +51,60 @@ void cases()
         mssv_pcm_mix_accumulate(minus.data(),&value,1)==0&&
         mssv_pcm_mix_finish(&value,out.data(),1)==0&&out==plus,"sum before clipping");
 }
+class Producer final:public mssv::audio::PassiveProducer {
+    std::vector<std::uint8_t> data_;std::size_t cursor_=0;std::uint16_t tag_;
+public:
+    Producer(const std::vector<std::int16_t>& samples,std::uint16_t tag):tag_(tag){
+        for(auto sample:samples){auto bits=static_cast<std::uint16_t>(sample);
+            data_.push_back(static_cast<std::uint8_t>(bits));data_.push_back(static_cast<std::uint8_t>(bits>>8));}
+    }
+    mssv::audio::Read read(std::span<std::uint8_t> out)override{
+        auto n=std::min(out.size(),data_.size()-cursor_);
+        std::copy_n(data_.begin()+static_cast<std::ptrdiff_t>(cursor_),n,out.begin());cursor_+=n;
+        mssv::audio::Meta meta{};meta.in.sender=tag_;return {n,meta,true};
+    }
+};
+void merge_fixture(std::size_t offset,std::size_t request,const std::vector<std::vector<std::int16_t>>& tracks){
+    mssv::audio::PassiveMergePipe pipe;
+    std::vector<std::size_t> cursor(tracks.size());
+    for(std::size_t i=0;i<tracks.size();++i){
+        std::unique_ptr<mssv::audio::PassiveProducer> p=std::make_unique<Producer>(tracks[i],static_cast<std::uint16_t>(i+1));
+        require(pipe.add(p)&&!p,"owned merge source");
+    }
+    for(int pass=0;pass<4;++pass){
+        std::vector<std::uint8_t> actual(offset+request+8,0x5a),expected=actual;
+        const auto limit=(tracks.size()>1?std::min<std::size_t>(request,4096):request)/2;
+        std::vector<std::int32_t> sum(limit);std::size_t count=0;
+        for(std::size_t i=0;i<tracks.size();++i){
+            auto n=std::min(limit,tracks[i].size()-cursor[i]);count=std::max(count,n);
+            for(std::size_t j=0;j<n;++j)sum[j]+=tracks[i][cursor[i]+j];
+            cursor[i]+=n;
+        }
+        for(std::size_t i=0;i<count;++i){
+            auto bits=static_cast<std::uint16_t>(std::clamp(sum[i],-32768,32767));
+            expected[offset+2*i]=static_cast<std::uint8_t>(bits);
+            expected[offset+2*i+1]=static_cast<std::uint8_t>(bits>>8);
+        }
+        auto r=pipe.read(std::span(actual).subspan(offset,request));
+        require(r.success&&r.bytes==count*2&&actual==expected,"merge fixture independent bytes/canaries");
+        if(tracks.empty())require(!r.meta,"empty metadata");
+        else require(r.meta&&r.meta->in.sender==tracks.size(),"last source metadata");
+    }
+}
+void merge_reference(){
+    merge_fixture(0,16,{});
+    merge_fixture(0,24,{{1,-2,32767,-32768}});
+    merge_fixture(0,38,{std::vector<std::int16_t>(19,30000),std::vector<std::int16_t>(19,30000),std::vector<std::int16_t>(19,-30000)});
+    merge_fixture(0,38,{{32767,-32768,5,-5,30000,-30000,1,2,3,4,5},{32767,-32768,-9,9,30000,-30000}});
+    merge_fixture(0,8192,{std::vector<std::int16_t>(4000,11111),std::vector<std::int16_t>(3000,-22222)});
+    // The native span starts at the caller offset; unlike legacy offset
+    // ambiguity, no prefix outside the requested span may be modified.
+    merge_fixture(4,20,{{1,-2,3,-4},{-3,4,5,-6}});
+}
+
 }
 int main()
 {
-    try{cases();std::cout<<"PCM merge ABI: SIMD/tail, wrap, bounds, saturation PASS\n";return 0;}
+    try{cases();merge_reference();std::cout<<"PCM merge ABI: SIMD/tail, wrap, bounds, saturation PASS\n";return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

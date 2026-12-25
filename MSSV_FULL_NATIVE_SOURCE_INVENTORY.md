@@ -78,25 +78,25 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3ABotUnitTests/NativeSessionLibraryTests.cs` | R94 source test port/reconciled; native/tests/managed_storage_reference_tests.cpp managed verified-file data fixtures, path/digest/mode/symlink/size/FIFO rejection and open inode bytes after replacement; native optional status, no dlopen |
 | `TS3ABotUnitTests/NativeTokenSnapshotExporterTests.cs` | R94 partial test coverage; native/tests/managed_storage_reference_tests.cpp exact Unicode/date sentinel and sorted rows, missing collection, malformed UID, duplicate and overflow rejection; actual read-only LiteDB extraction and UTC normalization pending |
 | `TS3ABotUnitTests/NativeVoiceMixTests.cs` | R93 partial test coverage; native/tests/ts_voice_mix_abi_tests.cpp existing epoch, stereo decode, capacity/departure/expiry, partial/overflow tests; pinned managed wrapper differential remains pending |
-| `TS3ABotUnitTests/NativeVoiceReceiveOwnerTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/NativeVoiceReceiveOwnerTests.cs` | R95 partial test coverage; native/tests/ts_voice_mix_abi_tests.cpp new directly linked owner/binding fixture with unauthorized/unknown/endpoint rejection, stale epoch, departure, pressure and expiry; pinned managed wrapper disposal comparison remains reference-only |
 | `TS3ABotUnitTests/ProcessSupervisionConformanceTests.cs` | R92 source test port/reconciled; native/tests/process_supervision_conformance_tests.cpp existing shared TSV classification and gate policy fixture, cooldown/probe/success/non-resource paths; no new execution |
-| `TS3ABotUnitTests/ProductionCompatibilityTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/ProductionCompatibilityTests.cs` | R95 partial test coverage; native/tests/managed_service_reference_tests.cpp actual native document read-only probe, missing and malformed no-write cases; actual legacy LiteDB read remains pending |
 | `TS3ABotUnitTests/ResourceFactoriesTests.cs` | R92 source test port/reconciled; native/tests/managed_resource_reference_tests.cpp all YouTube match/restore assertions over existing native provider |
 | `TS3ABotUnitTests/RingQueueTest.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp duplicate/over-capacity rejection, gaps, modular wrap and block growth; native bool rejection replaces managed exceptions |
-| `TS3ABotUnitTests/Runtime10DependencyTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/RuntimeTargetTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/Runtime10DependencyTests.cs` | R95 partial test coverage; native/tests/managed_service_reference_tests.cpp native durable document commit/failure and linked core-plugin registry publication/revocation; SQLite transaction and managed source compiler not equivalent, retained for audit |
+| `TS3ABotUnitTests/RuntimeTargetTests.cs` | R95 source test port/reconciled; native/tests/managed_service_reference_tests.cpp C++20 compile-time language contract and native runtime identity replaces CLR reflection assertion; binary dependency qualification pending |
 | `TS3ABotUnitTests/ShuffleTests.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp all lengths 1..999, both directions, normal/listed/LFSR permutation checks |
 | `TS3ABotUnitTests/SpanSplitterLifetimeTests.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp borrowed slices, consecutive/trailing empty fields, lifetime and missing delimiter |
-| `TS3ABotUnitTests/TS3MessageParserTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/TS3MessageParserTests.cs` | R95 partial test coverage; native/tests/managed_message_reference_tests.cpp original typed channel/composing/client-list and raw shared row cases; long permission-list, historical initserver and malformed compatibility fixtures pending |
 | `TS3ABotUnitTests/TextSplitterTests.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp original multilingual fixture, all budgets 4..8191, escaped token budget and exact join |
 | `TS3ABotUnitTests/TokenManagerDurabilityTests.cs` | R93 partial test coverage; native/tests/native_token_store_tests.cpp existing durable rotation/reopen, expiry, failure leaves old value, exclusive owner and revoke; exact managed LiteDB/timezone/concurrent rotation tests pending |
 | `TS3ABotUnitTests/UtilsTests.cs` | R92 partial test coverage; native/tests/managed_utility_reference_tests.cpp all 100000 seed roundtrips; cryptographic version catalog self-check pending |
 | `TS3ABotUnitTests/VoiceReceiveAdmissionTests.cs` | R94 source test port/reconciled; native/tests/managed_voice_admission_reference_tests.cpp all five original endpoint/epoch, replay lanes/wrap, capacity, shared rate credit and explicit cleartext cases |
 | `TS3ABotUnitTests/VoiceTransportBoundaryTests.cs` | R94 partial test coverage; native/tests/ts_crypto_tests.cpp existing bootstrap/session/cleartext distinction and tamper rejection; ts_session_receive_tests.cpp generation wrap and authenticated lanes; exact integrated managed voice fixture pending |
 | `TS3ABotUnitTests/VoiceUdpLoopbackTests.cs` | R93 partial test coverage; native/tests/ts_udp_socket_tests.cpp existing real local selected-peer/wrong-endpoint filtering; ts_session_receive_tests.cpp authenticated receive window; combined encrypted voice socket fixture pending |
-| `TS3ABotUnitTests/WebListenerTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/WebRequestLimitTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/YoutubeIntegrationTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/WebListenerTests.cs` | R95 partial test coverage; native/tests/managed_service_reference_tests.cpp binding plans and 3000000 body limit constant; native local socket test exists; real public TCP/Kestrel replacement and port-zero fixture pending |
+| `TS3ABotUnitTests/WebRequestLimitTests.cs` | R95 partial test coverage; native/tests/managed_service_reference_tests.cpp native header-only parser rejects oversized and small POST before body; real body-enabled endpoint and HTTP 413 parity pending |
+| `TS3ABotUnitTests/YoutubeIntegrationTests.cs` | R95 partial test coverage; native/tests/managed_youtube_reference_tests.cpp deterministic HLS, null bitrate, codec/resolution/audio-only/direct preference and unusable input fixtures; external yt-dlp and error transformation cases pending |
 | `TS3AudioBot/Algorithm/IFilterAlgorithm.cs` | C++ exact/ASCII IC3/prefix filter added (source-only; Hamming unsupported as in reference) |
 | `TS3AudioBot/Algorithm/LruCache.cs` | C++ bounded LRU added (source-only; stale-list removal fixed) |
 | `TS3AudioBot/Algorithm/TimedCache.cs` | C++ bounded monotonic timed cache added (source-only; capacity policy and synchronized cleanup) |
@@ -392,14 +392,14 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/WaitBlock.cs` | R71 partial; ts_command_results.h owner-driven deadline and answer/notification completion; trusted request correlation and executor integration pending |
 | `TSLib/dnc2_compat/Extensions.cs` | R66 source implementation complete; native_compat_values.h duration division and dictionary removal |
 | `TSLib/dnc2_compat/Range.cs` | R66 source implementation complete; native_compat_values.h checked from-end indexes, ranges, borrowed slices and copies; managed covariance not applicable |
-| `conformance/audio_timing/Managed.cs` | Reference retained; reconcile native coverage |
-| `conformance/pcm_merge/Managed.cs` | Reference retained; reconcile native coverage |
-| `conformance/pcm_mixdown/Managed.cs` | Reference retained; reconcile native coverage |
+| `conformance/audio_timing/Managed.cs` | R95 source test port/reconciled; conformance/audio_timing/native.cpp existing corresponding 20-position common-domain trace; managed/native trace comparison retained, not executed |
+| `conformance/pcm_merge/Managed.cs` | R95 partial test coverage; native/tests/pcm_merge_abi_tests.cpp new all six scenario sets over actual PassiveMergePipe and independent scalar output/canary/metadata oracle; native corrected span offset and cross-language comparison pending |
+| `conformance/pcm_mixdown/Managed.cs` | R95 source test port/reconciled; conformance/pcm_mixdown/native.cpp existing bounded corpus W/R parser, same 8 senders, stereo little-endian writes, canaries and output trace; managed comparison not executed |
 | `conformance/playback_commands/Managed.cs` | Reference retained; reconcile native coverage |
 | `conformance/playback_commands/Shims.cs` | Reference retained; reconcile native coverage |
 | `conformance/stream_generation/Managed.cs` | Reference retained; reconcile native coverage |
 | `conformance/stream_generation/Shims.cs` | Reference retained; reconcile native coverage |
-| `validation/ValidationBuildData.cs` | Reference retained; reconcile native coverage |
+| `validation/ValidationBuildData.cs` | R95 source test port/reconciled; validation/native_build_data.h isolated exact validation identity and native/tests/managed_service_reference_tests.cpp identity assertions; not included by normal service |
 
 ## R40 source continuation
 
@@ -697,3 +697,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Expanded native QuickLZ corpus from 36 to 68 length/mode combinations matching managed synthetic inputs. Native roundtrip does not replace independent cross-language byte parity. Reconciled existing command-filter, decoder pool and crypto/receive boundary source assertions as partial only.
 - Registered new tests under existing Linux/crypto source target guard; no process, filesystem fixture, test or build executed during migration.
 - Inventory: 392 reference paths; 374 mapped/reconciled (95.41%), 18 unmapped. R94 maps 2 source test ports and 5 partial paths; cumulative R63-R94 117 source-complete standalone/reconciled and 120 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained. Test source coverage is not execution evidence.
+
+### R95 — Native runtime, storage, media, message and conformance fixtures
+
+- Added actual source fixtures for native runtime/validation identity, read-only native document probe, durable replacement failure and linked plugin publication/revocation, header-only web policy, typed message decoding and deterministic YouTube selection. Native replacement boundaries are not CLR/LiteDB/Kestrel compatibility claims.
+- Expanded native voice mix tests to exercise the receive owner and captured connection binding (including replay, expiry and retirement). Extended PCM merge ABI tests to exercise the actual passive merge pipe using all six managed scenario shapes with independent scalar expectations and canaries; native span-offset behavior is intentional. Reconciled existing audio timing and PCM mixdown conformance drivers without execution.
+- Inventory: 392 reference paths; 386 mapped/reconciled (98.47%), 6 unmapped. R95 maps 4 source test ports/reconciliations and 8 partial paths; cumulative R63-R95 121 source-complete standalone/reconciled and 128 partial, earlier 137 mixed. No build, test execution, runner dispatch, merge or release; C# sources retained.

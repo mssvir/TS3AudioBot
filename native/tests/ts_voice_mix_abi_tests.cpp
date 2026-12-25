@@ -1,5 +1,6 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_voice_mix_abi.h"
+#include "mssv/native_voice_receive_owner.h"
 #include "mssv/opus_stream.h"
 #include <algorithm>
 #include <array>
@@ -101,10 +102,49 @@ void pressure()
     require(mssv_voice_mix_remove(s.get(),1,2)==0,"remove second");
     require(mssv_voice_mix_pull(s.get(),1,out.data(),out.size(),&n)==0&&n==28672,"single remainder");
 }
+void owner_boundary(){
+    using namespace mssv::ts;
+    using A=VoiceReceiveAdmission::Result;
+    using P=VoicePacketProtection;
+    VoicePeer peer{};peer.address[0]=127;peer.address[3]=1;peer.port=12401;
+    auto wrong=peer;++wrong.port;
+    auto p=payload(7,5,packet(2));
+    auto owner=std::make_shared<NativeVoiceReceiveOwner>(50,4);
+    ConnectionVoiceBinding first(1,peer);
+    require(first.attach(owner,0),"first binding");
+    require(first.receive(peer,P::authenticated,false,{1,0},p,0).admission==A::unknown_sender&&owner->count(1).size==0,"unknown never allocates");
+    require(owner->add_sender(1,7,0),"admit sender");
+    require(first.receive(peer,P::cleartext,false,{2,0},p,0).admission==A::unauthenticated,"cleartext rejected");
+    require(first.receive(wrong,P::authenticated,false,{2,0},p,0).admission==A::endpoint,"wrong endpoint");
+    auto accepted=first.receive(peer,P::authenticated,false,{2,0},p,0);
+    require(accepted.admission==A::accepted&&accepted.native_status==MSSV_VOICE_MIX_QUEUED&&owner->count(1).size==1,"authorized decode");
+    require(first.sender_left(7)&&owner->count(1).size==0,"departure");
+    std::array<std::uint8_t,3840> out{};
+    require(owner->pull(1,out).size==0,"retired PCM");
+    first.close();require(!first.attach(owner,0),"single use");
+    ConnectionVoiceBinding second(2,peer);require(second.attach(owner,0)&&owner->add_sender(2,7,0),"replacement");
+    require(first.receive(peer,P::authenticated,false,{3,0},p,0).admission==A::stale&&!first.sender_left(7),"stale binding");
+    require(owner->pull(1,out).status==MSSV_VOICE_MIX_STALE&&owner->pull(2,out).size==0,"epoch isolation");
+    require(second.receive(peer,P::authenticated,false,{1,0},p,0).native_status==MSSV_VOICE_MIX_QUEUED,"replacement PCM");
+    second.close();require(owner->count(2).status==MSSV_VOICE_MIX_STALE,"close");
+    NativeVoiceReceiveOwner pressure(100,12);require(pressure.begin(1,peer,0)&&pressure.add_sender(1,7,0),"pressure begin");
+    for(std::uint16_t id=1;id<=10;++id){
+        auto r=pressure.push(1,peer,P::authenticated,false,{id,0},p,0);
+        require(r.admission==A::accepted&&r.native_status==(id<=8?MSSV_VOICE_MIX_QUEUED:id==9?MSSV_VOICE_MIX_PARTIAL:MSSV_VOICE_MIX_OVERFLOW),"pressure results");
+    }
+    std::array<std::uint8_t,32768> full{};
+    require(pressure.pull(1,full).size==full.size(),"full drain");
+    require(pressure.push(1,peer,P::authenticated,false,{10,0},p,1).admission==A::replay,"overflow replay");
+    require(pressure.expire(1,10,10).size==1&&pressure.count(1).size==0,"idle codec expiry");
+    require(pressure.push(1,peer,P::authenticated,false,{11,0},p,10).native_status==MSSV_VOICE_MIX_QUEUED,"new codec");
+    require(pressure.close(1),"pressure close");
+}
+
 }
 int main()
 {
     try{
+        owner_boundary();
         bounds();std::cout<<"VOICE_MIX_ABI_PASS bounds\n";
         mixed();std::cout<<"VOICE_MIX_ABI_PASS stereo-parity\n";
         retirement();std::cout<<"VOICE_MIX_ABI_PASS retirement\n";
