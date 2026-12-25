@@ -6,6 +6,7 @@
 #include "mssv/ts_command_results.h"
 #include <limits>
 #include <functional>
+#include <openssl/crypto.h>
 namespace mssv::ts {
 class NativeQueryProtocol {
 public:
@@ -21,7 +22,7 @@ private:
     bool running_=false;
     void finish(CommandResult<std::string> result){
         if(token_)completion_.emplace(Completion{token_,std::move(result)});
-        token_=deadline_=0;output_.clear();body_.clear();written_=0;
+        token_=deadline_=0;if(!output_.empty())OPENSSL_cleanse(output_.data(),output_.size());output_.clear();body_.clear();written_=0;
     }
     bool fail(NativeCommandFailure error){
         state_=State::failed;input_.clear();finish(CommandResult<std::string>::failure(std::move(error)));return false;
@@ -41,7 +42,7 @@ private:
             if(notify)notify(NativeNotification{classified.notification,std::move(*rows)});
             return true;
         }
-        if(classified.kind==IncomingCommandKind::unknown_notification)return true;
+        if(classified.kind==IncomingCommandKind::unknown_notification)return text.starts_with("notify");
         if(!token_||written_!=output_.size())return false;
         if(classified.kind==IncomingCommandKind::command_error){
             auto error=parse_command_error(text);if(!error)return false;
@@ -55,6 +56,10 @@ private:
     }
     bool observe(std::uint64_t now)noexcept{if(now<last_)return false;last_=now;return true;}
 public:
+    ~NativeQueryProtocol(){if(!output_.empty())OPENSSL_cleanse(output_.data(),output_.size());}
+    NativeQueryProtocol()=default;
+    NativeQueryProtocol(const NativeQueryProtocol&)=delete;
+    NativeQueryProtocol& operator=(const NativeQueryProtocol&)=delete;
     State state()const noexcept{return state_;}
     bool begin(std::uint64_t epoch,std::uint64_t now){
         if(running_||state_!=State::closed||!epoch||epoch<=epoch_||completion_||!observe(now))return false;

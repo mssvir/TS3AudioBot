@@ -43,6 +43,9 @@ public:
     ~OwnedConnection() noexcept {clear_clientinit();}
     OwnedConnection(const OwnedConnection&)=delete;
     OwnedConnection& operator=(const OwnedConnection&)=delete;
+    // Optional diagnostics, bound only before transport admission. Recorder
+    // must outlive the connection and remain owner-serialized.
+    [[nodiscard]] bool set_network_stats(NetworkStats* stats)noexcept{return driver_.set_network_stats(stats);}
     [[nodiscard]] std::uint64_t attempt() const noexcept {return driver_.attempt();}
     [[nodiscard]] bool ready() const noexcept {return driver_.ready();}
     [[nodiscard]] BootstrapDiagnostic bootstrap_diagnostic() const noexcept {return driver_.bootstrap_diagnostic();}

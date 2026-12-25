@@ -26,7 +26,8 @@ public:
         if(dispatching_||!supported(kind))return false;return handlers_.emplace(kind,std::move(h)).second;
     }
     bool dispatch(const NativeNotification& n,std::uint64_t epoch,book::BookProjection* book=nullptr){
-        if(dispatching_||!supported(n.kind)||n.rows.size()>4096)return false;
+        if(dispatching_||!supported(n.kind)||n.kind==NotificationKind::Unknown||n.kind==NotificationKind::CommandError||n.rows.size()>4096)return false;
+        for(auto& row:n.rows)if(!row.schema||messages::find_schema(row.schema->name)!=row.schema||!row.schema->notification)return false;
         dispatching_=true;struct Reset{bool& flag;~Reset(){flag=false;}} reset{dispatching_};
         auto i=handlers_.find(n.kind);
         try{
