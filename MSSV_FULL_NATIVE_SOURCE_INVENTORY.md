@@ -117,7 +117,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/NativeSessionLibrary.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeVoiceMix.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/PlayInfo.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/PlayInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Audio/PlayInfoEventArgs.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/PlayManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/PlaybackSourceSlot.cs` | Reference retained; reconcile native coverage |
@@ -217,12 +217,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Localization/LocalizationManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Localization/strings.Designer.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/MainCommands.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/LoopMode.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Playlists/LoopMode.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/Parser/JspfContent.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/Playlist.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/PlaylistApiExtensions.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/PlaylistIO.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/PlaylistItem.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Playlists/Playlist.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
+| `TS3AudioBot/Playlists/PlaylistApiExtensions.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
+| `TS3AudioBot/Playlists/PlaylistIO.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
+| `TS3AudioBot/Playlists/PlaylistItem.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/PlaylistManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Playlists/Shuffle/IShuffleAlgorithm.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Playlists/Shuffle/LinearFeedbackShiftRegister.cs` | Reference retained; reconcile native coverage |
@@ -238,10 +238,10 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Plugins/PluginStatus.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Properties.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Properties/InternalsVisibleTo.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/AudioResource.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/AudioResource.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/ResourceFactories/AudioTags/AudioTagReader.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/AudioTags/BinaryReaderBigEndianExtensions.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/AudioTags/M3uReader.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/AudioTags/M3uReader.cs` | Native incremental M3U/HLS metadata reader added (source-only; URI validator integration pending) |
 | `TS3AudioBot/ResourceFactories/BandcampResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/IPlaylistResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/IResolver.cs` | Reference retained; reconcile native coverage |
@@ -250,10 +250,10 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/IThumbnailResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/MatchCertainty.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/MediaResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/PlayResource.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/PlayResource.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/ResourceFactories/ResolveContext.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/ResourceResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/SongInfo.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/SongInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/ResourceFactories/SoundcloudResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/TwitchResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/Youtube/Json.cs` | Reference retained; reconcile native coverage |
@@ -302,8 +302,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Web/Api/TimeSpanConverter.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/Api/WebApi.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/Model/CurrentSongInfo.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Model/PlaylistInfo.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Web/Model/PlaylistItemGetData.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/Model/PlaylistInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
+| `TS3AudioBot/Web/Model/PlaylistItemGetData.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Web/Model/QueueInfo.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/WebServer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Audio/AudioInterfaces.cs` | Reference retained; reconcile native coverage |
@@ -408,3 +408,7 @@ Native command filtering/group selection and generic LRU/timed caches added. Exa
 ## R41 source continuation
 
 Typed C++ rights declaration compiler links scope-aware group resolution, cycle rejection, normalized wildcard rule masks and inherited/sibling evaluation in the R38 NativeRightsTree. It rejects ambiguous namespace wildcard expansion, malformed/unknown rights, group wildcards and conflicting group declarations rather than broadening permissions or silently discarding denies. These are explicit conservative deviations requiring compatibility review. The strict TOML parser, trusted matcher context and daemon integration remain open. No execution or release. The cache fixture now explicitly links Threads.
+
+## R42 source-only continuation
+
+Owner instruction: no test execution, compilation, benchmarking or runner dispatch during conversion. Native resource and playback metadata values, bounded playlist editing, playlist API data and incremental M3U reader added; source only. UTF-16 fields preserve managed indices, except title truncation avoids a dangling high surrogate. File cleanup delegates to a trusted scratch owner; M3U handles fragmented input and BOM explicitly, enforces finite limits and delegates URI validation. Persistence, JSON codec, live owner wiring and compatibility remain incomplete. No tests added or executed in this tranche.
