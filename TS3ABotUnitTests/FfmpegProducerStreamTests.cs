@@ -259,48 +259,57 @@ namespace TS3ABotUnitTests
 
 		private async Task SupersededIcyHeadersCancelTransportBeforeServerRelease(bool replace)
 		{
+			// Kestrel's RequestAborted is not guaranteed to observe a disconnected
+			// peer while the handler is neither reading nor writing. Observe the
+			// actual HTTP/1.1 TCP transport instead, before any response exists.
 			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-			var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-			var aborted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-			var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+			listener.Start(1);
 			int starts = 0;
-			using var host = WebServer.CreateListenerBuilder(new[] { "http://127.0.0.1" }, 0)
-				.Configure(app => app.Run(async ctx =>
-				{
-					using var registration = ctx.RequestAborted.Register(() => aborted.TrySetResult(true));
-					requested.TrySetResult(true);
-					try { await release.Task.WaitAsync(ctx.RequestAborted); }
-					catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { }
-				})).Build();
 			try
 			{
-				await host.StartAsync(timeout.Token);
-				var addresses = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
-				var uri = new Uri(addresses.Addresses.Single());
-				Assert.AreEqual("127.0.0.1", uri.Host);
+				var endpoint = (System.Net.IPEndPoint)listener.LocalEndpoint;
 				using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () =>
 				{
 					Interlocked.Increment(ref starts);
 					return new FixtureProcess();
 				});
-				var pending = producer.StartForPlayer(uri.AbsoluteUri, null, true);
-				await requested.Task.WaitAsync(timeout.Token);
+				var pending = producer.StartForPlayer("http://127.0.0.1:" + endpoint.Port + "/icy", null, true);
+				using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+				using var stream = client.GetStream();
+				var buffer = new byte[512];
+				using var headers = new MemoryStream();
+				string request;
+				do
+				{
+					int n = await stream.ReadAsync(buffer, 0, buffer.Length, timeout.Token);
+					Assert.Greater(n, 0, "peer disconnected before sending request headers");
+					headers.Write(buffer, 0, n);
+					Assert.LessOrEqual(headers.Length, 16384);
+					request = Encoding.ASCII.GetString(headers.ToArray());
+				} while (!request.Contains("\r\n\r\n"));
+				StringAssert.Contains("GET /icy HTTP/1.1", request);
+				StringAssert.Contains("icy-metadata: 1", request.ToLowerInvariant());
 				if (replace) Assert.IsTrue((await producer.StartForPlayer("synthetic", null, false)).Ok);
 				else producer.AudioStop();
 				using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
 				Assert.IsFalse((await pending.WaitAsync(deadline.Token)).Ok);
-				await aborted.Task.WaitAsync(deadline.Token);
-				Assert.IsFalse(release.Task.IsCompleted, "server must not release headers to finish cancellation");
+				try
+				{
+					Assert.AreEqual(0, await stream.ReadAsync(buffer, 0, buffer.Length, deadline.Token),
+						"canceled request must close its actual TCP connection before response");
+				}
+				catch (IOException ex) when (ex.InnerException is System.Net.Sockets.SocketException socket &&
+					(socket.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionReset ||
+					 socket.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionAborted))
+				{
+					// The peer may terminate by reset rather than orderly EOF.
+				}
 				Assert.AreEqual(replace ? 1 : 0, Volatile.Read(ref starts));
 				if (replace) Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
 				else Assert.IsNull(producer.Position);
 			}
-			finally
-			{
-				release.TrySetResult(true);
-				using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-				await host.StopAsync(stop.Token);
-			}
+			finally { listener.Stop(); }
 		}
 
 		[Test]
