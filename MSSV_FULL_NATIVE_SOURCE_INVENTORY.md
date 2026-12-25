@@ -197,13 +197,13 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseLevel.cs` | R63 source implementation complete; native_diagnostics.h; execution/parity pending |
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseMessage.cs` | R63 source implementation complete; native_diagnostics.h JSON fields; core diagnostics owner and parity pending |
 | `TS3AudioBot/Helper/IJsonConfig.cs` | R71 source implementation complete; native_json_config.h explicit JSON config interface, string mode, bounded parse and serialization; compact instead of indented |
-| `TS3AudioBot/Helper/ImageUtil.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/ImageUtil.cs` | R80 partial; native_image_util.h MagickWand raster image decode, bounded dimensions/frames, resize, JPEG/GIF encoding; trusted policy initialization, dependency, stream and owner wiring pending |
 | `TS3AudioBot/Helper/Interactive.cs` | R73 partial; native_interactive.h bounded synchronous CLI prompts and EOF cancellation; async setup orchestration pending |
 | `TS3AudioBot/Helper/LimitStream.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TS3AudioBot/Helper/TextUtil.cs` | R75 partial; native_text_util.h answer, BB URL and quotes, unbiased random token and bounded simple/digital/XML duration parsing; .NET Unicode and extreme duration parity pending |
 | `TS3AudioBot/Helper/TomlTools.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Helper/Util.cs` | R75 partial; native_util.h byte formatting, reversible seed mapping, filename check, successful-result selection and dictionary/value helpers; JSONPath, embedded resources and task/log integration pending |
-| `TS3AudioBot/Helper/WebWrapper.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/WebWrapper.cs` | R80 partial; native_web_wrapper.h bounded libcurl worker transport with deadline, cancellation, approved address pin, redirect re-admission, TLS verification and JSON result; streaming, full managed parity, dependency and owner wiring pending |
 | `TS3AudioBot/History/AudioLogEntry.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/HistoryManager.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/HistorySaveData.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
@@ -289,7 +289,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Sessions/TokenManager.cs` | R75 partial; native_token_manager.h facade reuses native_token_store.h, token_expiry.h and UTC clock for durable issuance/lookup/revocation; DB conversion and expiry maintenance/live wiring pending |
 | `TS3AudioBot/Sessions/UserSession.cs` | R67 partial; native_user_sessions.h bounded typed association and synchronous response callback; asynchronous service response wiring pending |
 | `TS3AudioBot/Setup.cs` | R76 partial; native_setup_options.h managed CLI option parsing, exit codes and early-exit mode selection; daemon entrypoint, preflights and actual probe output wiring pending |
-| `TS3AudioBot/Ts3Client.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Ts3Client.cs` | R80 partial; native_ts_client_view.h epoch-scoped complete client snapshots, presence/reconnect channel, loopback rejection, escaped message/name/badges/description/kick/move/query command builders; identity, permissions setup, upload and live command execution pending |
 | `TS3AudioBot/Upgrader.cs` | R77 source implementation complete; native_db_store.h core version 0-to-1 upgrade with durable metadata write and explicit unsupported-version outcome; startup wiring pending |
 | `TS3AudioBot/Web/Api/ApiCall.cs` | R75 partial; native_api_stream.h trusted-principal call metadata and anonymous factory; plaintext token intentionally not retained, typed URI/IP and live routing pending |
 | `TS3AudioBot/Web/Api/DataStream.cs` | R75 partial; native_api_stream.h bounded owner-polled producer/sink with backpressure, EOF, cancellation and no text projection; HTTP response header and asynchronous adapter wiring pending |
@@ -305,7 +305,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Web/Model/PlaylistInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Web/Model/PlaylistItemGetData.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Web/Model/QueueInfo.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
-| `TS3AudioBot/Web/WebServer.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Web/WebServer.cs` | R80 partial; native_web_server.h API/UI enable policy, listener configuration model, web folder resolution and bounded no-follow static file reader; public listener, CORS and live routing pending |
 | `TSLib/Audio/AudioInterfaces.cs` | R64 source implementation complete; native_audio_pipes.h native graph interfaces and sample model; caller wiring pending |
 | `TSLib/Audio/AudioMeta.cs` | R64 source implementation complete; native_audio_pipes.h synchronous metadata views; caller wiring pending |
 | `TSLib/Audio/AudioPacketReader.cs` | R64 source implementation complete; native_audio_pipes.h reuses ts_voice_payload.h parser; strict codec validation and caller wiring pending |
@@ -599,3 +599,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added trusted-transport-only API command execution with Basic authentication, AST value decoding after parsing, bounded complexity and explicit rights checks. No listener, streaming or live command context wiring. Added AST dispatch entry to avoid reparsing decoded values as command syntax. Native scalar JSON response only.
 - Reconciled two identical C# assembly visibility attributes as managed-only metadata, not newly ported runtime implementations. Native access policy recorded separately.
 - Inventory: 392 reference paths; 269 mapped/reconciled (68.62%), 123 unmapped. R79 covers 5 partial paths plus 2 managed-only metadata reconciliations; cumulative R63-R79 82 source-complete standalone/reconciled and 50 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R80 — Remaining bot-facing source paths
+
+- Added epoch-scoped bot client snapshot and presence policy with escaped TS command construction, native web enable/bind planning and bounded directory-relative static serving. No permission grants, socket listener or runtime routing was invoked. Existing transport/lifecycle stays sole owner.
+- Added optional libcurl worker request adapter with explicitly approved numeric address per hop, TLS certificate verification, response caps, cancellation and redirect restrictions (GET only; no HTTPS downgrade or forwarded arbitrary credentials). Added optional MagickWand raster resize and JPEG/GIF encoding, requiring independently admitted installed policy and startup resource limits. Both dependencies and owner integration remain unqualified; no network/image operation performed.
+- Inventory: 392 reference paths; 273 mapped/reconciled (69.64%), 119 unmapped. R80 maps 4 partial paths; cumulative R63-R80 82 source-complete standalone/reconciled and 54 partial, earlier 137 mixed. All TS3AudioBot reference paths now have a mapping or explicit managed-only reconciliation; this is NOT complete migration or parity. No build, test, runner dispatch, merge or release; C# sources retained.
