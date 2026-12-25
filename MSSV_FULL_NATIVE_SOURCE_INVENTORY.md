@@ -336,7 +336,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/ConnectionData.cs` | R81 source implementation complete standalone; ts_connection_data.h owning full/basic connection values, identity and signed-version fields, default values, SHA1/base64 protocol password and clientinit projection; Linux admission only |
 | `TSLib/DisconnectEventArgs.cs` | R71 source implementation complete; ts_command_results.h typed reason and optional owned error |
 | `TSLib/EventDispatcher.cs` | R71 partial; native_event_dispatch.h bounded FIFO and owner-driven dispatch; live connection executor wiring pending |
-| `TSLib/Full/Book/Book.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/Book/Book.cs` | R82 partial; ts_book_projection.h epoch-scoped server/channel/client/group metadata, self/current channel, ordering/subscription and group changes; graph validation and custom conversion parity pending |
 | `TSLib/Full/Book/SpecialTypes.cs` | R65 source implementation complete; ts_helper_values.h bounded typed book values; cache owner wiring pending |
 | `TSLib/Full/ConnectionVoiceBinding.cs` | R70 partial; native_voice_receive_owner.h single-use binding; native transport must expose trusted outer sequence and visibility events before attach |
 | `TSLib/Full/GenerationWindow.cs` | R70 source implementation complete; native_ring_queue.h generic checked window and existing ts_receive_window.h wire implementation |
@@ -350,9 +350,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Full/RingQueue.cs` | R70 source implementation complete; native_ring_queue.h growing generic owning queue and existing fixed command receive queue |
 | `TSLib/Full/TsCrypt.cs` | R81 partial; ts_crypto_helpers.h hash/signature helpers and protocol password plus existing ts_crypto.cpp, ts_identity.cpp, ts_init_state.cpp and ts_modern_key.cpp; full managed parity audit and handshake integration remain pending |
 | `TSLib/Full/TsFullClient.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/TsFullClient.gen.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Generated/Book.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Generated/M2B.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/TsFullClient.gen.cs` | R82 partial; ts_client_events.h generated full event set, batch/each callback sequence and Book updates; typed per-event hook integration pending |
+| `TSLib/Generated/Book.cs` | R82 source implementation complete standalone; ts_book_models.h generated typed C++ value fields, collections and optional nested records from all managed Book models; runtime projection separate |
+| `TSLib/Generated/M2B.cs` | R82 partial; ts_book_mappings.h generated direct field mappings and ts_book_projection.h event projection; custom limit/type/talk-power conversions and full typed projection pending |
 | `TSLib/Generated/Messages.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Generated/TsErrorCode.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Generated/TsPermission.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
@@ -376,7 +376,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Messages/ResponseDictionary.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Properties.cs` | R81 reconciled managed-only assembly metadata; existing friend/public API boundaries retained, no new public receive plugin API; native/NATIVE_ACCESS_POLICY.md |
 | `TSLib/Query/TsQueryClient.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Query/TsQueryClient.gen.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Query/TsQueryClient.gen.cs` | R82 source implementation complete standalone; ts_client_events.h generated query event set and ordered batch/each callbacks over decoded rows; live transport hookup pending |
 | `TSLib/Scheduler/DedicatedTaskScheduler.cs` | R81 partial; ts_owner_scheduler.h bounded cross-thread posting, owner-polled timer/task dispatch, cleanup admission; no per-bot thread, .NET async task/future equivalence and reactor wiring pending |
 | `TSLib/Scheduler/DispatcherHelper.cs` | R81 source implementation complete standalone; ts_owner_scheduler.h dispatcher title/log ID formatting |
 | `TSLib/Scheduler/TickWorker.cs` | R81 source implementation complete standalone; ts_owner_scheduler.h generation-safe positive-interval timer creation/enable/disable/update/removal and monotonic dispatch |
@@ -611,3 +611,8 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Ported owner-polled scheduler and generation-safe timers with bounded task posting and no dedicated bot thread; scheduler integration and managed async task equivalence remain pending. Added connection configuration ownership, protocol password hashing and clientinit field projection, native helper values, signed-version verification and owned packet model. Existing transport trust/retransmission and cryptographic activation gates remain unchanged.
 - Reviewed existing license parsing and mathematical key derivation against the managed source; counted this as reconciliation, not newly authored code. Native proof/time/pin admission and stricter bounds retained. Added pinned Linux library loader; no Windows discovery or unpinned fallback. Reconciled TSLib assembly visibility metadata without widening receive APIs.
 - Inventory: 392 reference paths; 283 mapped/reconciled (72.19%), 109 unmapped. R81 covers 4 standalone implementations, 4 partial paths, 1 prior native implementation reconciliation and 1 managed-only metadata reconciliation; cumulative R63-R81 88 source-complete standalone/reconciled and 58 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R82 — TSLib Book models and generated notification dispatch
+
+- Generated 11 native Book value records (214 fields), 176 direct M2B assignments, and event sets for 73 full-client and 14 query notifications from the retained C# files. Added an owner-local epoch-scoped Book projection with ordering, subscription, client/group and connection metadata, and batch/each event callbacks. Projection is not an authorization source. Custom limit/type/talk-power conversion, graph validation, typed projection and live hookup remain pending.
+- Inventory: 392 reference paths; 288 mapped/reconciled (73.47%), 104 unmapped. R82 covers 2 standalone implementations and 3 partial paths; cumulative R63-R82 90 source-complete standalone/reconciled and 61 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
