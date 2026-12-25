@@ -19,6 +19,13 @@ namespace TS3ABotUnitTests
 		[SetUp]
 		public void CreateScratchPath()
 		{
+			var expectedOffset = Environment.GetEnvironmentVariable("MSSV_TEST_TOKEN_UTC_OFFSET");
+			if (expectedOffset != null)
+			{
+				Assert.AreEqual(TimeSpan.FromHours(int.Parse(expectedOffset, System.Globalization.CultureInfo.InvariantCulture)),
+					TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow), "Test process must actually use the selected timezone");
+				TestContext.WriteLine("MSSV_TOKEN_LOCAL_UTC_OFFSET=" + TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow));
+			}
 			directory = Path.Combine(Path.GetTempPath(), "audiobot-token-contract-" + Guid.NewGuid().ToString("N"));
 			Directory.CreateDirectory(directory);
 			config = new ConfDb();
