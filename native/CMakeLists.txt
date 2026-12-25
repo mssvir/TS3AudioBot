@@ -408,7 +408,7 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
 endif()
 
 # Native application-domain migration boundaries (no service or network).
-foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permission_match playlist_shuffle bot_registry config_value stream_generation native_rights_tree native_command_parser native_command_filter native_cache)
+foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permission_match playlist_shuffle bot_registry config_value stream_generation native_rights_tree native_command_parser native_command_filter native_cache native_rights_compiler)
     add_executable(mssv_${domain_target}_tests tests/${domain_target}_tests.cpp)
     target_include_directories(mssv_${domain_target}_tests PRIVATE include)
     target_compile_features(mssv_${domain_target}_tests PRIVATE cxx_std_20)
@@ -420,6 +420,7 @@ foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permissio
     list(APPEND MSSV_TEST_TARGETS mssv_${domain_target}_tests)
     add_test(NAME mssv_${domain_target}_tests COMMAND mssv_${domain_target}_tests)
 endforeach()
+target_link_libraries(mssv_native_cache_tests PRIVATE Threads::Threads)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(mssv_native_utc_ticks_tests tests/native_utc_ticks_tests.cpp)

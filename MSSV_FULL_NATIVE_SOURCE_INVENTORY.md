@@ -278,10 +278,10 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Rights/Matchers/Matcher.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Rights/Matchers/PermCompare.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Rights/ParseContext.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/RightsDecl.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/RightsGroup.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/RightsManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Rights/RightsRule.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Rights/RightsDecl.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
+| `TS3AudioBot/Rights/RightsGroup.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
+| `TS3AudioBot/Rights/RightsManager.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
+| `TS3AudioBot/Rights/RightsRule.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Sessions/AnonymousSession.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Sessions/ApiToken.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Sessions/NativeTokenSnapshotExporter.cs` | Reference retained; reconcile native coverage |
@@ -404,3 +404,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 ## R40 source continuation
 
 Native command filtering/group selection and generic LRU/timed caches added. Exact UTF-16 comparison, ASCII IC3 and ASCII prefix behavior; Unicode fuzzy/culture parity remains open. Empty candidate set fails safely; no handler executes. Cache capacity and monotonic expiry are explicit design deviations; no cache is wired into the production path. Source fixtures registered in CMake, not executed. No runtime or deployment change.
+
+## R41 source continuation
+
+Typed C++ rights declaration compiler links scope-aware group resolution, cycle rejection, normalized wildcard rule masks and inherited/sibling evaluation in the R38 NativeRightsTree. It rejects ambiguous namespace wildcard expansion, malformed/unknown rights, group wildcards and conflicting group declarations rather than broadening permissions or silently discarding denies. These are explicit conservative deviations requiring compatibility review. The strict TOML parser, trusted matcher context and daemon integration remain open. No execution or release. The cache fixture now explicitly links Threads.
