@@ -33,11 +33,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/RankingSystem/Interfaces/IUserStatusUpdater.cs` | R85 source contract complete standalone; ranking_interfaces.h callback-based status update contract |
 | `Plugins/RankingSystem/LocalizationManager.cs` | R85 source implementation complete standalone; ranking_localization.h legacy missing-translation marker variant over shared data-only loader |
 | `Plugins/RankingSystem/Models/TSUser.cs` | R85 source implementation complete standalone; ranking_user.h all persistent model fields, managed tick representation and typed identifiers |
-| `Plugins/RankingSystem/Modules/OnboardingCommandModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/OnboardingModule.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Modules/OnboardingCommandModule.cs` | R91 partial; native/include/mssv/ranking_onboarding.h profile preference changes, safe restart/skip, staged credit transfer and authorized administrator credit; transactional commit, command registry binding, shop and personal channel lifecycle pending |
+| `Plugins/RankingSystem/OnboardingModule.cs` | R91 partial; native/include/mssv/ranking_onboarding.h staged six-step onboarding, language/answer validation, UID binding, rule consent and channel/member proposals; private messages, localization integration, persistence and correlated side effects pending |
 | `Plugins/RankingSystem/OnlineCounterModule.cs` | R86 partial; native/include/mssv/ranking_online_counter.h daily unique-user state, compatible JSON, reset-window and display; owner persistence, notification and scheduling pending |
-| `Plugins/RankingSystem/Ranking.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/RankingModule.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Ranking.cs` | R91 partial; native/include/mssv/ranking_legacy_cycle.h serialized five-task periodic state machine and authorized rank edit preparation; concrete module composition, timer/event binding, import and reset commands pending |
+| `Plugins/RankingSystem/RankingModule.cs` | R91 partial; native/include/mssv/ranking_legacy_cycle.h legacy rank user/export decoder with maximum-time deduplication and checked duration parsing, plus ranking_policy.h existing thresholds; old online update semantics, LiteDB data conversion and group execution pending |
 | `Plugins/RankingSystem/Services/ChannelManager.cs` | R86 partial; native/include/mssv/ranking_policy.h bounded snapshot channel count and kick candidates; async create/delete/existence and owner authorization pending |
 | `Plugins/RankingSystem/Services/CommandManager.cs` | R85 partial; ranking_commands.h normalized registry, staged module registration and trusted command dispatch; async module and live transport hookup pending |
 | `Plugins/RankingSystem/Services/LocalizationManager.cs` | R85 source implementation complete standalone; ranking_localization.h JSON pack/directory load, country-language map and English/key fallback |
@@ -670,3 +670,11 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added UID/DB-ID and epoch-bound group-list/mutation request preparation over NativeTsClientView and base requests. Explicit authorization and group allowlist are required; the hybrid response correlation needed by NativeFullClient remains unresolved. No IServerGroupManager implementation or actual sends claimed.
 - Added deterministic source checks and CMake registration; no execution.
 - Inventory: 392 reference paths; 332 mapped/reconciled (84.69%), 60 unmapped. R90 maps 4 partial paths; cumulative R63-R90 102 source-complete standalone/reconciled and 93 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R91 — Ranking orchestration, onboarding and legacy rank import
+
+- Added UID-bound staged onboarding, six setup steps, two-letter language normalization, localized answer comparison (ASCII case folding, exact non-ASCII), explicit rule consent, completion/member/channel proposals and safe profile changes. Refusing rules no longer advances or grants membership; restart clears stale completion/consent. No group or channel mutation or private message send.
+- Added staged credit transfer with finite positive amounts, no self transfer and exact float debit/credit equality; two-record atomic persistence with revision validation is still required. Administrator credit and legacy rank edits require explicit command authorization and the configured admin group. No unrestricted setstep or non-transactional credit transfer migrated as executable commands.
+- Added bounded legacy rank export decoder with UID deduplication retaining greatest time, checked invariant duration parsing and a five-task owner-local cycle with generation/sequence tickets, non-overlap, delay and stop invalidation. Existing thresholds reused. Live scheduler, service composition, LiteDB migration and command registration remain pending.
+- Added source-only deterministic checks and CMake registration. All Plugins reference paths now have a mapping; many are still partial, not native runtime parity.
+- Inventory: 392 reference paths; 336 mapped/reconciled (85.71%), 56 unmapped. R91 maps 4 partial paths; cumulative R63-R91 102 source-complete standalone/reconciled and 97 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
