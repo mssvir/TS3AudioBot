@@ -277,7 +277,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Rights/Matchers/MatchVisibility.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
 | `TS3AudioBot/Rights/Matchers/Matcher.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
 | `TS3AudioBot/Rights/Matchers/PermCompare.cs` | Native typed matcher/context counterpart (source-only; TOML parsing, transport identity/permission collection pending) |
-| `TS3AudioBot/Rights/ParseContext.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Rights/ParseContext.cs` | Native owned rights policy parsing/compile and required data discovery (source-only; diagnostics and service wiring pending) |
 | `TS3AudioBot/Rights/RightsDecl.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Rights/RightsGroup.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Rights/RightsManager.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
@@ -472,3 +472,7 @@ Native color optimization, text modifiers, BBCode nesting, indexed format argume
 ## R57 source-only continuation
 
 Native TOML subset parser covers ordinary/quoted/dotted keys, tables, arrays of tables, inline tables, multiline arrays, comments, escaped and literal single-line strings, booleans and decimal numbers. Config flattening follows the admitted schema, including alias tables; unknown nonempty fields rejected. Unsupported TOML date/time, multiline strings, other numeric bases, exact table-declaration restrictions, and comment-preserving writes remain open. No build/test/runner dispatch.
+
+## R58 source-only continuation
+
+Native rights policy connects R57 TOML tree, R41 compiler and R45 matcher evaluation. Parses add/deny/include, nested rules/groups, all matcher families, strict typed permission expressions and visibility, with injected IP and permission-name mapping. The policy owns all borrowed strings, computes required TS context fields and fails closed on unknown keys and absent provenance. No default-policy generation, reload owner, registered command integration or live rights claims. No build/test/runner dispatch.
