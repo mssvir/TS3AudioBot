@@ -159,7 +159,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/Commands/RootCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/ExecutionInformation.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/ICommandBag.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/StaticList.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/StaticList.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TS3AudioBot/CommandSystem/Text/AppliedTextMod.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Text/Color.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Text/LongTextBehaviour.cs` | Reference retained; reconcile native coverage |
@@ -181,13 +181,13 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Config/ConfigValue.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Core.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/DbStore.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/BasicInjector.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/ChainedInjector.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/DependencyBuilder.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/IInjector.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/InjectorExtensions.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/Module.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Dependency/NullInjector.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Dependency/BasicInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
+| `TS3AudioBot/Dependency/ChainedInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
+| `TS3AudioBot/Dependency/DependencyBuilder.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
+| `TS3AudioBot/Dependency/IInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
+| `TS3AudioBot/Dependency/InjectorExtensions.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
+| `TS3AudioBot/Dependency/Module.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
+| `TS3AudioBot/Dependency/NullInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
 | `TS3AudioBot/Environment/Stats.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Environment/SystemData.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Environment/SystemMonitor.cs` | Reference retained; reconcile native coverage |
@@ -199,7 +199,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/IJsonConfig.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/ImageUtil.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/Interactive.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/LimitStream.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/LimitStream.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TS3AudioBot/Helper/TextUtil.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/TomlTools.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Helper/Util.cs` | Reference retained; reconcile native coverage |
@@ -364,8 +364,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Helper/MissingEnumCaseException.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/NativeLibraryLoader.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/R.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/SpanExtensions.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/SpanSplitter.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/SpanExtensions.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
+| `TSLib/Helper/SpanSplitter.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TSLib/Helper/Tools.cs` | Reference retained; reconcile native coverage |
 | `TSLib/LazyNotification.cs` | Reference retained; reconcile native coverage |
 | `TSLib/MessageProcessor.cs` | Reference retained; reconcile native coverage |
@@ -460,3 +460,7 @@ Native bounded JSON parser/writer supports strict UTF-8/UTF-16 conversion, Unico
 ## R54 source-only continuation
 
 Native playlist version-3 codec with resource JSON field names, legacy percent-decoded rs rows, UTF-8 conversion and bounded parse/write. Queue manager combines existing LFSR/cursor logic with loop and manual navigation. Three shuffle references reconciled against existing C++ rather than counted as new ports. Named playlist file ownership, persistence, random-seed ownership, listed shuffle and exact error behavior remain pending. No build/test/runner dispatch.
+
+## R55 source-only continuation
+
+Native typed dependency registry, parent scopes, hidden parent modules, null registry and explicit dependency graph construction with staged publication. Native span splitting/trimming/slicing/copying and bounded IO budget helpers added. Reflection is intentionally replaced by explicit factories; property injection, service-specific startup and callers remain open. No build/test/runner dispatch.
