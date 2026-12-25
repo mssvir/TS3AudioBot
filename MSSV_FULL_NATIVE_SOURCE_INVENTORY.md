@@ -170,15 +170,15 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/Text/TextModHelper.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CompatibilityProbe.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Config/Config.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/ConfigArray.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/ConfigDynamicTable.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/ConfigEnumerable.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigArray.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
+| `TS3AudioBot/Config/ConfigDynamicTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
+| `TS3AudioBot/Config/ConfigEnumerable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigHelper.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/ConfigPart.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigPart.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigStructs.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/ConfigTable.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigUpgrade2.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/ConfigValue.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigValue.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Core.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/DbStore.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Dependency/BasicInjector.cs` | Reference retained; reconcile native coverage |
@@ -201,7 +201,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/Interactive.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/LimitStream.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/TextUtil.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/TomlTools.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/TomlTools.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Helper/Util.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/WebWrapper.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/History/AudioLogEntry.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
@@ -444,3 +444,7 @@ Native Bandcamp, SoundCloud and Twitch provider orchestration, typed response mo
 ## R50 source-only continuation
 
 Native media provider implements local/remote resource selection, playlist/directory flow, MIME/extension selection, ICY metadata state, embedded artwork and fallback probing. It uses typed admitted backend interfaces rather than the legacy pathname prefix checks. Actual filesystem/HTTP probe, ID3 and PLS/WPL/ZPL parsing backends and service integration remain open; provider source code does not establish a working end-to-end media path yet. No build, test, runner dispatch or release.
+
+## R51 source-only continuation
+
+Native typed configuration tree, bounded path/wildcard/index selection, schema validation, scalar-to-array conversion, default/inherited/local values and atomic in-memory patch publication. Secret fields require an administrative file path and are omitted from ordinary snapshots. Existing config_value.h retained. Actual TOML/JSON decoding, dynamic alias creation, inherited change propagation and durable file operations remain open. No build, test, runner dispatch or release.
