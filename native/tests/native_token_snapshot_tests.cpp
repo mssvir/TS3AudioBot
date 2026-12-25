@@ -1,15 +1,17 @@
 #include "mssv/native_token_snapshot.h"
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 using namespace mssv::ts;
 namespace {
 struct Fixture {
-    std::array<char,64> path{};
+    std::string path;
     int fd=-1;
     explicit Fixture(std::string_view contents,mode_t mode=0600,bool writable=false){
-        constexpr std::string_view name="/tmp/mssv-token-snapshot-XXXXXX";
-        std::copy(name.begin(),name.end(),path.begin());
+        const auto* tmp=std::getenv("TMPDIR");
+        assert(tmp&&tmp[0]=='/');
+        path=std::string(tmp)+"/mssv-token-snapshot-XXXXXX";
         auto out=mkstemp(path.data());assert(out>=0);
         std::size_t offset=0;
         while(offset<contents.size()){
