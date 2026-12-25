@@ -173,7 +173,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Config/ConfigArray.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigDynamicTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigEnumerable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
-| `TS3AudioBot/Config/ConfigHelper.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigHelper.cs` | Native bounded TOML subset and JSON configuration tree adapter (source-only; full TOML and legacy conversion parity pending) |
 | `TS3AudioBot/Config/ConfigPart.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigStructs.cs` | Native root/bot schema and defaults (source-only; cross-field validators, full uint64, password hashing and time parsing pending) |
 | `TS3AudioBot/Config/ConfigTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
@@ -468,3 +468,7 @@ Native typed dependency registry, parent scopes, hidden parent modules, null reg
 ## R56 source-only continuation
 
 Native color optimization, text modifiers, BBCode nesting, indexed format arguments, UTF-8-aware message splitting and history token-budget formatting. Deliberate departures: close nested tags, reject malformed UTF-8/NUL, count actual escaped UTF-8 bytes and enforce limits even for short input; managed formatting and default history message localization remain open. No build/test/runner dispatch.
+
+## R57 source-only continuation
+
+Native TOML subset parser covers ordinary/quoted/dotted keys, tables, arrays of tables, inline tables, multiline arrays, comments, escaped and literal single-line strings, booleans and decimal numbers. Config flattening follows the admitted schema, including alias tables; unknown nonempty fields rejected. Unsupported TOML date/time, multiline strings, other numeric bases, exact table-declaration restrictions, and comment-preserving writes remain open. No build/test/runner dispatch.
