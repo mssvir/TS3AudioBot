@@ -10,18 +10,18 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | --- | --- |
 | `Plugins/AloneMode/Alone.cs` | R86 partial; native/include/mssv/ranking_policy.h numeric default-channel return decision; event subscription, WhoAmI and authorized move owner hookup pending |
 | `Plugins/AutoChannel/AutoChannelCreator.cs` | Reference retained; reconcile native coverage |
-| `Plugins/ChannelChecker/DeleteOldChannel.cs` | Reference retained; reconcile native coverage |
+| `Plugins/ChannelChecker/DeleteOldChannel.cs` | R87 partial; native/include/mssv/ranking_channel_visits.h visit/ignore JSON, bounded counting, paginated report and guarded marking proposals; durable storage, rights, complete observation evidence and live event/command integration pending |
 | `Plugins/Cryptoz/DisplayCrypto.cs` | Reference retained; reconcile native coverage |
 | `Plugins/ExternalAPI/ChatGPT.cs` | Reference retained; reconcile native coverage |
 | `Plugins/GameServer/Empyrion.cs` | Reference retained; reconcile native coverage |
-| `Plugins/Obsolete/AfkChecker/CheckAfk.cs` | Reference retained; reconcile native coverage |
+| `Plugins/Obsolete/AfkChecker/CheckAfk.cs` | R87 partial; native/include/mssv/ranking_moderation.h historic idle warning/move decisions with configured thresholds; polling, transport, notice/poke and cancellation hookup pending |
 | `Plugins/Obsolete/BetterYouTube/BetterYT.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/Controls/TSChannelCreator.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/Core/CoreModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/KBDB/DB.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/NewUserCheck/Welcome.cs` | Reference retained; reconcile native coverage |
-| `Plugins/OnlineCounter/OnlineCount.cs` | R86 partial; native/include/mssv/ranking_online_counter.h shared unique-user and statistics state; legacy moderation, geolocation, events, alternate reset schedule and persistence pending |
-| `Plugins/RankingSystem/AdminModule.cs` | Reference retained; reconcile native coverage |
+| `Plugins/OnlineCounter/OnlineCount.cs` | R86 partial; native/include/mssv/ranking_online_counter.h shared unique-user and statistics state; R87 shares native/include/mssv/ranking_moderation.h username/move/admin policies; Unicode case parity, geolocation, events, alternate reset schedule and persistence pending |
+| `Plugins/RankingSystem/AdminModule.cs` | R87 partial; native/include/mssv/ranking_moderation.h bounded username rules, monotonic move window, admin recipient and event-message policies; Unicode case parity, authorized actions and events pending |
 | `Plugins/RankingSystem/AfkModule.cs` | R86 partial; native/include/mssv/ranking_policy.h midpoint-even idle classification, exclusions, daily warning acknowledgment and group action planning; localization, authorized live submission and snapshot acquisition pending |
 | `Plugins/RankingSystem/Constants.cs` | R85 source implementation complete standalone; ranking_constants.h historical profile values, message templates and rank thresholds; disabled until explicit deployment configuration |
 | `Plugins/RankingSystem/Interfaces/IChannelManager.cs` | R85 source contract complete standalone; ranking_interfaces.h callback-based native channel service interface |
@@ -46,7 +46,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/RankingSystem/Services/UserStatusUpdater.cs` | R86 partial; native/include/mssv/ranking_policy.h staged online time/score, thresholds, levels, duration formatting, notices and rank-change planning; persistence, messages, onboarding and async orchestration pending |
 | `Plugins/RankingSystem/StatisticsModule.cs` | R86 partial; native/include/mssv/ranking_online_counter.h initial poll skip and bounded compatible JSON sample append; durable storage, timestamp provider and scheduling pending |
 | `Plugins/RankingSystem/TSUserRepository.cs` | R85 partial; ranking_user_repository.h native persistent typed user records and unique UID admission; legacy LiteDB import and migration pending |
-| `Plugins/Watchparty/Watch.cs` | Reference retained; reconcile native coverage |
+| `Plugins/Watchparty/Watch.cs` | R87 partial; native/include/mssv/native_watch_party.h JSON POST body and bounded validated response URL; approved HTTPS POST worker and authorized command registration pending |
 | `Plugins/whatIsPlaying/YouTube.cs` | Reference retained; reconcile native coverage |
 | `Plugins/whatIsPlaying/nowPlaying.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/ActualIcyDecoderTests.cs` | Reference retained; reconcile native coverage |
@@ -641,3 +641,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added shared online counter state with legacy UserIds/UserNames JSON, daily reset window and channel display, plus bounded statistics array append. Persistence must be committed by the owner; limits reject oversized state rather than discard records. Legacy OnlineCount moderation/geolocation not ported. No auto activation.
 - Corrected R85 invalid C++ float literal (0f to 0.0f). Added deterministic native source checks and CMake registration, not executed.
 - Inventory: 392 reference paths; 316 mapped/reconciled (80.61%), 76 unmapped. R86 maps 7 partial paths; cumulative R63-R86 101 source-complete standalone/reconciled and 78 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R87 — Legacy moderation, channel activity and WatchParty wire format
+
+- Added bounded shared username matching, three-move/five-second monotonic history and admin notification candidate selection; refuse all-matching wildcard and unsupported non-ASCII insensitive rules. Historic AFK move/warning policy remains opt-in, no command executed. OnlineCount can reuse the same moderation policies, not integrated.
+- Added channel visit and ignore JSON compatibility, saturating-reject count limits, paginated reports and UTF-16-safe marking proposals. Explicit observation-complete gate, protected parent, occupied-channel and repeated-mark safeguards are deliberate conservative deviations; no deletion, live rename, report send or bot move. Owner must prove scope and rights and revalidate current state.
+- Added WatchParty POST request/response formatting with fixed HTTPS origin and safe room segment; actual network POST and command hookup remain pending. Added source-only tests and CMake registration.
+- Inventory: 392 reference paths; 320 mapped/reconciled (81.63%), 72 unmapped. R87 maps 4 partial paths; cumulative R63-R87 101 source-complete standalone/reconciled and 82 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
