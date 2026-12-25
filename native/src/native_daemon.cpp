@@ -1,6 +1,8 @@
 // Licensed under the Open Software License v. 3.0.
 // Experimental local service with opt-in playback from trusted startup data.
 #include "mssv/native_service_poll.h"
+#include "mssv/native_token_snapshot.h"
+#include "mssv/native_utc_ticks.h"
 #include "mssv/native_bot_lifecycle.h"
 #include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
@@ -45,6 +47,8 @@ std::optional<std::size_t> read_startup_file(int fd,std::span<char> buffer) noex
 struct Credential {
     std::array<char,386> bytes{};
     std::string_view uid,token;
+    NativeTokenSnapshot<> snapshot;
+    bool snapshot_mode=false;
     bool read_templates=false;
     std::array<std::optional<BotRegistration>,bot_capacity> read_bots{};
     ~Credential(){OPENSSL_cleanse(bytes.data(),bytes.size());}
@@ -60,9 +64,27 @@ struct Credential {
         return api_auth_detail::valid_credential(uid,128)&&
             api_auth_detail::valid_credential(token,256);
     }
+    bool load_snapshot(int fd,int grant_fd) noexcept
+    {
+        // The snapshot establishes identity only. A different, explicit
+        // owner-private startup input selects the one read-only principal.
+        // Never derive a rights grant from the token rows themselves.
+        const auto length=read_startup_file(grant_fd,bytes);
+        if(!length)return false;
+        uid={bytes.data(),*length};
+        if(uid.ends_with('\n'))uid.remove_suffix(1);
+        if(!api_auth_detail::valid_credential(uid,128)||uid.find(':')!=uid.npos||
+            !snapshot.load_fd(fd))return false;
+        snapshot_mode=true;
+        return true;
+    }
     static std::optional<std::string_view> lookup(void* context,std::string_view uid) noexcept
     {
         const auto& c=*static_cast<const Credential*>(context);
+        if(c.snapshot_mode){
+            const auto now=mssv::utc_now_ticks();
+            return now?c.snapshot.active(uid,*now):std::nullopt;
+        }
         return uid==c.uid?std::optional<std::string_view>{c.token}:std::nullopt;
     }
     static bool right(void* context,const ApiPrincipal& principal,std::string_view command,
@@ -427,13 +449,19 @@ struct Autoplay {
     }
 };
 
-int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> autoplay_fds)
+int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::span<const int> autoplay_fds)
 {
-    Fd listener{listen_fd},secret{credential_fd},configuration{templates_fd};
+    Fd listener{listen_fd},secret{credential_fd},grant{read_uid_fd},configuration{templates_fd};
     std::array<Fd,bot_capacity> playback{};
     for(std::size_t i=0;i<autoplay_fds.size();++i)playback[i].value=autoplay_fds[i];
     Credential credentials;
-    if(!credentials.load(secret.value))return 2;
+    if(grant.value>=0){
+        if(!credentials.load_snapshot(secret.value,grant.value)){
+            std::fputs("Invalid local daemon token snapshot or read grant\n",stderr);
+            return 2;
+        }
+        (void)::close(grant.value);grant.value=-1;
+    }else if(!credentials.load(secret.value))return 2;
     (void)::close(secret.value);secret.value=-1;
     OfflineTemplates templates;
     if(configuration.value>=0){
@@ -523,15 +551,16 @@ int run(int listen_fd,int credential_fd,int templates_fd,std::span<const int> au
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
-        std::puts("Experimental local daemon: --listener-fd FD --credential-fd FD [--templates-fd FD] [--autoplay-fd FD]...");
+        std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD) [--templates-fd FD] [--autoplay-fd FD]...");
         return 0;
     }
-    int listener=-1,credential=-1,templates=-1;
+    int listener=-1,credential=-1,grant=-1,templates=-1;
     std::array<int,bot_capacity> autoplay{};
     std::size_t count=0;
-    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+1)||
+    const bool snapshot_mode=argc>=5&&std::string_view(argv[3])=="--token-snapshot-fd";
+    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+1+(snapshot_mode?1:0))||
         std::string_view(argv[1])!="--listener-fd"||
-        std::string_view(argv[3])!="--credential-fd"||
+        (!snapshot_mode&&std::string_view(argv[3])!="--credential-fd")||
         !parse_fd(argv[2],listener)||!parse_fd(argv[4],credential)||listener==credential){
         std::fputs("Invalid local daemon arguments\n",stderr);return 2;
     }
@@ -539,16 +568,20 @@ int main(int argc,char** argv)
         const std::string_view option=argv[i];
         int fd=-1;
         const auto configured=std::span{autoplay}.first(count);
-        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==templates||
+        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==grant||fd==templates||
             std::ranges::find(configured,fd)!=configured.end()){
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
         }
-        if(option=="--templates-fd"&&templates<0)templates=fd;
+        if(option=="--read-uid-fd"&&snapshot_mode&&grant<0)grant=fd;
+        else if(option=="--templates-fd"&&templates<0)templates=fd;
         else if(option=="--autoplay-fd"&&count<autoplay.size())autoplay[count++]=fd;
         else {
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
         }
     }
-    try{return run(listener,credential,templates,std::span{autoplay}.first(count));}
+    if(snapshot_mode&&grant<0){
+        std::fputs("Invalid local daemon arguments\n",stderr);return 2;
+    }
+    try{return run(listener,credential,grant,templates,std::span{autoplay}.first(count));}
     catch(...){std::fputs("Local daemon initialization failed\n",stderr);return 3;}
 }

@@ -366,6 +366,9 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
         add_test(NAME mssv_native_daemon_capacity COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_daemon_capacity_test.py $<TARGET_FILE:mssv_native_daemon>)
         set_tests_properties(mssv_native_daemon_capacity PROPERTIES TIMEOUT 20)
+        add_test(NAME mssv_native_daemon_token_auth COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_daemon_token_auth_test.py $<TARGET_FILE:mssv_native_daemon>)
+        set_tests_properties(mssv_native_daemon_token_auth PROPERTIES TIMEOUT 30)
     endif()
     add_executable(mssv_native_playback_client src/native_playback_client.cpp)
     target_link_libraries(mssv_native_playback_client PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
@@ -408,6 +411,17 @@ foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permissio
     list(APPEND MSSV_TEST_TARGETS mssv_${domain_target}_tests)
     add_test(NAME mssv_${domain_target}_tests COMMAND mssv_${domain_target}_tests)
 endforeach()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(mssv_native_utc_ticks_tests tests/native_utc_ticks_tests.cpp)
+    target_include_directories(mssv_native_utc_ticks_tests PRIVATE include)
+    target_compile_features(mssv_native_utc_ticks_tests PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(mssv_native_utc_ticks_tests PRIVATE -UNDEBUG)
+    endif()
+    list(APPEND MSSV_TEST_TARGETS mssv_native_utc_ticks_tests)
+    add_test(NAME mssv_native_utc_ticks_tests COMMAND mssv_native_utc_ticks_tests)
+endif()
 
 # Consolidated local read API boundary; no network listener or service deployment.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND MSSV_ENABLE_TS_CRYPTO)

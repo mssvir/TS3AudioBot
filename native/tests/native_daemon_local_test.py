@@ -33,7 +33,8 @@ def get(address, target, authorization=AUTH):
 
 
 @contextmanager
-def daemon(templates=None, mode=0o600, autoplay=None, decoder=None):
+def daemon(templates=None, mode=0o600, autoplay=None, decoder=None,
+           token_snapshot=None, read_uid=b"test\n", snapshot_mode=0o600):
     address = "\0mssv-daemon-fixture-" + str(os.getpid())
     with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(address)
@@ -41,13 +42,22 @@ def daemon(templates=None, mode=0o600, autoplay=None, decoder=None):
         listener.setblocking(False)
         filename = os.path.join(root, "fixture")
         with open(filename, "wb") as file:
-            file.write(b"test:token\n")
-        os.chmod(filename, 0o600)
+            file.write(b"test:token\n" if token_snapshot is None else token_snapshot)
+        os.chmod(filename, 0o600 if token_snapshot is None else snapshot_mode)
         with ExitStack() as stack:
             credential = stack.enter_context(open(filename, "rb"))
+            option = "--credential-fd" if token_snapshot is None else "--token-snapshot-fd"
             cmd = [sys.argv[1], "--listener-fd", str(listener.fileno()),
-                   "--credential-fd", str(credential.fileno())]
+                   option, str(credential.fileno())]
             fds = [listener.fileno(), credential.fileno()]
+            if token_snapshot is not None and read_uid is not None:
+                path = os.path.join(root, "grant")
+                with open(path, "wb") as file:
+                    file.write(read_uid)
+                os.chmod(path, 0o600)
+                file = stack.enter_context(open(path, "rb"))
+                fds.append(file.fileno())
+                cmd.extend(["--read-uid-fd", str(file.fileno())])
             if templates is not None:
                 path = os.path.join(root, "templates")
                 with open(path, "wb") as file:
