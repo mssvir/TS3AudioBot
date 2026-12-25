@@ -49,35 +49,35 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/Watchparty/Watch.cs` | R87 partial; native/include/mssv/native_watch_party.h JSON POST body and bounded validated response URL; approved HTTPS POST worker and authorized command registration pending |
 | `Plugins/whatIsPlaying/YouTube.cs` | R90 partial; native/include/mssv/native_legacy_media_plugins.h canonical YouTube ID, bounded metadata response, ISO duration and daily request counter; credentialed request scheduling and lifecycle pending |
 | `Plugins/whatIsPlaying/nowPlaying.cs` | R90 partial; native/include/mssv/native_legacy_media_plugins.h literal local MP3 lookup, paged list, random selection and safe track announcement; confined catalog integration, playback command/event binding and channel commander pending |
-| `TS3ABotUnitTests/ActualIcyDecoderTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/ActualIcyDecoderTests.cs` | R93 partial test coverage; native/tests/native_icy_decoder_input_tests.cpp actual ICY decoder, clean EOF packet count and truncation checks; exact managed WAVE PCM and cross-backend comparison pending |
 | `TS3ABotUnitTests/BackwardCompatibilityTests.cs` | R92 partial test coverage; native/tests/managed_resource_reference_tests.cpp old options omitted, provider callbacks and old/enhanced format selection; managed reflection/config schema and remaining compatibility cases pending |
 | `TS3ABotUnitTests/BotCommandTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/ColorGeneratorTests.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp seven style cases using intentional balanced native tags instead of legacy invalid nesting |
 | `TS3ABotUnitTests/CryptoReferenceTests.cs` | R92 source test port/reconciled; native/tests/ts_crypto_tests.cpp existing session_reference_vectors verified against all four managed independent key/nonce/signature/wire fixtures; no new execution |
 | `TS3ABotUnitTests/DecoderPipeFactoryTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegArgumentsTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegHlsArgumentsTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegHlsPlaybackTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegProcessFactoryTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegProducerStreamTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegProducerTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegResourceComparisonTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/FfmpegStartAdmissionGateTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/FfmpegArgumentsTests.cs` | R93 source test port/reconciled; native/tests/managed_ffmpeg_reference_tests.cpp exact URL argv, duplicated legacy seek placement and ICY stdin/stdout |
+| `TS3ABotUnitTests/FfmpegHlsArgumentsTests.cs` | R93 source test port/reconciled; native/tests/managed_ffmpeg_reference_tests.cpp all HLS flags, literal URL/cookie, seek placement and quoted/invalid options; native optional rejection |
+| `TS3ABotUnitTests/FfmpegHlsPlaybackTests.cs` | R93 partial test coverage; native/tests/native_hls_lifecycle_tests.cpp local HLS process/packet count, tail and completion; managed-vs-native exact PCM and pinned-runtime comparison pending |
+| `TS3ABotUnitTests/FfmpegProcessFactoryTests.cs` | R93 partial test coverage; native/tests/managed_ffmpeg_reference_tests.cpp session-limit validation and ffmpeg_process_integration_tests.cpp redirected PCM/descriptor coverage; managed backend fallback/reflection cases require native deployment-policy replacement |
+| `TS3ABotUnitTests/FfmpegProducerStreamTests.cs` | R93 partial test coverage; native/tests/managed_ffmpeg_reference_tests.cpp HLS EOF/reconnect policy; native_icy_decoder_input_tests.cpp fragmented metadata/truncation, ffmpeg_audio_pipeline_tests.cpp EOF/tail/backpressure; exact managed offsets, callback faults and HTTP cancellation races pending |
+| `TS3ABotUnitTests/FfmpegProducerTests.cs` | R93 partial test coverage; native/tests/process_supervision_tests.cpp and process_supervision_conformance_tests.cpp native errno classes; managed exception/message formatting not retained |
+| `TS3ABotUnitTests/FfmpegResourceComparisonTests.cs` | R93 partial test coverage; native/tests/ffmpeg_resource_baseline.cpp synthetic native fan-out, proc CPU/RSS/thread metrics; managed comparative workload and identical output-byte benchmark pending |
+| `TS3ABotUnitTests/FfmpegStartAdmissionGateTests.cs` | R93 source test port/reconciled; native/tests/process_supervision_tests.cpp existing fresh starts, 250 ms cooldown, one probe, bounded exponential backoff, success and non-resource failure cases |
 | `TS3ABotUnitTests/HistoryTests.cs` | R92 partial test coverage; native/tests/managed_resource_reference_tests.cpp active snapshot/order/dedup/delete tests replacing commented-out managed body; durable file/DB reopen remains unimplemented |
 | `TS3ABotUnitTests/IdentityReferenceTests.cs` | R92 source test port/reconciled; native/tests/ts_identity_tests.cpp existing scalar-one private/public/combined/official forms, UID, offset and all seven security scores; no new execution |
 | `TS3ABotUnitTests/ImageUtilTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/LicenseReferenceTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/LicenseReferenceTests.cs` | R93 partial test coverage; native/tests/ts_license_tests.cpp matching three-block structure, hashes, truncation and version fixture; independent Edwards derivation and challenge arithmetic require full reconciliation |
 | `TS3ABotUnitTests/M3uParserTests.cs` | R92 source test port/reconciled; native/tests/managed_resource_reference_tests.cpp all three original fixtures including Windows paths, byte fragmentation and withheld results |
-| `TS3ABotUnitTests/NativeFfmpegProcessTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/NativeFfmpegSessionTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/NativeFfmpegProcessTests.cs` | R93 partial test coverage; native/tests/process_supervisor_failure_injection_tests.cpp cleanup failure/stop escalation; ffmpeg_process_integration_tests.cpp cancellation cleanup; adapter-specific admission fence concurrency, duration and blocked read pending |
+| `TS3ABotUnitTests/NativeFfmpegSessionTests.cs` | R93 partial test coverage; native/tests/managed_ffmpeg_reference_tests.cpp all argv admission fixtures; ffmpeg_process_integration_tests.cpp real pipe transfer; specific duration/one-take/missing-executable ABI qualification pending |
 | `TS3ABotUnitTests/NativeOpusBoundaryBenchmark.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/NativeOpusParityTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/NativeOpusParityTests.cs` | R93 partial test coverage; native/tests/opus_stream_tests.cpp existing direct-libopus encoder/decoder reference, bitrate and pool cases; native_audio_pipeline_tests.cpp fragmented inputs/backpressure; managed wrapper and mapped-library identity checks pending |
 | `TS3ABotUnitTests/NativePcmParityTests.cs` | R92 partial test coverage; native/tests/pcm_processing_tests.cpp prior all-signed-sample gain vectors and new managed stereo sizes/canaries; pinned managed-vs-native ABI differential execution remains pending |
 | `TS3ABotUnitTests/NativeQuickLzParityTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/NativeRightsTreeReferenceTests.cs` | R92 partial test coverage; native/tests/native_rights_tree_tests.cpp existing resolved nested deny/sibling union and nonmatching ancestor cases; native_rights_compiler_tests.cpp compilation checks; end-to-end TOML UID/isapi OR matcher remains pending |
 | `TS3ABotUnitTests/NativeSessionLibraryTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/NativeTokenSnapshotExporterTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/NativeVoiceMixTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/NativeVoiceMixTests.cs` | R93 partial test coverage; native/tests/ts_voice_mix_abi_tests.cpp existing epoch, stereo decode, capacity/departure/expiry, partial/overflow tests; pinned managed wrapper differential remains pending |
 | `TS3ABotUnitTests/NativeVoiceReceiveOwnerTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/ProcessSupervisionConformanceTests.cs` | R92 source test port/reconciled; native/tests/process_supervision_conformance_tests.cpp existing shared TSV classification and gate policy fixture, cooldown/probe/success/non-resource paths; no new execution |
 | `TS3ABotUnitTests/ProductionCompatibilityTests.cs` | Reference retained; reconcile native coverage |
@@ -89,11 +89,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3ABotUnitTests/SpanSplitterLifetimeTests.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp borrowed slices, consecutive/trailing empty fields, lifetime and missing delimiter |
 | `TS3ABotUnitTests/TS3MessageParserTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/TextSplitterTests.cs` | R92 source test port/reconciled; native/tests/managed_utility_reference_tests.cpp original multilingual fixture, all budgets 4..8191, escaped token budget and exact join |
-| `TS3ABotUnitTests/TokenManagerDurabilityTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/TokenManagerDurabilityTests.cs` | R93 partial test coverage; native/tests/native_token_store_tests.cpp existing durable rotation/reopen, expiry, failure leaves old value, exclusive owner and revoke; exact managed LiteDB/timezone/concurrent rotation tests pending |
 | `TS3ABotUnitTests/UtilsTests.cs` | R92 partial test coverage; native/tests/managed_utility_reference_tests.cpp all 100000 seed roundtrips; cryptographic version catalog self-check pending |
 | `TS3ABotUnitTests/VoiceReceiveAdmissionTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/VoiceTransportBoundaryTests.cs` | Reference retained; reconcile native coverage |
-| `TS3ABotUnitTests/VoiceUdpLoopbackTests.cs` | Reference retained; reconcile native coverage |
+| `TS3ABotUnitTests/VoiceUdpLoopbackTests.cs` | R93 partial test coverage; native/tests/ts_udp_socket_tests.cpp existing real local selected-peer/wrong-endpoint filtering; ts_session_receive_tests.cpp authenticated receive window; combined encrypted voice socket fixture pending |
 | `TS3ABotUnitTests/WebListenerTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/WebRequestLimitTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/YoutubeIntegrationTests.cs` | Reference retained; reconcile native coverage |
@@ -684,3 +684,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Ported span lifetime, ring queue, three shuffle algorithms, seed roundtrips, all original text split budgets/fixture, seven color cases, three M3U fixtures and YouTube match/restore tests. Color output deliberately asserts balanced native tags; rejection status replaces managed exceptions. Added active snapshot history checks for a commented-out managed test and partial legacy YouTube compatibility checks. No external process, network or DB access in these new tests.
 - Expanded native PCM stereo tests to 1/960/65536 samples with byte-exact independent expectations and canaries; existing gain suite covers signed sample space. Cross-language pinned ABI comparison remains pending. Reconciled existing crypto and identity known-answer fixtures and shared process-supervision TSV; existing rights-tree resolved fixtures are partial (TOML matcher/OR path pending).
 - Inventory: 392 reference paths; 351 mapped/reconciled (89.54%), 41 unmapped. R92 maps 10 source test ports/reconciliations and 5 partial paths; cumulative R63-R92 112 source-complete standalone/reconciled and 102 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained. Test source coverage is not execution evidence.
+
+### R93 — FFmpeg arguments, admission and existing media/transport test reconciliation
+
+- Added exact legacy URL argv and HLS option/seek fixtures, all invalid argv cases, bounded session-limit cases and producer EOF/reconnect policy assertions. Reused the existing process-supervision gate suite (all five managed gate behaviors). No new process or transport implementation claimed.
+- Reconciled specific existing native tests for ICY/HLS lifecycles, fan-out metrics, cancellation and cleanup, license block parsing, Opus direct-reference comparison, voice mix, token store and UDP endpoint filtering. These are partial where managed differential, pinned-runtime, adapter or end-to-end assertions remain; existing native tests were inspected, not run. CMake registers the new source test target.
+- Inventory: 392 reference paths; 367 mapped/reconciled (93.62%), 25 unmapped. R93 maps 3 source test ports/reconciliations and 13 partial paths; cumulative R63-R93 115 source-complete standalone/reconciled and 115 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained. Test source coverage is not execution evidence.
