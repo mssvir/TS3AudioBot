@@ -55,7 +55,8 @@ public:
     }
     // Return a borrowed credential valid only until the next mutation.
     [[nodiscard]] std::optional<std::string_view> active(std::string_view uid,std::int64_t now)const noexcept {
-        return ready()?snapshot_.active(uid,now):std::nullopt;
+        // Refuse stale authentication after unexpected external replacement.
+        return ready()&&unchanged()?snapshot_.active(uid,now):std::nullopt;
     }
     [[nodiscard]] Result rotate(std::string_view uid,std::int64_t expiry,Issued& issued)noexcept {
         OPENSSL_cleanse(issued.data(),issued.size());

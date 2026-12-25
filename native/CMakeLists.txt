@@ -369,6 +369,15 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
         add_test(NAME mssv_native_daemon_token_auth COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_daemon_token_auth_test.py $<TARGET_FILE:mssv_native_daemon>)
         set_tests_properties(mssv_native_daemon_token_auth PROPERTIES TIMEOUT 30)
+        add_executable(mssv_native_token_store_transition tests/native_token_store_transition.cpp)
+        target_include_directories(mssv_native_token_store_transition PRIVATE include)
+        target_link_libraries(mssv_native_token_store_transition PRIVATE mssv_ts_crypto Threads::Threads)
+        target_compile_features(mssv_native_token_store_transition PRIVATE cxx_std_20)
+        list(APPEND MSSV_TEST_TARGETS mssv_native_token_store_transition)
+        add_test(NAME mssv_native_daemon_token_store COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/native_daemon_token_store_test.py
+            $<TARGET_FILE:mssv_native_daemon> $<TARGET_FILE:mssv_native_token_store_transition>)
+        set_tests_properties(mssv_native_daemon_token_store PROPERTIES TIMEOUT 30)
     endif()
     add_executable(mssv_native_playback_client src/native_playback_client.cpp)
     target_link_libraries(mssv_native_playback_client PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
