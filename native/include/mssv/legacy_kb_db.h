@@ -84,6 +84,13 @@ public:
         exists=true;
         return Io::ok;
     }
+    Io save(std::span<const LegacyKbRecord> rows)const {
+        std::vector<LegacyKbRecord> existing;
+        bool exists=false;
+        auto status=load(existing,exists);
+        if(status!=Io::ok)return status;
+        return write(rows,exists);
+    }
     Io add(LegacyKbRecord& row)const {
         std::vector<LegacyKbRecord> rows;
         bool exists=false;
