@@ -353,7 +353,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Full/TsFullClient.gen.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Generated/Book.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Generated/M2B.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Generated/Messages.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Generated/Messages.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Generated/TsErrorCode.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Generated/TsPermission.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Generated/TsVersion.gen.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
@@ -369,11 +369,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Helper/Tools.cs` | Reference retained; reconcile native coverage |
 | `TSLib/LazyNotification.cs` | Reference retained; reconcile native coverage |
 | `TSLib/MessageProcessor.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Messages/BaseTypes.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Messages/Deserializer.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Messages/BaseTypes.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
+| `TSLib/Messages/Deserializer.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Messages/MessageAdditions.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Messages/PermissionTransform.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
-| `TSLib/Messages/ResponseDictionary.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Messages/ResponseDictionary.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Properties.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Query/TsQueryClient.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Query/TsQueryClient.gen.cs` | Reference retained; reconcile native coverage |
@@ -488,3 +488,7 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 ### R61 — Owning typed protocol command builder
 
 - Native typed scalar/optional/multi-column parameters, explicit options, owned values, bounded wire generation and response expectation using the existing native lexical layer. Raw command bypass and automatic enum-flag option expansion remain outside this port. Existing TsString wire escaping reconciled. No build or test run.
+
+### R62 — Generated native message catalog and decoder
+
+- Extracted 226 message schemas, 1226 field converters and 216 directional wire routes from the managed source. Native schema-based variant decoding, explicit permission transform, shared-prefix propagation and raw response dictionaries. Missing fields stay absent; invalid known values reject, unlike permissive managed defaults. Date/duration values retain wire units and enum values retain their numeric representation; typed consumers, enum validation, transport/event integration and parity are pending. No build or test run.
