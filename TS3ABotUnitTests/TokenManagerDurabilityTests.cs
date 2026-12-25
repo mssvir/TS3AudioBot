@@ -61,6 +61,35 @@ namespace TS3ABotUnitTests
 		}
 
 		[Test]
+		public void ColdLookupRejectsExpiredTokenBeforeAnyCacheLookup()
+		{
+			using (var db = new DbStore(config))
+				new TokenManager(db).GenerateToken(User, TimeSpan.FromMinutes(-1));
+			using var reopened = new DbStore(config);
+			var manager = new TokenManager(reopened);
+			Assert.IsNull(manager.GetToken(User));
+			Assert.IsNull(manager.GetToken(User));
+		}
+
+		[Test]
+		public void ColdLookupRetainsFutureUtcExpiryWithoutTimezoneShift()
+		{
+			DateTime expected;
+			using (var db = new DbStore(config))
+			{
+				var manager = new TokenManager(db);
+				manager.GenerateToken(User, TimeSpan.FromMinutes(10));
+				expected = manager.GetToken(User).Timeout;
+			}
+			using var reopened = new DbStore(config);
+			var token = new TokenManager(reopened).GetToken(User);
+			Assert.IsNotNull(token);
+			Assert.AreEqual(DateTimeKind.Utc, token.Timeout.Kind);
+			Assert.LessOrEqual(Math.Abs((token.Timeout - expected).TotalMilliseconds), 1.0,
+				"BSON millisecond precision permits truncation, not a timezone offset");
+		}
+
+		[Test]
 		public void FailedDurableRotationCannotPublishUncommittedToken()
 		{
 			string previous;

@@ -87,17 +87,30 @@ namespace TS3AudioBot.Sessions
 				if (dbToken is null || dbToken.Token is null)
 					return null;
 
-				if (dbToken.ValidUntil < Tools.Now)
+				// LiteDB can materialize BSON UTC timestamps as local DateTime values.
+				// Compare and cache UTC instants, preserving the unlimited sentinel.
+				var expiresUtc = NormalizeExpiryUtc(dbToken.ValidUntil);
+				if (expiresUtc < Tools.Now)
 				{
 					dbTokenList.Delete(authId);
 					dbTokenCache.Remove(authId);
 					return null;
 				}
 
-				token = new ApiToken(dbToken.Token, dbToken.ValidUntil);
+				token = new ApiToken(dbToken.Token, expiresUtc);
 				dbTokenCache[authId] = token;
 				return token;
 			}
+		}
+
+		private static DateTime NormalizeExpiryUtc(DateTime value)
+		{
+			// LiteDB preserves MaxValue as its special unlimited-date value.
+			if (value == DateTime.MaxValue || value == DateTime.MinValue)
+				return DateTime.SpecifyKind(value, DateTimeKind.Utc);
+			return value.Kind == DateTimeKind.Local
+				? value.ToUniversalTime()
+				: DateTime.SpecifyKind(value, DateTimeKind.Utc);
 		}
 
 		private class DbApiToken
