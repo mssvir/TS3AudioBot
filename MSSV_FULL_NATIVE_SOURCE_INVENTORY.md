@@ -242,7 +242,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/AudioTags/AudioTagReader.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/AudioTags/BinaryReaderBigEndianExtensions.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/AudioTags/M3uReader.cs` | Native incremental M3U/HLS metadata reader added (source-only; URI validator integration pending) |
-| `TS3AudioBot/ResourceFactories/BandcampResolver.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/BandcampResolver.cs` | Native provider orchestration and typed backend contract (source-only; HTTP/extraction and integration pending) |
 | `TS3AudioBot/ResourceFactories/IPlaylistResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/IResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/IResourceResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
@@ -254,8 +254,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/ResolveContext.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/ResourceResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/SongInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/ResourceFactories/SoundcloudResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/TwitchResolver.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/SoundcloudResolver.cs` | Native provider orchestration and typed backend contract (source-only; HTTP/extraction and integration pending) |
+| `TS3AudioBot/ResourceFactories/TwitchResolver.cs` | Native provider orchestration and typed backend contract (source-only; HTTP/extraction and integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/Json.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/Youtube/LoaderPriority.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/PlaybackMode.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
@@ -436,3 +436,7 @@ Native YouTube/yt-dlp data structures, codec/format ranking, HLS detection, meta
 ## R48 source-only continuation
 
 Native YouTube provider composes the resource registry, format ranking, direct/auto/streaming fallback, metadata, owned scratch cleanup, URL/ID/timestamp parsing, playlists, search and thumbnails. Only explicit YouTube hosts and bounded identifiers are accepted; short-video links added. Backend process, HTTP, JSON, public API-key pagination and worker integration are not implemented here. Callback admission is not a substitute for endpoint or filesystem policy. No test, build, runner dispatch or release.
+
+## R49 source-only continuation
+
+Native Bandcamp, SoundCloud and Twitch provider orchestration, typed response models, strict link matching, ID restoration, title/track metadata, SoundCloud playlist and extractor fallback, thumbnails and Twitch audio-only stream selection. Old embedded provider client IDs and insecure HTTP manifest requests are not copied; authorized backend HTTP/HTML/JSON extraction and credential configuration remain required. No claim of present-day provider interoperability. No build, test, runner dispatch or release.
