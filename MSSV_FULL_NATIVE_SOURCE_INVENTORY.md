@@ -142,7 +142,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/CommandException.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandManager.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandParser.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
-| `TS3AudioBot/CommandSystem/CommandResults/IAudioResourceResult.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandResults/IAudioResourceResult.cs` | Native queue/resource data and codec counterpart (source-only; owner and durable storage pending) |
 | `TS3AudioBot/CommandSystem/CommandResults/IWrappedResult.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/CommandResults/PickObjectCommand.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/CommandResults/TailString.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
@@ -223,11 +223,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Playlists/PlaylistApiExtensions.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/PlaylistIO.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/PlaylistItem.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/Playlists/PlaylistManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/Shuffle/IShuffleAlgorithm.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/Shuffle/LinearFeedbackShiftRegister.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Playlists/PlaylistManager.cs` | Native queue/resource data and codec counterpart (source-only; owner and durable storage pending) |
+| `TS3AudioBot/Playlists/Shuffle/IShuffleAlgorithm.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
+| `TS3AudioBot/Playlists/Shuffle/LinearFeedbackShiftRegister.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
 | `TS3AudioBot/Playlists/Shuffle/ListedShuffle.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Playlists/Shuffle/NormalOrder.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Playlists/Shuffle/NormalOrder.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
 | `TS3AudioBot/Plugins/ITabPlugin.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Plugins/Plugin.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Plugins/PluginCommandBag.cs` | Reference retained; reconcile native coverage |
@@ -456,3 +456,7 @@ Explicit root and bot configuration schema replaces reflective property discover
 ## R53 source-only continuation
 
 Native bounded JSON parser/writer supports strict UTF-8/UTF-16 conversion, Unicode surrogate validation, signed/unsigned integers, finite floats, arrays and objects. Rejects duplicate keys, malformed escapes and over-limit input. API result/error/empty bodies and current song, playlist and queue JSON models added; exact wire order, TimeSpan rounding, error details and HTTP integration remain open. No build/test/runner dispatch.
+
+## R54 source-only continuation
+
+Native playlist version-3 codec with resource JSON field names, legacy percent-decoded rs rows, UTF-8 conversion and bounded parse/write. Queue manager combines existing LFSR/cursor logic with loop and manual navigation. Three shuffle references reconciled against existing C++ rather than counted as new ports. Named playlist file ownership, persistence, random-seed ownership, listed shuffle and exact error behavior remain pending. No build/test/runner dispatch.
