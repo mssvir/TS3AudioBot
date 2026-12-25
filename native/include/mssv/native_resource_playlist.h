@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <map>
+#include <memory>
 #include <iterator>
 #include <cstdint>
 #include <ratio>
@@ -69,6 +70,8 @@ struct NativePlayResource {
     std::optional<NativeSongInfo> song_info;
     bool temporary_file=false;
     std::optional<ResourceText> temporary_file_path;
+    bool icy_stream=false;
+    std::shared_ptr<const std::vector<std::byte>> embedded_image;
     // No implicit arbitrary pathname deletion. The playback owner supplies
     // an admitted scratch-file cleanup operation. Keep custody on failure.
     template<class Cleanup>

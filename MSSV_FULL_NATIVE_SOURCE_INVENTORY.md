@@ -249,7 +249,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/ISearchResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/IThumbnailResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/MatchCertainty.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
-| `TS3AudioBot/ResourceFactories/MediaResolver.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/MediaResolver.cs` | Native media provider orchestration and ICY/image/playlist flow (source-only; descriptor, HTTP, tag and playlist decoder backends pending) |
 | `TS3AudioBot/ResourceFactories/PlayResource.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/ResourceFactories/ResolveContext.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/ResourceResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
@@ -440,3 +440,7 @@ Native YouTube provider composes the resource registry, format ranking, direct/a
 ## R49 source-only continuation
 
 Native Bandcamp, SoundCloud and Twitch provider orchestration, typed response models, strict link matching, ID restoration, title/track metadata, SoundCloud playlist and extractor fallback, thumbnails and Twitch audio-only stream selection. Old embedded provider client IDs and insecure HTTP manifest requests are not copied; authorized backend HTTP/HTML/JSON extraction and credential configuration remain required. No claim of present-day provider interoperability. No build, test, runner dispatch or release.
+
+## R50 source-only continuation
+
+Native media provider implements local/remote resource selection, playlist/directory flow, MIME/extension selection, ICY metadata state, embedded artwork and fallback probing. It uses typed admitted backend interfaces rather than the legacy pathname prefix checks. Actual filesystem/HTTP probe, ID3 and PLS/WPL/ZPL parsing backends and service integration remain open; provider source code does not establish a working end-to-end media path yet. No build, test, runner dispatch or release.
