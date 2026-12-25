@@ -243,16 +243,16 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/AudioTags/BinaryReaderBigEndianExtensions.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/AudioTags/M3uReader.cs` | Native incremental M3U/HLS metadata reader added (source-only; URI validator integration pending) |
 | `TS3AudioBot/ResourceFactories/BandcampResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/IPlaylistResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/IResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/IResourceResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/ISearchResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/IThumbnailResolver.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/MatchCertainty.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/IPlaylistResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
+| `TS3AudioBot/ResourceFactories/IResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
+| `TS3AudioBot/ResourceFactories/IResourceResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
+| `TS3AudioBot/ResourceFactories/ISearchResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
+| `TS3AudioBot/ResourceFactories/IThumbnailResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
+| `TS3AudioBot/ResourceFactories/MatchCertainty.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/MediaResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/PlayResource.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/ResourceFactories/ResolveContext.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ResourceFactories/ResourceResolver.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/ResolveContext.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
+| `TS3AudioBot/ResourceFactories/ResourceResolver.cs` | Native resolver registry/capabilities/selection counterpart (source-only; providers and worker integration pending) |
 | `TS3AudioBot/ResourceFactories/SongInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/ResourceFactories/SoundcloudResolver.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/TwitchResolver.cs` | Reference retained; reconcile native coverage |
@@ -424,3 +424,7 @@ Native history state preserves record IDs, first invoker, play count, last-play 
 ## R45 source-only continuation
 
 Native rights context and typed matcher evaluation now cover host, bot, client UID, server/channel groups, API principal type, normalized IP, token, visibility and resolved TeamSpeak permission comparisons. Configured empty fields differ from missing fields; malformed matchers invalidate the full evaluation. Missing API provenance fails closed, API token/IP matching requires an authenticated API context, and duplicate resolved permission IDs are rejected. The result is intended for the R38 tree after R41 normalization; TOML parsing, actual trusted context acquisition and daemon/dispatcher wiring remain open. No build, test, runner dispatch or release.
+
+## R46 source-only continuation
+
+Native resolver registry implements resource/by-ID, playlist, restore-link, search and thumbnail capabilities, stable matching certainty and explicit type selection. It preserves the first OnlyIfLast fallback and all Always candidates, with cancellation/deadline and explicit admission boundaries. Provider implementations (Media, YouTube, SoundCloud, Twitch, Bandcamp), full asynchronous integration, URI policy and error/localization parity remain open. No build, test, runner dispatch or release.
