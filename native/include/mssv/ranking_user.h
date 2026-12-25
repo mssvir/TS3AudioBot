@@ -8,7 +8,7 @@ struct TSUser {
     ts::catalog::Uid UserID{};
     ts::catalog::ClientId ClientID{};
     std::string Name{};
-    float Score=0f;
+    float Score=0.0f;
     std::string Nickname{};
     bool SetupDone=false;
     bool SkipSetup=false;

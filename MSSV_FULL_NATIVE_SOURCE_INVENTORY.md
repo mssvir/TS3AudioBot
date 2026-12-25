@@ -8,7 +8,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 
 | C# reference | R39 disposition |
 | --- | --- |
-| `Plugins/AloneMode/Alone.cs` | Reference retained; reconcile native coverage |
+| `Plugins/AloneMode/Alone.cs` | R86 partial; native/include/mssv/ranking_policy.h numeric default-channel return decision; event subscription, WhoAmI and authorized move owner hookup pending |
 | `Plugins/AutoChannel/AutoChannelCreator.cs` | Reference retained; reconcile native coverage |
 | `Plugins/ChannelChecker/DeleteOldChannel.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Cryptoz/DisplayCrypto.cs` | Reference retained; reconcile native coverage |
@@ -20,9 +20,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/Obsolete/Core/CoreModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/KBDB/DB.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/NewUserCheck/Welcome.cs` | Reference retained; reconcile native coverage |
-| `Plugins/OnlineCounter/OnlineCount.cs` | Reference retained; reconcile native coverage |
+| `Plugins/OnlineCounter/OnlineCount.cs` | R86 partial; native/include/mssv/ranking_online_counter.h shared unique-user and statistics state; legacy moderation, geolocation, events, alternate reset schedule and persistence pending |
 | `Plugins/RankingSystem/AdminModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/AfkModule.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/AfkModule.cs` | R86 partial; native/include/mssv/ranking_policy.h midpoint-even idle classification, exclusions, daily warning acknowledgment and group action planning; localization, authorized live submission and snapshot acquisition pending |
 | `Plugins/RankingSystem/Constants.cs` | R85 source implementation complete standalone; ranking_constants.h historical profile values, message templates and rank thresholds; disabled until explicit deployment configuration |
 | `Plugins/RankingSystem/Interfaces/IChannelManager.cs` | R85 source contract complete standalone; ranking_interfaces.h callback-based native channel service interface |
 | `Plugins/RankingSystem/Interfaces/ICommandHandler.cs` | R85 source contract complete standalone; ranking_interfaces.h trusted message command callback contract |
@@ -35,16 +35,16 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `Plugins/RankingSystem/Models/TSUser.cs` | R85 source implementation complete standalone; ranking_user.h all persistent model fields, managed tick representation and typed identifiers |
 | `Plugins/RankingSystem/Modules/OnboardingCommandModule.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/OnboardingModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/OnlineCounterModule.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/OnlineCounterModule.cs` | R86 partial; native/include/mssv/ranking_online_counter.h daily unique-user state, compatible JSON, reset-window and display; owner persistence, notification and scheduling pending |
 | `Plugins/RankingSystem/Ranking.cs` | Reference retained; reconcile native coverage |
 | `Plugins/RankingSystem/RankingModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Services/ChannelManager.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Services/ChannelManager.cs` | R86 partial; native/include/mssv/ranking_policy.h bounded snapshot channel count and kick candidates; async create/delete/existence and owner authorization pending |
 | `Plugins/RankingSystem/Services/CommandManager.cs` | R85 partial; ranking_commands.h normalized registry, staged module registration and trusted command dispatch; async module and live transport hookup pending |
 | `Plugins/RankingSystem/Services/LocalizationManager.cs` | R85 source implementation complete standalone; ranking_localization.h JSON pack/directory load, country-language map and English/key fallback |
 | `Plugins/RankingSystem/Services/MockUserRepository.cs` | R85 partial; ranking_user_repository.h shared NativeDbStore-backed typed CRUD/lookup/predicate adapter; legacy LiteDB import and large DB parity pending |
 | `Plugins/RankingSystem/Services/ServerGroupManager.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/Services/UserStatusUpdater.cs` | Reference retained; reconcile native coverage |
-| `Plugins/RankingSystem/StatisticsModule.cs` | Reference retained; reconcile native coverage |
+| `Plugins/RankingSystem/Services/UserStatusUpdater.cs` | R86 partial; native/include/mssv/ranking_policy.h staged online time/score, thresholds, levels, duration formatting, notices and rank-change planning; persistence, messages, onboarding and async orchestration pending |
+| `Plugins/RankingSystem/StatisticsModule.cs` | R86 partial; native/include/mssv/ranking_online_counter.h initial poll skip and bounded compatible JSON sample append; durable storage, timestamp provider and scheduling pending |
 | `Plugins/RankingSystem/TSUserRepository.cs` | R85 partial; ranking_user_repository.h native persistent typed user records and unique UID admission; legacy LiteDB import and migration pending |
 | `Plugins/Watchparty/Watch.cs` | Reference retained; reconcile native coverage |
 | `Plugins/whatIsPlaying/YouTube.cs` | Reference retained; reconcile native coverage |
@@ -634,3 +634,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Ported all 24 TSUser persisted fields and the 46 historical rank thresholds, message templates and profile constants. The inherited channel/group IDs are historical defaults only; no plugin is enabled and no server permissions or groups are changed.
 - Added seven callback/value service contracts, typed NativeDbStore-backed user CRUD with explicit storage errors, data-only localization packs with both managed fallback behaviors, and a sealed authorized command registry. No managed LiteDB import, live plugin composition, or asynchronous service implementation claimed. Interface migrations count as contracts, not implementations of the consuming services.
 - Inventory: 392 reference paths; 309 mapped/reconciled (78.83%), 83 unmapped. R85 covers 11 standalone implementations/contracts and 3 partial paths; cumulative R63-R85 101 source-complete standalone/reconciled and 71 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R86 — Shared ranking and counter policies
+
+- Added bounded owner-local ranking snapshots, AFK decisions with midpoint-to-even rounding and UID-scoped warning confirmation, channel count/kick candidates, numeric alone return policy, rank thresholds and staged time/score/notification decisions. No transport sender or permission changes. Mixed bot groups are excluded from human channel counts; UID warning tracking replaces recyclable client IDs. Owners must authorize and revalidate all actions against the current epoch.
+- Added shared online counter state with legacy UserIds/UserNames JSON, daily reset window and channel display, plus bounded statistics array append. Persistence must be committed by the owner; limits reject oversized state rather than discard records. Legacy OnlineCount moderation/geolocation not ported. No auto activation.
+- Corrected R85 invalid C++ float literal (0f to 0.0f). Added deterministic native source checks and CMake registration, not executed.
+- Inventory: 392 reference paths; 316 mapped/reconciled (80.61%), 76 unmapped. R86 maps 7 partial paths; cumulative R63-R86 101 source-complete standalone/reconciled and 78 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
