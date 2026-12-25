@@ -138,27 +138,27 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/Ast/AstValue.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/Ast/StringType.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/BotCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
-| `TS3AudioBot/CommandSystem/CommandAttribute.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandAttribute.cs` | R66 source implementation complete; native_command_binding.h explicit command/usage metadata; no reflection |
 | `TS3AudioBot/CommandSystem/CommandException.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandManager.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandParser.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/CommandResults/IAudioResourceResult.cs` | Native queue/resource data and codec counterpart (source-only; owner and durable storage pending) |
-| `TS3AudioBot/CommandSystem/CommandResults/IWrappedResult.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/CommandResults/PickObjectCommand.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandResults/IWrappedResult.cs` | R66 partial; native_command_binding.h explicit JSON result projection; general typed wrapped values pending |
+| `TS3AudioBot/CommandSystem/CommandResults/PickObjectCommand.cs` | R66 partial; native_command_binding.h cached public JSON member selection; dispatcher value integration pending |
 | `TS3AudioBot/CommandSystem/CommandResults/TailString.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/CommandSystemExtensions.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/CommandSystemTypes.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandSystemTypes.cs` | R66 partial; native_command_binding.h explicit normal parameter priority; advanced types and full typed binder pending |
 | `TS3AudioBot/CommandSystem/Commands/AliasCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
-| `TS3AudioBot/CommandSystem/Commands/AppliedCommand.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Commands/AppliedCommand.cs` | R66 source implementation complete; native_command_binding.h per-call lazy bound and forwarded arguments |
 | `TS3AudioBot/CommandSystem/Commands/CommandGroup.cs` | C++ group selection added (source-only; handler dispatch remains) |
 | `TS3AudioBot/CommandSystem/Commands/FunctionCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/Commands/ICommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/Commands/LazyCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
-| `TS3AudioBot/CommandSystem/Commands/OverloadedFunctionCommand.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Commands/OverloadedFunctionCommand.cs` | R66 partial; native_command_binding.h overload ordering, cached lazy arguments and context/error precedence; explicit bind probes and complete conversion matrix pending |
 | `TS3AudioBot/CommandSystem/Commands/ResultCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/Commands/RootCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/ExecutionInformation.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
-| `TS3AudioBot/CommandSystem/ICommandBag.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/ICommandBag.cs` | R66 source implementation complete; native_command_binding.h explicit registrations and rights collection; staged owner wiring pending |
 | `TS3AudioBot/CommandSystem/StaticList.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TS3AudioBot/CommandSystem/Text/AppliedTextMod.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
 | `TS3AudioBot/CommandSystem/Text/Color.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
@@ -359,11 +359,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Generated/TsVersion.gen.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/Helper/AsyncEventHandler.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/CommandErrorExtensions.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/DebugUtil.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/DebugUtil.cs` | R66 source implementation complete; native_debug_hex.h bounded hex format/parser; invalid input explicitly rejected |
 | `TSLib/Helper/LogId.cs` | R65 source implementation complete; ts_helper_values.h typed signed log identifier, formatting and hash; caller wiring pending |
 | `TSLib/Helper/MissingEnumCaseException.cs` | R65 source implementation complete for C++ exception semantics; ts_helper_values.h; managed serialization intentionally absent |
 | `TSLib/Helper/NativeLibraryLoader.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/R.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/R.cs` | R66 source implementation complete; native_result.h typed result/error, maps, flatten and unwrap; explicit native ownership |
 | `TSLib/Helper/SpanExtensions.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TSLib/Helper/SpanSplitter.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TSLib/Helper/Tools.cs` | Reference retained; reconcile native coverage |
@@ -390,8 +390,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Types.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/Types.gen.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/WaitBlock.cs` | Reference retained; reconcile native coverage |
-| `TSLib/dnc2_compat/Extensions.cs` | Reference retained; reconcile native coverage |
-| `TSLib/dnc2_compat/Range.cs` | Reference retained; reconcile native coverage |
+| `TSLib/dnc2_compat/Extensions.cs` | R66 source implementation complete; native_compat_values.h duration division and dictionary removal |
+| `TSLib/dnc2_compat/Range.cs` | R66 source implementation complete; native_compat_values.h checked from-end indexes, ranges, borrowed slices and copies; managed covariance not applicable |
 | `conformance/audio_timing/Managed.cs` | Reference retained; reconcile native coverage |
 | `conformance/pcm_merge/Managed.cs` | Reference retained; reconcile native coverage |
 | `conformance/pcm_mixdown/Managed.cs` | Reference retained; reconcile native coverage |
@@ -510,3 +510,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented packet kind classification, saturating total counters, bounded 4096-event windows per direction, 60-sample ping history, sample deviation and typed setconnectioninfo generation. Optional caller-owned recorder integrated into accepted post-key UDP sends and admitted receive outcomes; no allocation on disabled path. Ping is recorded when the owner consumes the diagnostic RTT. Incomplete windows reject status generation; packet loss is omitted unless explicitly measured. Bootstrap accounting, automatic server-request response and final ownership are pending. These diagnostic counters never authorize traffic.
 - Added typed log IDs, native exception/book value models, invoker/client call and playback events, plus a dispatcher complexity-budget adapter. Rights context must originate from a trusted event; no automatic skip-rights bypass. Native UTC milliseconds in talk-power model and explicit source generation IDs require wire/owner adapters. No managed exception serialization.
 - Inventory: 392 reference paths; 165 with native source coverage (42.09%), 227 unmapped. Of 28 newly mapped paths in R63-R65, 23 source-complete standalone implementations and 5 partial. Earlier 137 remain mixed and require a completeness audit. No build, test, benchmark, runner dispatch, merge or release; C# sources retained.
+
+### R66 — Native command binding and foundational values
+
+- Implemented explicit command and usage metadata, command bags, applied arguments, deterministic overload priority and probe-first selection with shared lazy arguments and missing-context precedence. The handler is invoked once after a successful probe; errors from an executed handler do not trigger another handler. Full parameter conversions, advanced wrapped results and command-owner integration remain pending. Public JSON property projection replaces unrestricted reflection; the owner supplies the admitted object.
+- Added typed success/error results, maps/flatten, checked range and duration helpers, dictionary removal and bounded hex diagnostics. C++ value/lifetime rules replace managed covariance, implicit result conversions and null defaults. No build/test execution.
+- Inventory: 392 reference paths; 176 mapped (44.90%), 216 unmapped. R66 maps 11 paths (7 source-complete standalone, 4 partial); cumulative R63-R66 30 source-complete standalone and 9 partial, earlier 137 mixed. No runner dispatch, merge or release; C# sources retained.
