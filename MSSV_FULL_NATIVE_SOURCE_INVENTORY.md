@@ -146,7 +146,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/CommandResults/IWrappedResult.cs` | R66 partial; native_command_binding.h explicit JSON result projection; general typed wrapped values pending |
 | `TS3AudioBot/CommandSystem/CommandResults/PickObjectCommand.cs` | R66 partial; native_command_binding.h cached public JSON member selection; dispatcher value integration pending |
 | `TS3AudioBot/CommandSystem/CommandResults/TailString.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
-| `TS3AudioBot/CommandSystem/CommandSystemExtensions.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/CommandSystemExtensions.cs` | R74 partial; native_command_extensions.h injector filter default/lazy and native command result text projection; asynchronous/culture-dependent command object formatting pending |
 | `TS3AudioBot/CommandSystem/CommandSystemTypes.cs` | R66 partial; native_command_binding.h explicit normal parameter priority; advanced types and full typed binder pending |
 | `TS3AudioBot/CommandSystem/Commands/AliasCommand.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/Commands/AppliedCommand.cs` | R66 source implementation complete; native_command_binding.h per-call lazy bound and forwarded arguments |
@@ -212,10 +212,10 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/History/SmartHistoryFormatter.cs` | Native token-budget history formatting (source-only; localization/owner wiring pending) |
 | `TS3AudioBot/InvokerData.cs` | R65 source implementation complete; native_call_models.h UID and anonymous data model; caller wiring pending |
 | `TS3AudioBot/Limits.cs` | R69 source implementation complete; native_bot_values.h exact legacy image limits; backend-specific tighter bounds unchanged |
-| `TS3AudioBot/Localization/DynamicResourceManager.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Localization/DynamicResourceManager.cs` | R74 source implementation complete; native_localization.h bounded dynamic resource sets, lookup and invariant fallback; explicit culture rather than thread-local CLR resources |
 | `TS3AudioBot/Localization/LocalStr.cs` | R69 source implementation complete; native_bot_values.h owning localized string value; translation manager separate |
-| `TS3AudioBot/Localization/LocalizationManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Localization/strings.Designer.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Localization/LocalizationManager.cs` | R74 partial; native_localization.h per-bot language selection, parent fallback and data-only JSON pack loading; external pack conversion/download and live wiring pending |
+| `TS3AudioBot/Localization/strings.Designer.cs` | R74 source implementation complete; native_localization.h all 291 generated string accessors and embedded default entries from strings.resx; command call-site wiring pending |
 | `TS3AudioBot/MainCommands.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Playlists/LoopMode.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/Parser/JspfContent.cs` | R73 source implementation complete; native_jspf.h bounded native JSON playlist parser/writer, locations, metadata and duration; resolver wiring pending |
@@ -256,7 +256,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/ResourceFactories/SongInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/ResourceFactories/SoundcloudResolver.cs` | Native provider orchestration and typed backend contract (source-only; HTTP/extraction and integration pending) |
 | `TS3AudioBot/ResourceFactories/TwitchResolver.cs` | Native provider orchestration and typed backend contract (source-only; HTTP/extraction and integration pending) |
-| `TS3AudioBot/ResourceFactories/Youtube/Json.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/ResourceFactories/Youtube/Json.cs` | R74 source implementation complete; native_youtube_json.h all legacy YouTube DTOs and bounded typed decoding; provider/API wiring pending |
 | `TS3AudioBot/ResourceFactories/Youtube/LoaderPriority.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/PlaybackMode.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
 | `TS3AudioBot/ResourceFactories/Youtube/VideoCodec.cs` | Native format models/selection and literal yt-dlp argv counterpart (source-only; process/JSON integration pending) |
@@ -559,3 +559,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added bounded Linux platform identification without shell processes and direct CPU/RSS sampling using process clock and procfs; fixed 60-sample history, no monitor thread. Build version/branch/hash injection and live reporting remain pending.
 - Added bounded owner-local per-factory usage counters and elapsed playback accounting. No implicit stats upload or persistence; aggregate DB and explicit opt-in upload integration remain pending. Added native JSPF parser/writer and bounded interactive CLI prompts. JSPF metadata is decoded as a single-entry object per item, matching the legacy writer; malformed input rejected. CLI uses line input and cancels on EOF/oversized line; async setup remains pending.
 - Inventory: 392 reference paths; 241 mapped (61.48%), 151 unmapped. R73 maps 5 paths (2 source-complete standalone, 3 partial); cumulative R63-R73 74 source-complete standalone/reconciled and 30 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R74 — Native localization catalog, YouTube response models and command helpers
+
+- Embedded all 291 managed default resources and generated matching named accessors. Added bounded data-only JSON pack publication and explicit per-owner culture selection, parent fallback and invariant default lookup. No managed DLL loading; conversion and external acquisition of historical translation assemblies and application wiring remain pending. The native culture syntax check is not a full CultureInfo registry.
+- Added all legacy YouTube API/player response DTOs with strict typed JSON decoding, optional values and bounded arrays, retaining the old misspelled height key as fallback. No network calls; existing yt-dlp provider unchanged. Added owner-local lazy injector filter selection and native command result text projection, preserving error results; asynchronous command and culture-sensitive object formatting remain partial.
+- Inventory: 392 reference paths; 246 mapped (62.76%), 146 unmapped. R74 maps 5 paths (3 source-complete standalone, 2 partial); cumulative R63-R74 77 source-complete standalone/reconciled and 32 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
