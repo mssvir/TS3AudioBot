@@ -102,14 +102,14 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Algorithm/TimedCache.cs` | C++ bounded monotonic timed cache added (source-only; capacity policy and synchronized cleanup) |
 | `TS3AudioBot/Audio/AudioValues.cs` | R63 source implementation complete; native_audio_values.h and pipeline human-volume adapter; execution/parity pending |
 | `TS3AudioBot/Audio/CustomTargetPipe.cs` | R64 partial native_voice_targets.h owned channel/client/group subscriptions and immutable destination snapshot; dynamic reattachment and live transport owner pending |
-| `TS3AudioBot/Audio/FfmpegArguments.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/FfmpegProcess.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/FfmpegProducer.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/FfmpegArguments.cs` | R72 source implementation complete; native_ffmpeg_arguments.h literal URL/ICY/HLS argv, legacy seek placement and administrator option parser |
+| `TS3AudioBot/Audio/FfmpegProcess.cs` | R72 partial; native_ffmpeg_process.h single native backend and session-limit parser; production factory and environment migration pending |
+| `TS3AudioBot/Audio/FfmpegProducer.cs` | R72 partial; native_ffmpeg_producer_policy.h retry/seek/HLS policy and existing NativePlaybackSession, ICY input and generation primitives; HTTP and source orchestration pending |
 | `TS3AudioBot/Audio/FfmpegStartAdmissionGate.cs` | R69 source implementation complete; existing spawn_admission_gate.h/.cpp and process_supervisor.h; reconciled equivalent native implementation using steady clock, no duplicate code |
 | `TS3AudioBot/Audio/IPlayerSource.cs` | R69 source implementation complete; native_playback_source.h typed source interface and callbacks; asynchronous seek orchestration belongs to owner |
 | `TS3AudioBot/Audio/IVoiceTarget.cs` | R64 partial native_voice_targets.h typed target interface/state; existing sink attachment owner pending |
-| `TS3AudioBot/Audio/NativeFfmpegProcess.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/NativeFfmpegSession.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/NativeFfmpegProcess.cs` | R72 source implementation complete; native_ffmpeg_process.h one-start RAII adapter, serialized cleanup fence and owner-polled duration; no dedicated observation thread |
+| `TS3AudioBot/Audio/NativeFfmpegSession.cs` | R72 source implementation complete; native_ffmpeg_process.h direct linked session ABI, checked argv, descriptor transfer, quota/preflight, stop and duration |
 | `TS3AudioBot/Audio/NativeOpusDecoder.cs` | R68 source implementation complete; native_audio_codec_pipes.h existing decoder pool and direct ABI; managed pin and loader replaced by linked native target; graph owner wiring pending |
 | `TS3AudioBot/Audio/NativeOpusEncoder.cs` | R68 partial; native_audio_codec_pipes.h direct linked stream and existing opus_stream ABI; native config and diagnostic integration pending |
 | `TS3AudioBot/Audio/NativePcmGain.cs` | R68 partial; existing native_audio_pipes.h VolumePipe direct PCM ABI; native config/diagnostics and compatibility policy pending |
@@ -546,3 +546,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added owned command errors with checked unescaping and logical permission translation, typed disconnect/notification values, first-result and channel-create projections. Added owner-driven wait block with deadline and distinct response/notification completion. Do not reproduce unsafe type-only broadcast of dependent notifications: trusted request-specific correlation remains an explicit integration requirement. Existing exclusive ordered response lane is unchanged.
 - Added bounded serialized event queue and asynchronous completion-token fan-out without one thread per event/bot. Existing executor must schedule work and wake on completion; no executor integration yet. Added native JSON configuration interface with string mode and compact deterministic serialization; added bounded AST diagnostic formatting without altering parser acceptance. Caller owns event payload size, scheduling and lifetimes.
 - Inventory: 392 reference paths; 231 mapped (58.93%), 161 unmapped. R71 maps 10 paths (5 source-complete standalone, 5 partial); cumulative R63-R71 69 source-complete standalone/reconciled and 25 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R72 — Native FFmpeg argument and process boundary
+
+- Ported URL, ICY and HLS argv construction including legacy seek placement and quoted administrator-option tokenization. No shell, no user-controlled custom options. Caller must admit actual resource URL and cookie configuration. Native argument limits apply at start.
+- Added linked native process/session owner with move-only descriptors, one-shot start, explicit duration poll and cleanup fence. No managed fallback or duration-observer thread. Fence covers this adapter, not independent legacy/ABI call sites; global lifecycle integration and deployment/library verification remain pending. Existing native process quota and supervisor retained.
+- Added producer recovery/seek/HLS position policy, preserving single recovery before new PCM and rejecting retry for HLS. HTTP and ICY lifecycle wiring, source events and live factory integration remain partial.
+- Inventory: 392 reference paths; 236 mapped (60.20%), 156 unmapped. R72 maps 5 paths (3 source-complete standalone, 2 partial); cumulative R63-R72 72 source-complete standalone/reconciled and 27 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
