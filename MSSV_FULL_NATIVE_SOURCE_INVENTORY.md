@@ -160,14 +160,14 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/ExecutionInformation.cs` | Native dispatcher/typed result/lazy argument counterpart (source-only; full binder/handler parity pending) |
 | `TS3AudioBot/CommandSystem/ICommandBag.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/StaticList.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
-| `TS3AudioBot/CommandSystem/Text/AppliedTextMod.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/Color.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/LongTextBehaviour.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/LongTextTransform.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/TextMod.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/TextModBuilder.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/TextModFlag.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Text/TextModHelper.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Text/AppliedTextMod.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/Color.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/LongTextBehaviour.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/LongTextTransform.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/TextMod.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/TextModBuilder.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/TextModFlag.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
+| `TS3AudioBot/CommandSystem/Text/TextModHelper.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
 | `TS3AudioBot/CompatibilityProbe.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Config/Config.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Config/ConfigArray.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
@@ -207,9 +207,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/History/AudioLogEntry.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/HistoryManager.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/HistorySaveData.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
-| `TS3AudioBot/History/IHistoryFormatter.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/History/IHistoryFormatter.cs` | Native token-budget history formatting (source-only; localization/owner wiring pending) |
 | `TS3AudioBot/History/SearchQuery.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
-| `TS3AudioBot/History/SmartHistoryFormatter.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/History/SmartHistoryFormatter.cs` | Native token-budget history formatting (source-only; localization/owner wiring pending) |
 | `TS3AudioBot/InvokerData.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Limits.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Localization/DynamicResourceManager.cs` | Reference retained; reconcile native coverage |
@@ -464,3 +464,7 @@ Native playlist version-3 codec with resource JSON field names, legacy percent-d
 ## R55 source-only continuation
 
 Native typed dependency registry, parent scopes, hidden parent modules, null registry and explicit dependency graph construction with staged publication. Native span splitting/trimming/slicing/copying and bounded IO budget helpers added. Reflection is intentionally replaced by explicit factories; property injection, service-specific startup and callers remain open. No build/test/runner dispatch.
+
+## R56 source-only continuation
+
+Native color optimization, text modifiers, BBCode nesting, indexed format arguments, UTF-8-aware message splitting and history token-budget formatting. Deliberate departures: close nested tags, reject malformed UTF-8/NUL, count actual escaped UTF-8 bytes and enforce limits even for short input; managed formatting and default history message localization remain open. No build/test/runner dispatch.
