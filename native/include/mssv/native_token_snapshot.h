@@ -17,7 +17,9 @@ namespace mssv::ts {
 // No plaintext logging, cache mutation, token issuance, or writes.
 // Caller owns the descriptor and serializes load/lookup. Failed load
 // invalidates the old snapshot so stale credentials cannot authenticate.
+template<std::size_t Capacity> class NativeTokenStore;
 template<std::size_t Capacity=128> class NativeTokenSnapshot final {
+    friend class NativeTokenStore<Capacity>;
     static_assert(Capacity>0&&Capacity<=1024);
     static constexpr std::string_view header="MSSV_API_TOKENS_V1\n";
     static constexpr std::size_t bound=header.size()+Capacity*(128+1+256+1+19+1);
