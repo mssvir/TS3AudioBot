@@ -97,9 +97,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3ABotUnitTests/WebListenerTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/WebRequestLimitTests.cs` | Reference retained; reconcile native coverage |
 | `TS3ABotUnitTests/YoutubeIntegrationTests.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Algorithm/IFilterAlgorithm.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Algorithm/LruCache.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Algorithm/TimedCache.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Algorithm/IFilterAlgorithm.cs` | C++ exact/ASCII IC3/prefix filter added (source-only; Hamming unsupported as in reference) |
+| `TS3AudioBot/Algorithm/LruCache.cs` | C++ bounded LRU added (source-only; stale-list removal fixed) |
+| `TS3AudioBot/Algorithm/TimedCache.cs` | C++ bounded monotonic timed cache added (source-only; capacity policy and synchronized cleanup) |
 | `TS3AudioBot/Audio/AudioValues.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/CustomTargetPipe.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/FfmpegArguments.cs` | Reference retained; reconcile native coverage |
@@ -150,7 +150,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/CommandSystemTypes.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Commands/AliasCommand.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Commands/AppliedCommand.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CommandSystem/Commands/CommandGroup.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CommandSystem/Commands/CommandGroup.cs` | C++ group selection added (source-only; handler dispatch remains) |
 | `TS3AudioBot/CommandSystem/Commands/FunctionCommand.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Commands/ICommand.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Commands/LazyCommand.cs` | Reference retained; reconcile native coverage |
@@ -400,3 +400,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `conformance/stream_generation/Managed.cs` | Reference retained; reconcile native coverage |
 | `conformance/stream_generation/Shims.cs` | Reference retained; reconcile native coverage |
 | `validation/ValidationBuildData.cs` | Reference retained; reconcile native coverage |
+
+## R40 source continuation
+
+Native command filtering/group selection and generic LRU/timed caches added. Exact UTF-16 comparison, ASCII IC3 and ASCII prefix behavior; Unicode fuzzy/culture parity remains open. Empty candidate set fails safely; no handler executes. Cache capacity and monotonic expiry are explicit design deviations; no cache is wired into the production path. Source fixtures registered in CMake, not executed. No runtime or deployment change.
