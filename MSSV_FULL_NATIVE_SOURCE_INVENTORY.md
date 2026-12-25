@@ -204,11 +204,11 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/TomlTools.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/Util.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/WebWrapper.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/History/AudioLogEntry.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/History/HistoryManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/History/HistorySaveData.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/History/AudioLogEntry.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
+| `TS3AudioBot/History/HistoryManager.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
+| `TS3AudioBot/History/HistorySaveData.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/IHistoryFormatter.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/History/SearchQuery.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/History/SearchQuery.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/SmartHistoryFormatter.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/InvokerData.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Limits.cs` | Reference retained; reconcile native coverage |
@@ -416,3 +416,7 @@ Owner instruction: no test execution, compilation, benchmarking or runner dispat
 ## R43 source-only continuation
 
 Native command execution now composes R39 AST and R40 group filtering: immutable registration tree, canonical command-right checks, complexity budget, typed errors/results, nested evaluation, lazy cached arguments, tail strings and alias scopes restored with RAII. Registration uses explicit handlers instead of reflection. Alias rights are additionally required, group traversal consumes budget and numeric/object name coercion is not enabled. Overload binding, asynchronous dependency resolution, concrete MainCommands, alias argument command, API and daemon integration remain open. No build, test, runner dispatch, deployment or new test files.
+
+## R44 source-only continuation
+
+Native history state preserves record IDs, first invoker, play count, last-play UTC ticks, legacy resource key, rename/removal and version-zero resource type migration. It implements typed title/UID/time filtering (the current managed Search constructs but never applies these predicates), explicit bounded deleted-ID reuse, overflow and legacy-key collision refusal. This is a storage-independent domain model, not an installed persistent replacement. Durable transactions, LiteDB export/import, full Unicode folding, formatter/TeamSpeak lookup and owner integration remain open. No build, test, runner dispatch or release.
