@@ -9,16 +9,16 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | C# reference | R39 disposition |
 | --- | --- |
 | `Plugins/AloneMode/Alone.cs` | R86 partial; native/include/mssv/ranking_policy.h numeric default-channel return decision; event subscription, WhoAmI and authorized move owner hookup pending |
-| `Plugins/AutoChannel/AutoChannelCreator.cs` | Reference retained; reconcile native coverage |
+| `Plugins/AutoChannel/AutoChannelCreator.cs` | R88 partial; native/include/mssv/ranking_auto_channel.h owned-tree discovery, bounded unique naming, two-free-channel reconciliation and safe empty-leaf removal proposals; authenticated ownership ledger, command execution and event scheduling pending |
 | `Plugins/ChannelChecker/DeleteOldChannel.cs` | R87 partial; native/include/mssv/ranking_channel_visits.h visit/ignore JSON, bounded counting, paginated report and guarded marking proposals; durable storage, rights, complete observation evidence and live event/command integration pending |
 | `Plugins/Cryptoz/DisplayCrypto.cs` | Reference retained; reconcile native coverage |
-| `Plugins/ExternalAPI/ChatGPT.cs` | Reference retained; reconcile native coverage |
+| `Plugins/ExternalAPI/ChatGPT.cs` | R88 partial; native/include/mssv/native_plugin_chat.h bounded chat-completions JSON request/response and safe display; trusted key loading, approved HTTPS POST and command lifecycle pending |
 | `Plugins/GameServer/Empyrion.cs` | Reference retained; reconcile native coverage |
 | `Plugins/Obsolete/AfkChecker/CheckAfk.cs` | R87 partial; native/include/mssv/ranking_moderation.h historic idle warning/move decisions with configured thresholds; polling, transport, notice/poke and cancellation hookup pending |
 | `Plugins/Obsolete/BetterYouTube/BetterYT.cs` | Reference retained; reconcile native coverage |
-| `Plugins/Obsolete/Controls/TSChannelCreator.cs` | Reference retained; reconcile native coverage |
-| `Plugins/Obsolete/Core/CoreModule.cs` | Reference retained; reconcile native coverage |
-| `Plugins/Obsolete/KBDB/DB.cs` | Reference retained; reconcile native coverage |
+| `Plugins/Obsolete/Controls/TSChannelCreator.cs` | R88 partial; native/include/mssv/ranking_auto_channel.h watched-channel bot navigation and validated user-channel spec; password, create response correlation, group grant and authorized command/event wiring pending |
+| `Plugins/Obsolete/Core/CoreModule.cs` | R88 partial; native/include/mssv/ranking_channel_activity.h monotonic per-user/channel online-time accounting and top channel ordering; snapshot/event scheduling, report publication and live integration pending |
+| `Plugins/Obsolete/KBDB/DB.cs` | R88 standalone source implementation; native/include/mssv/legacy_kb_db.h legacy JSON record load/add/update/delete, checked ID allocation and existing directory-relative atomic persistence; worker hookup, import qualification and compilation pending |
 | `Plugins/Obsolete/NewUserCheck/Welcome.cs` | Reference retained; reconcile native coverage |
 | `Plugins/OnlineCounter/OnlineCount.cs` | R86 partial; native/include/mssv/ranking_online_counter.h shared unique-user and statistics state; R87 shares native/include/mssv/ranking_moderation.h username/move/admin policies; Unicode case parity, geolocation, events, alternate reset schedule and persistence pending |
 | `Plugins/RankingSystem/AdminModule.cs` | R87 partial; native/include/mssv/ranking_moderation.h bounded username rules, monotonic move window, admin recipient and event-message policies; Unicode case parity, authorized actions and events pending |
@@ -648,3 +648,11 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added channel visit and ignore JSON compatibility, saturating-reject count limits, paginated reports and UTF-16-safe marking proposals. Explicit observation-complete gate, protected parent, occupied-channel and repeated-mark safeguards are deliberate conservative deviations; no deletion, live rename, report send or bot move. Owner must prove scope and rights and revalidate current state.
 - Added WatchParty POST request/response formatting with fixed HTTPS origin and safe room segment; actual network POST and command hookup remain pending. Added source-only tests and CMake registration.
 - Inventory: 392 reference paths; 320 mapped/reconciled (81.63%), 72 unmapped. R87 maps 4 partial paths; cumulative R63-R87 101 source-complete standalone/reconciled and 82 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R88 — AutoChannel, legacy activity and JSON storage, chat wire
+
+- Added complete-tree validation and scoped AutoChannel reconciliation with bounded naming, two empty channels per capacity, explicitly owned deletion candidates, occupied/non-leaf protection and no bulk destructive rebuild. Legacy Controls navigation now requires the sole occupant to be the bot itself; channel spec validates UTF-16 length. No permission grants, moves or server mutation.
+- Added bounded monotonic channel/user activity accounting, ignoring long gaps and ambiguous duplicate identities, with ranked channel output. This deliberately does not credit time across changed channels or disconnected intervals.
+- Implemented legacy KBDB JSON CRUD over existing directory-relative atomic persistence helpers. Missing IDs are reported rather than silently ignored; caller serializes access and handles uncertain durability. No new storage format or managed source deletion.
+- Added bounded ChatGPT request/response wire adapter without embedding credentials or making network calls; model text cannot inject BBCode. Existing GET-only HTTP worker must be extended with approved fixed-origin POST. Source-only test target added.
+- Inventory: 392 reference paths; 325 mapped/reconciled (82.91%), 67 unmapped. R88 maps 1 standalone implementation and 4 partial paths; cumulative R63-R88 102 source-complete standalone/reconciled and 86 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
