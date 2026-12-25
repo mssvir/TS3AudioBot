@@ -15,7 +15,14 @@ namespace TSLib.Audio
 	public class VolumePipe : IAudioPipe
 	{
 		public bool Active => OutStream?.Active ?? false;
+		public delegate void VolumeAdjustment(Span<byte> audioSamples, float volume);
+		private readonly VolumeAdjustment? adjustVolume;
 		private float volume;
+
+		public VolumePipe() { }
+
+		public VolumePipe(VolumeAdjustment adjustVolume) =>
+			this.adjustVolume = adjustVolume ?? throw new ArgumentNullException(nameof(adjustVolume));
 		/// <summary>Values are between including 0 and 1.</summary>
 		public float Volume
 		{
@@ -57,7 +64,10 @@ namespace TSLib.Audio
 		{
 			if (OutStream is null) return;
 
-			AdjustVolume(data, Volume);
+			if (adjustVolume is null)
+				AdjustVolume(data, Volume);
+			else
+				adjustVolume(data, Volume);
 
 			OutStream?.Write(data, meta);
 		}

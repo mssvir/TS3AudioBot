@@ -2,6 +2,24 @@
 
 This is a open-source TeamSpeak3 bot, playing music and much more.
 
+## Experimental native playback client
+
+The optional Linux one-track client uses the native TeamSpeak transport and FFmpeg/Opus pipeline. Enable `MSSV_BUILD_NATIVE_PLAYBACK_CLIENT` together with `MSSV_ENABLE_TS_CRYPTO` and `MSSV_ENABLE_NATIVE_OPUS`, then build `mssv_native_playback_client`. The `modern` profile also requires a build with `MSSV_ENABLE_TS_ED25519` and its libsodium dependency.
+
+Run the executable with a numeric IPv4 endpoint, UDP port, explicit handshake profile, absolute FFmpeg executable path and absolute local audio file path. Supply three LF-terminated lines on private standard input in this order.
+
+1. A TeamSpeak identity string belonging to the test client.
+2. The independently obtained server P-256 public point, encoded as 130 hex characters.
+3. An escaped TeamSpeak `clientinit` command that fits in one client command datagram and includes the appropriate version fields, identity offset and channel or login settings.
+
+The client uses a 30-second connection deadline and a five-minute playback deadline. It opens the decoder after session confirmation, plays one local file in the joined channel and exits. Its completion message reports local playback and transport progress. Verify delivery separately using a listening client on the target server.
+
+During playback the client periodically queries its own client record over the authenticated command lane. An authenticated reply or matched acknowledgement refreshes session liveness. The existing transport idle timeout still applies if the peer stops responding.
+
+When `MSSV_FFMPEG_EXECUTABLE` points to FFmpeg, the loopback tests launch the built client with a synthetic identity and WAV file. A local peer confirms the session, decodes the Opus datagrams and checks that the client exits successfully. A sustained fixture checks 32 seconds of playback with authenticated probes on a quiet peer.
+
+On the voice server host, an administrator can use `mssv_native_local_server_key <port>` to observe the public point presented by the local voice listener. The observer connects only to `127.0.0.1`, prints the candidate point on stdout and stops before session activation. Use an authenticated administration session and confirm which process owns that UDP port before using the observation as an independent pin for a remote client. The observer does not update a pin store. A changing point requires a separate server authentication configuration.
+
 ## Build status
 
 ![Build and Release](https://img.shields.io/github/actions/workflow/status/scheissegalo/KBTS3AudioBot/dotnet.yml?branch=master&label=Build)

@@ -21,6 +21,9 @@ namespace TS3AudioBot.Sessions
 
 		private const string ApiTokenTable = "apiToken";
 		private readonly ILiteCollection<DbApiToken> dbTokenList;
+		// One manager owns its in-memory and durable token state. Serialize
+		// lookup, expiry and rotation; publish only after persistence succeeds.
+		private readonly object tokenSync = new object();
 		private readonly Dictionary<string, ApiToken> dbTokenCache = new Dictionary<string, ApiToken>();
 
 		public TokenManager(DbStore database)
@@ -35,20 +38,22 @@ namespace TS3AudioBot.Sessions
 			if (string.IsNullOrEmpty(authId))
 				throw new ArgumentNullException(nameof(authId));
 
-			var token = new ApiToken(
-				TextUtil.GenToken(ApiToken.TokenLen),
-				AddTimeSpanSafe(Tools.Now, timeout ?? ApiToken.DefaultTokenTimeout));
-
-			dbTokenCache[authId] = token;
-
-			dbTokenList.Upsert(new DbApiToken
+			lock (tokenSync)
 			{
-				UserUid = authId,
-				Token = token.Value,
-				ValidUntil = token.Timeout
-			});
+				var token = new ApiToken(
+					TextUtil.GenToken(ApiToken.TokenLen),
+					AddTimeSpanSafe(Tools.Now, timeout ?? ApiToken.DefaultTokenTimeout));
 
-			return string.Format(TokenFormat, authId, token.Value);
+				dbTokenList.Upsert(new DbApiToken
+				{
+					UserUid = authId,
+					Token = token.Value,
+					ValidUntil = token.Timeout
+				});
+
+				dbTokenCache[authId] = token;
+				return string.Format(TokenFormat, authId, token.Value);
+			}
 		}
 
 		private static DateTime AddTimeSpanSafe(DateTime dateTime, TimeSpan addSpan)
@@ -72,24 +77,40 @@ namespace TS3AudioBot.Sessions
 
 		internal ApiToken? GetToken(string authId)
 		{
-			if (dbTokenCache.TryGetValue(authId, out var token)
-				&& token.ApiTokenActive)
-				return token;
-
-			var dbToken = dbTokenList.FindById(authId);
-			if (dbToken is null || dbToken.Token is null)
-				return null;
-
-			if (dbToken.ValidUntil < Tools.Now)
+			lock (tokenSync)
 			{
-				dbTokenList.Delete(authId);
-				dbTokenCache.Remove(authId);
-				return null;
-			}
+				if (dbTokenCache.TryGetValue(authId, out var token)
+					&& token.ApiTokenActive)
+					return token;
 
-			token = new ApiToken(dbToken.Token, dbToken.ValidUntil);
-			dbTokenCache[authId] = token;
-			return token;
+				var dbToken = dbTokenList.FindById(authId);
+				if (dbToken is null || dbToken.Token is null)
+					return null;
+
+				// LiteDB can materialize BSON UTC timestamps as local DateTime values.
+				// Compare and cache UTC instants, preserving the unlimited sentinel.
+				var expiresUtc = NormalizeExpiryUtc(dbToken.ValidUntil);
+				if (expiresUtc < Tools.Now)
+				{
+					dbTokenList.Delete(authId);
+					dbTokenCache.Remove(authId);
+					return null;
+				}
+
+				token = new ApiToken(dbToken.Token, expiresUtc);
+				dbTokenCache[authId] = token;
+				return token;
+			}
+		}
+
+		internal static DateTime NormalizeExpiryUtc(DateTime value)
+		{
+			// LiteDB preserves MaxValue as its special unlimited-date value.
+			if (value == DateTime.MaxValue || value == DateTime.MinValue)
+				return DateTime.SpecifyKind(value, DateTimeKind.Utc);
+			return value.Kind == DateTimeKind.Local
+				? value.ToUniversalTime()
+				: DateTime.SpecifyKind(value, DateTimeKind.Utc);
 		}
 
 		private class DbApiToken

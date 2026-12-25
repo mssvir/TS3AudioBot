@@ -7,11 +7,7 @@
 // You should have received a copy of the Open Software License along with this
 // program. If not, see <https://opensource.org/licenses/OSL-3.0>.
 
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats;
-using SixLabors.ImageSharp.Formats.Gif;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Processing;
+using ImageMagick;
 using System;
 using System.IO;
 using System.Threading.Tasks;
@@ -24,6 +20,21 @@ namespace TS3AudioBot.Helper
 
 		public const int ResizeMaxWidthDefault = 320;
 
+		static ImageUtil()
+		{
+			// The installed policy restricts decoding to raster formats and disables external delegates.
+			var directory = Path.Combine(AppContext.BaseDirectory, "ImagePolicy");
+			if (!File.Exists(Path.Combine(directory, "policy.xml")))
+				throw new InvalidOperationException("Image processing policy is missing");
+			MagickNET.SetEnvironmentVariable("MAGICK_CONFIGURE_PATH", directory);
+			ResourceLimits.Width = (ulong)Limits.MaxImageDimension;
+			ResourceLimits.Height = (ulong)Limits.MaxImageDimension;
+			ResourceLimits.ListLength = 256;
+			ResourceLimits.Memory = 512UL * 1024 * 1024;
+			ResourceLimits.Disk = 0;
+			ResourceLimits.Thread = 1;
+		}
+
 		public static async Task<ImageHolder> ResizeImageSave(Stream imgStream, int resizeMaxWidth = ResizeMaxWidthDefault)
 		{
 			try
@@ -31,10 +42,9 @@ namespace TS3AudioBot.Helper
 				using var limitStream = new LimitStream(imgStream, Limits.MaxImageStreamSize);
 				using var mem = new MemoryStream();
 				await limitStream.CopyToAsync(mem);
-				mem.Seek(0, SeekOrigin.Begin);
-				return ResizeImage(mem, resizeMaxWidth);
+				return ResizeImage(mem.ToArray(), resizeMaxWidth);
 			}
-			catch (ImageFormatException)
+			catch (MagickException)
 			{
 				Log.Debug("Dropping image because of unknown format");
 				throw Error.LocalStr("Dropping image because of unknown format"); // TODO
@@ -46,38 +56,77 @@ namespace TS3AudioBot.Helper
 			}
 		}
 
-		private static ImageHolder ResizeImage(Stream imgStream, int resizeMaxWidth)
+		private static ImageHolder ResizeImage(byte[] data, int resizeMaxWidth)
 		{
-			using var img = Image.Load(imgStream);
-			if (img.Width > Limits.MaxImageDimension || img.Height > Limits.MaxImageDimension
-				|| img.Width == 0 || img.Height == 0)
-				throw Error.LocalStr("Dropping image because too large"); // TODO
+			if (resizeMaxWidth <= 0)
+				throw new ArgumentOutOfRangeException(nameof(resizeMaxWidth));
+			var info = data.Length == 0 ? null : MagickFormatInfo.Create(data);
+			if (info == null || !info.SupportsReading || !IsRasterFormat(info.ModuleFormat))
+				throw Error.LocalStr("Dropping image because of unknown format");
 
-			if (img.Width <= resizeMaxWidth)
-				return SaveAdaptive(img);
+			// The format has been identified from the bytes, never from a caller-supplied path.
+			using var images = new MagickImageCollection(data, info.Format);
+			if (images.Count == 0)
+				throw Error.LocalStr("Dropping image because of unknown format");
+			if (images.Count > 1)
+				images.Coalesce();
 
-			float ratio = img.Width / (float)img.Height;
-			img.Mutate(x => x.Resize(resizeMaxWidth, (int)(resizeMaxWidth / ratio)));
-
-			return SaveAdaptive(img);
+			foreach (var image in images)
+			{
+				if (image.Width == 0 || image.Height == 0 || image.Width > Limits.MaxImageDimension
+					|| image.Height > Limits.MaxImageDimension)
+					throw Error.LocalStr("Dropping image because too large");
+				if (image.Width > resizeMaxWidth)
+				{
+					var height = Math.Max(1, (int)((long)resizeMaxWidth * image.Height / image.Width));
+					image.Resize(new MagickGeometry((uint)resizeMaxWidth, (uint)height) { IgnoreAspectRatio = true });
+					image.ResetPage();
+				}
+			}
+			return SaveAdaptive(images);
 		}
 
-		private static ImageHolder SaveAdaptive(Image img)
+		private static bool IsRasterFormat(MagickFormat format)
 		{
-			IImageFormat format;
-			if (img.Frames.Count > 1)
+			switch (format)
 			{
-				format = GifFormat.Instance;
+			case MagickFormat.Bmp:
+			case MagickFormat.Gif:
+			case MagickFormat.Icon:
+			case MagickFormat.Jpeg:
+			case MagickFormat.Png:
+			case MagickFormat.Pnm:
+			case MagickFormat.Qoi:
+			case MagickFormat.Tga:
+			case MagickFormat.Tiff:
+			case MagickFormat.WebP:
+				return true;
+			default:
+				return false;
 			}
-			else
-			{
-				format = JpegFormat.Instance;
-			}
-			var mime = format.DefaultMimeType;
+		}
+
+		private static ImageHolder SaveAdaptive(MagickImageCollection images)
+		{
 			var mem = new MemoryStream();
-			img.Save(mem, format);
-			mem.Seek(0, SeekOrigin.Begin);
-			return new ImageHolder(mem, mime);
+			try
+			{
+				var animated = images.Count > 1;
+				if (animated)
+					images.Write(mem, MagickFormat.Gif);
+				else
+				{
+					images[0].Quality = 75;
+					images[0].Write(mem, MagickFormat.Jpeg);
+				}
+				mem.Seek(0, SeekOrigin.Begin);
+				return new ImageHolder(mem, animated ? "image/gif" : "image/jpeg");
+			}
+			catch
+			{
+				mem.Dispose();
+				throw;
+			}
 		}
 	}
 

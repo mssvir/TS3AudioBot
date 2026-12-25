@@ -77,8 +77,14 @@ namespace TSLib.Audio.Opus
 			if (disposed)
 				throw new ObjectDisposedException(nameof(OpusEncoder));
 
-			int frames = FrameCount(inputPcmSamples.Length);
-			int encodedLength = NativeMethods.opus_encode(encoder, MemoryMarshal.GetReference(inputPcmSamples), frames, out MemoryMarshal.GetReference(outputEncodedBuffer), sampleLength);
+			if (sampleLength <= 0 || sampleLength > inputPcmSamples.Length ||
+				sampleLength % (InputChannels * sizeof(short)) != 0)
+				throw new ArgumentOutOfRangeException(nameof(sampleLength));
+			if (outputEncodedBuffer.IsEmpty)
+				throw new ArgumentException("Opus output buffer must not be empty", nameof(outputEncodedBuffer));
+
+			int frames = FrameCount(sampleLength);
+			int encodedLength = NativeMethods.opus_encode(encoder, MemoryMarshal.GetReference(inputPcmSamples), frames, out MemoryMarshal.GetReference(outputEncodedBuffer), outputEncodedBuffer.Length);
 
 			if (encodedLength < 0)
 				throw new Exception("Encoding failed - " + (Errors)encodedLength);
