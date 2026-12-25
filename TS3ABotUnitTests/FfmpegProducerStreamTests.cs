@@ -251,9 +251,13 @@ namespace TS3ABotUnitTests
 			}
 		}
 
-		[TestCase(false)]
-		[TestCase(true)]
-		public async Task SupersededIcyHeadersCancelTransportBeforeServerRelease(bool replace)
+		[Test]
+		public Task IcyPendingStopCancelsTransport() => SupersededIcyHeadersCancelTransportBeforeServerRelease(false);
+
+		[Test]
+		public Task IcyPendingReplacementCancelsTransport() => SupersededIcyHeadersCancelTransportBeforeServerRelease(true);
+
+		private async Task SupersededIcyHeadersCancelTransportBeforeServerRelease(bool replace)
 		{
 			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 			var requested = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
