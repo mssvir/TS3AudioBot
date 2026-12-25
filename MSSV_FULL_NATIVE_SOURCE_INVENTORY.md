@@ -175,7 +175,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Config/ConfigEnumerable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigHelper.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Config/ConfigPart.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
-| `TS3AudioBot/Config/ConfigStructs.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigStructs.cs` | Native root/bot schema and defaults (source-only; cross-field validators, full uint64, password hashing and time parsing pending) |
 | `TS3AudioBot/Config/ConfigTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigUpgrade2.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Config/ConfigValue.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
@@ -448,3 +448,7 @@ Native media provider implements local/remote resource selection, playlist/direc
 ## R51 source-only continuation
 
 Native typed configuration tree, bounded path/wildcard/index selection, schema validation, scalar-to-array conversion, default/inherited/local values and atomic in-memory patch publication. Secret fields require an administrative file path and are omitted from ordinary snapshots. Existing config_value.h retained. Actual TOML/JSON decoding, dynamic alias creation, inherited change propagation and durable file operations remain open. No build, test, runner dispatch or release.
+
+## R52 source-only continuation
+
+Explicit root and bot configuration schema replaces reflective property discovery, preserving managed keys and defaults across connection, identity, audio, reconnect, history, events, web, paths and YouTube. Secret classification and conservative numeric range checks are deliberate; uint64 signed legacy representation, empty tables, time validation, password hashing, cross-field constraints and serialization remain open. No build/test/runner dispatch.
