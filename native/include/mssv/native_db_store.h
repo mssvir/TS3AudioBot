@@ -5,6 +5,9 @@
 #include "mssv/native_config_repository.h"
 #include "mssv/native_json.h"
 #include <sys/file.h>
+#include <set>
+#include <span>
+#include <limits>
 namespace mssv {
 struct NativeDbMetaData {
     std::string id;
@@ -19,6 +22,7 @@ class NativeDbStore {
     Fd dir_;
     Object collections_;
     bool ready_=false;
+    std::uint64_t revision_=0; // object-lifetime scoped, never persisted or reused on reopen
     static bool valid_key(std::string_view s,std::size_t max)noexcept{
         if(s.empty()||s.size()>max||s.find('\0')!=s.npos)return false;
         return ts_valid(s);
@@ -48,10 +52,10 @@ class NativeDbStore {
     }
     NativeConfigIo publish(Object next,bool replace){
         using namespace native_config_io_detail;
-        if(!ready_)return NativeConfigIo::invalid;
+        if(!ready_||revision_==std::numeric_limits<std::uint64_t>::max())return NativeConfigIo::invalid;
         auto raw=encode(next);if(!raw)return NativeConfigIo::invalid;
         auto result=write_file(dir_.value,filename,*raw,replace);
-        if(result==NativeConfigIo::ok)collections_.swap(next);
+        if(result==NativeConfigIo::ok){collections_.swap(next);++revision_;}
         else if(result==NativeConfigIo::uncertain)ready_=false;
         return result;
     }
@@ -76,6 +80,7 @@ public:
     [[nodiscard]] NativeConfigIo open(bool create){
         using namespace native_config_io_detail;
         if(ready_)return NativeConfigIo::ok;
+        if(revision_==std::numeric_limits<std::uint64_t>::max())return NativeConfigIo::invalid;
         struct stat d{};if(!dir_||fstat(dir_.value,&d)!=0||(d.st_mode&0777)!=0700||
             flock(dir_.value,LOCK_EX|LOCK_NB)!=0)return NativeConfigIo::invalid;
         struct stat f{};if(fstatat(dir_.value,filename,&f,AT_SYMLINK_NOFOLLOW)==0&&(f.st_mode&0077))return NativeConfigIo::invalid;
@@ -83,7 +88,7 @@ public:
         if(result==NativeConfigIo::missing&&create){ready_=true;result=publish({},false);if(result!=NativeConfigIo::ok)ready_=false;return result;}
         if(result!=NativeConfigIo::ok)return result;
         auto decoded=decode(raw);if(!decoded)return NativeConfigIo::invalid;
-        collections_=std::move(*decoded);ready_=true;return NativeConfigIo::ok;
+        collections_=std::move(*decoded);ready_=true;++revision_;return NativeConfigIo::ok;
     }
     [[nodiscard]] const NativeJson* find(std::string_view collection,std::string_view id)const noexcept{
         if(!ready_)return nullptr;
@@ -96,6 +101,43 @@ public:
         auto it=collections_.find(collection);if(it==collections_.end())return result;
         auto obj=std::get_if<Object>(&it->second.value);if(!obj)return {};
         result.assign(obj->begin(),obj->end());return result;
+    }
+    // Tickets are meaningful only on this serialized store instance.
+    // A caller must not hold borrowed row pointers across mutations.
+    [[nodiscard]] std::optional<std::uint64_t> revision()const noexcept{
+        return ready_?std::optional<std::uint64_t>(revision_):std::nullopt;
+    }
+    struct Mutation {
+        std::string collection,id;
+        std::optional<NativeJson> row; // nullopt erases an existing row
+        bool require_existing=false;
+    };
+    // One staged document, one fsync/rename publication, no partial updates.
+    // A stale ticket returns invalid; uncertain requires explicit reopen and
+    // reconciliation, never automatic retry of a non-idempotent operation.
+    [[nodiscard]] NativeConfigIo commit(std::uint64_t expected,std::span<const Mutation> mutations){
+        if(!ready_||expected!=revision_||mutations.empty()||mutations.size()>256)return NativeConfigIo::invalid;
+        std::set<std::pair<std::string,std::string>> keys;
+        for(const auto& m:mutations){
+            if(!valid_key(m.collection,128)||!valid_key(m.id,256)||
+                !keys.emplace(m.collection,m.id).second||
+                (m.row&&!std::holds_alternative<Object>(m.row->value)))return NativeConfigIo::invalid;
+            if((m.require_existing||!m.row)&&!find(m.collection,m.id))return NativeConfigIo::missing;
+        }
+        Object next=collections_;
+        for(const auto& m:mutations){
+            if(m.row){
+                auto c=next.try_emplace(m.collection,NativeJson{Object{}}).first;
+                auto obj=std::get_if<Object>(&c->second.value);
+                if(!obj)return NativeConfigIo::invalid;
+                obj->insert_or_assign(m.id,*m.row);
+            }else{
+                auto obj=get_collection(next,m.collection);
+                if(!obj)return NativeConfigIo::invalid;
+                obj->erase(m.id);
+            }
+        }
+        return publish(std::move(next),true);
     }
     [[nodiscard]] NativeConfigIo upsert(std::string_view collection,std::string_view id,NativeJson row){
         if(!ready_||!valid_key(collection,128)||!valid_key(id,256)||!std::holds_alternative<Object>(row.value))return NativeConfigIo::invalid;

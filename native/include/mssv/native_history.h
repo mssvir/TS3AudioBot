@@ -11,6 +11,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <set>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -140,6 +141,15 @@ public:
         std::vector<NativeAudioLogEntry> result;result.reserve(size());
         for(const auto& [id,entry]:entries_){(void)id;result.push_back(entry);}
         return result;
+    }
+    [[nodiscard]] std::uint32_t allocation_high_watermark()const noexcept{return high_watermark_;}
+    [[nodiscard]] std::vector<std::int32_t> deleted_ids()const{return {unused_.begin(),unused_.end()};}
+    [[nodiscard]] bool restore_allocator(std::uint32_t watermark,std::span<const std::int32_t> deleted){
+        if(watermark<highest_id()||watermark>static_cast<std::uint32_t>(std::numeric_limits<std::int32_t>::max())||deleted.size()>capacity_)return false;
+        std::set<std::int32_t> seen;
+        for(auto id:deleted)if(id<=0||static_cast<std::uint32_t>(id)>watermark||entries_.contains(id)||!seen.insert(id).second)return false;
+        std::deque<std::int32_t> next(deleted.begin(),deleted.end());
+        unused_.swap(next);high_watermark_=watermark;return true;
     }
     // Legacy type-name migration, without modifying an on-disk database.
     static void upgrade_v0_resource(NativeAudioResource& r){

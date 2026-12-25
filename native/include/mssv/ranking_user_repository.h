@@ -126,6 +126,21 @@ class NativeUserRepository:public IUserRepository{
     }
 public:
     explicit NativeUserRepository(NativeDbStore& db):db_(db){}
+    [[nodiscard]] std::optional<std::uint64_t> revision()const noexcept{return db_.revision();}
+    // Existing identities only; one revision covers the entire read/modify/
+    // commit sequence. No caller-supplied changes to the immutable UID/ID.
+    [[nodiscard]] NativeConfigIo update_atomic(std::uint64_t expected,std::span<const TSUser> users){
+        if(!db_.revision()||*db_.revision()!=expected||users.empty()||users.size()>256)return NativeConfigIo::invalid;
+        std::vector<NativeDbStore::Mutation> changes;changes.reserve(users.size());
+        for(const auto& u:users){
+            auto previous=find_by_id(u.Id);
+            if(!previous)return NativeConfigIo::missing;
+            if(previous->UserID!=u.UserID)return NativeConfigIo::invalid;
+            auto row=user_detail::encode(u);if(!row)return NativeConfigIo::invalid;
+            changes.push_back({std::string(collection),u.Id,std::move(row),true});
+        }
+        return db_.commit(expected,changes);
+    }
     std::optional<TSUser> find_by_id(std::string_view id)override{
         auto row=db_.find(collection,id);if(!row)return {};auto u=user_detail::decode(*row);
         if(!u||u->Id!=id)return {};return u;
