@@ -114,7 +114,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/NativeOpusEncoder.cs` | R68 partial; native_audio_codec_pipes.h direct linked stream and existing opus_stream ABI; native config and diagnostic integration pending |
 | `TS3AudioBot/Audio/NativePcmGain.cs` | R68 partial; existing native_audio_pipes.h VolumePipe direct PCM ABI; native config/diagnostics and compatibility policy pending |
 | `TS3AudioBot/Audio/NativePcmMix.cs` | R68 source implementation complete; native_audio_codec_pipes.h direct existing PCM arithmetic ABI in owned merge; graph owner wiring pending |
-| `TS3AudioBot/Audio/NativeSessionLibrary.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/NativeSessionLibrary.cs` | R77 source implementation complete; native_pinned_session_library.h bounded file SHA-256 verification, ownership checks, held-FD dlopen and required exports; optional validation adapter, direct linked service unchanged |
 | `TS3AudioBot/Audio/NativeVoiceMix.cs` | R70 source implementation complete; native_voice_receive_owner.h linked mix ABI ownership and checked read/count/lifecycle; no managed loader |
 | `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | R70 partial; native_voice_receive_owner.h serialized admission + mix, sender cleanup and expiry; transport integration pending |
 | `TS3AudioBot/Audio/PlayInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
@@ -180,7 +180,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Config/ConfigUpgrade2.cs` | R76 source implementation complete; native_config_repository.h explicit offline bot layout migration with case-insensitive pattern, no-overwrite rename and per-file outcomes; safe profile names and trusted directory required |
 | `TS3AudioBot/Config/ConfigValue.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Core.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/DbStore.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/DbStore.cs` | R77 partial; native_db_store.h bounded native document collections, metadata, atomic persistence and owner lock; LiteDB conversion, indexed history/statistics and live wiring pending |
 | `TS3AudioBot/Dependency/BasicInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
 | `TS3AudioBot/Dependency/ChainedInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
 | `TS3AudioBot/Dependency/DependencyBuilder.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
@@ -284,13 +284,13 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Rights/RightsRule.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Sessions/AnonymousSession.cs` | R67 source implementation complete; native_user_sessions.h anonymous session type |
 | `TS3AudioBot/Sessions/ApiToken.cs` | R67 source implementation complete; native_user_sessions.h legacy token metadata and existing TokenExpiry; no duplicate secret storage |
-| `TS3AudioBot/Sessions/NativeTokenSnapshotExporter.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Sessions/NativeTokenSnapshotExporter.cs` | R77 partial; native_offline_token_export.h deterministic sorted snapshot serialization with duplicate/UTF-8/tick validation and secret buffer cleansing; LiteDB offline row extraction pending |
 | `TS3AudioBot/Sessions/SessionManager.cs` | R67 source implementation complete; native_user_sessions.h epoch/generation-scoped client session create/get/remove; connection owner wiring pending |
 | `TS3AudioBot/Sessions/TokenManager.cs` | R75 partial; native_token_manager.h facade reuses native_token_store.h, token_expiry.h and UTC clock for durable issuance/lookup/revocation; DB conversion and expiry maintenance/live wiring pending |
 | `TS3AudioBot/Sessions/UserSession.cs` | R67 partial; native_user_sessions.h bounded typed association and synchronous response callback; asynchronous service response wiring pending |
 | `TS3AudioBot/Setup.cs` | R76 partial; native_setup_options.h managed CLI option parsing, exit codes and early-exit mode selection; daemon entrypoint, preflights and actual probe output wiring pending |
 | `TS3AudioBot/Ts3Client.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Upgrader.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Upgrader.cs` | R77 source implementation complete; native_db_store.h core version 0-to-1 upgrade with durable metadata write and explicit unsupported-version outcome; startup wiring pending |
 | `TS3AudioBot/Web/Api/ApiCall.cs` | R75 partial; native_api_stream.h trusted-principal call metadata and anonymous factory; plaintext token intentionally not retained, typed URI/IP and live routing pending |
 | `TS3AudioBot/Web/Api/DataStream.cs` | R75 partial; native_api_stream.h bounded owner-polled producer/sink with backpressure, EOF, cancellation and no text projection; HTTP response header and asynchronous adapter wiring pending |
 | `TS3AudioBot/Web/Api/JsonArray.cs` | Native JSON codec/API result counterpart (source-only; HTTP integration and wire parity pending) |
@@ -578,3 +578,10 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented native TOML serialization over the admitted configuration schema, root/profile open/create/save/copy/delete and inherited bot defaults/cache. Directory-relative no-follow opens, bounded regular file reads and atomic staging publication; explicit uncertain result after failed durability sync. The trusted owner must serialize changes. Delete does not recursively remove unrelated profile files; caller owns directory selection. Unknown legacy keys, TOML comment preservation, full syntax and live integration remain pending.
 - Added explicit offline layout upgrade from bot_NAME.toml to NAME/bot.toml with case-insensitive filename pattern, safe names, no-overwrite Linux rename and per-file outcomes. No migration invoked. Added managed startup option parser and exit/mode model; no actual probes or daemon startup invoked.
 - Inventory: 392 reference paths; 254 mapped (64.80%), 138 unmapped. R76 maps 3 paths (1 source-complete standalone, 2 partial); cumulative R63-R76 78 source-complete standalone/reconciled and 39 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R77 — Native pinned image, offline token serialization and document metadata
+
+- Ported optional pinned image validation for Linux x64/arm64: independently supplied SHA-256, regular bounded file, owner and write-mode admission, before/after identity and held-FD symbol loading. Native linked FFmpeg service unchanged. The trusted launcher must protect the immutable inode and dependent libraries; owner lifetime must cover all borrowed symbols. No image loaded in this stage.
+- Added native offline token snapshot serializer with exact header, ordinal UTF-16 UID ordering, strict credential/expiry validation and cleansed output ownership. Existing native snapshot reader/store retained. Actual LiteDB extraction is still absent; no credentials or production files accessed.
+- Added bounded native document store (dedicated private directory, owner lock, versioned JSON, atomic whole-document replacement, CRUD and metadata) and core version 0-to-1 upgrade. This is not a LiteDB reader or a high-throughput history database; indexed collections, migration and live integration remain pending. No DB opened or upgraded in this stage.
+- Inventory: 392 reference paths; 258 mapped (65.82%), 134 unmapped. R77 maps 4 paths (2 source-complete standalone, 2 partial); cumulative R63-R77 80 source-complete standalone/reconciled and 41 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
