@@ -188,9 +188,9 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Dependency/InjectorExtensions.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
 | `TS3AudioBot/Dependency/Module.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
 | `TS3AudioBot/Dependency/NullInjector.cs` | Native typed service graph/injector counterpart (source-only; explicit factory registration and core wiring pending) |
-| `TS3AudioBot/Environment/Stats.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Environment/SystemData.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Environment/SystemMonitor.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Environment/Stats.cs` | R73 partial; native_usage_stats.h bounded counters, per-factory playback time and ring-indexed interval sampling; persistence, aggregation and explicit upload policy pending |
+| `TS3AudioBot/Environment/SystemData.cs` | R73 partial; native_system_data.h native compiler/platform identification, bounded os-release reads and build metadata model; generated build identity wiring pending |
+| `TS3AudioBot/Environment/SystemMonitor.cs` | R73 source implementation complete; native_system_data.h native process CPU/RSS and bounded 60-sample history; reactor sampling and report API wiring pending |
 | `TS3AudioBot/Error.cs` | R69 source implementation complete; native_bot_values.h native exception message precedence and nested exception pointers |
 | `TS3AudioBot/Helper/AttributeStrings.cs` | R69 source implementation complete; native_bot_values.h warning text |
 | `TS3AudioBot/Helper/Const.cs` | R69 source implementation complete; native_bot_values.h path/config/session constants |
@@ -198,7 +198,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Helper/Diagnose/SelfDiagnoseMessage.cs` | R63 source implementation complete; native_diagnostics.h JSON fields; core diagnostics owner and parity pending |
 | `TS3AudioBot/Helper/IJsonConfig.cs` | R71 source implementation complete; native_json_config.h explicit JSON config interface, string mode, bounded parse and serialization; compact instead of indented |
 | `TS3AudioBot/Helper/ImageUtil.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Helper/Interactive.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Helper/Interactive.cs` | R73 partial; native_interactive.h bounded synchronous CLI prompts and EOF cancellation; async setup orchestration pending |
 | `TS3AudioBot/Helper/LimitStream.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
 | `TS3AudioBot/Helper/TextUtil.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Helper/TomlTools.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
@@ -218,7 +218,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Localization/strings.Designer.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/MainCommands.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Playlists/LoopMode.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/Playlists/Parser/JspfContent.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Playlists/Parser/JspfContent.cs` | R73 source implementation complete; native_jspf.h bounded native JSON playlist parser/writer, locations, metadata and duration; resolver wiring pending |
 | `TS3AudioBot/Playlists/Playlist.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/PlaylistApiExtensions.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
 | `TS3AudioBot/Playlists/PlaylistIO.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
@@ -553,3 +553,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added linked native process/session owner with move-only descriptors, one-shot start, explicit duration poll and cleanup fence. No managed fallback or duration-observer thread. Fence covers this adapter, not independent legacy/ABI call sites; global lifecycle integration and deployment/library verification remain pending. Existing native process quota and supervisor retained.
 - Added producer recovery/seek/HLS position policy, preserving single recovery before new PCM and rejecting retry for HLS. HTTP and ICY lifecycle wiring, source events and live factory integration remain partial.
 - Inventory: 392 reference paths; 236 mapped (60.20%), 156 unmapped. R72 maps 5 paths (3 source-complete standalone, 2 partial); cumulative R63-R72 72 source-complete standalone/reconciled and 27 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R73 — Native system monitoring, stats and playlist configuration
+
+- Added bounded Linux platform identification without shell processes and direct CPU/RSS sampling using process clock and procfs; fixed 60-sample history, no monitor thread. Build version/branch/hash injection and live reporting remain pending.
+- Added bounded owner-local per-factory usage counters and elapsed playback accounting. No implicit stats upload or persistence; aggregate DB and explicit opt-in upload integration remain pending. Added native JSPF parser/writer and bounded interactive CLI prompts. JSPF metadata is decoded as a single-entry object per item, matching the legacy writer; malformed input rejected. CLI uses line input and cancels on EOF/oversized line; async setup remains pending.
+- Inventory: 392 reference paths; 241 mapped (61.48%), 151 unmapped. R73 maps 5 paths (2 source-complete standalone, 3 partial); cumulative R63-R73 74 source-complete standalone/reconciled and 30 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
