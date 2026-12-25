@@ -228,14 +228,14 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Playlists/Shuffle/LinearFeedbackShiftRegister.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
 | `TS3AudioBot/Playlists/Shuffle/ListedShuffle.cs` | R63 source implementation complete; playlist_listed_shuffle.h, seeded stable permutation, bounded legacy playlist length; execution/parity pending |
 | `TS3AudioBot/Playlists/Shuffle/NormalOrder.cs` | Existing native shuffle/cursor reconciled with new queue manager (partial; not newly rewritten) |
-| `TS3AudioBot/Plugins/ITabPlugin.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/Plugin.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/PluginCommandBag.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/PluginExtensions.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/PluginManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/PluginObjects.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/PluginResponse.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Plugins/PluginStatus.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Plugins/ITabPlugin.cs` | R67 partial; native_plugins.h explicit native interfaces and metadata; native resolver and external plugin ABI pending |
+| `TS3AudioBot/Plugins/Plugin.cs` | R67 partial; native_plugins.h lifecycle, linked factory, per-bot and core instances; file discovery, resolver plugins and actual transactional publication pending |
+| `TS3AudioBot/Plugins/PluginCommandBag.cs` | R67 source implementation complete; native_command_binding.h and native_plugins.h explicit command bags in plugin instances; reflection replaced |
+| `TS3AudioBot/Plugins/PluginExtensions.cs` | R67 partial; native_plugins.h explicit logger category; logging backend pending |
+| `TS3AudioBot/Plugins/PluginManager.cs` | R67 partial; native_plugins.h lookup, start/stop/disable, bot cleanup and overview; discovery and service-owner integration pending |
+| `TS3AudioBot/Plugins/PluginObjects.cs` | R67 partial; native_plugins.h owned instance and command bag; actual dispatcher publication owner pending |
+| `TS3AudioBot/Plugins/PluginResponse.cs` | R67 source implementation complete; native_plugins.h exact enum order |
+| `TS3AudioBot/Plugins/PluginStatus.cs` | R67 source implementation complete; native_plugins.h exact enum order |
 | `TS3AudioBot/Properties.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Properties/InternalsVisibleTo.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/ResourceFactories/AudioResource.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
@@ -282,12 +282,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Rights/RightsGroup.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Rights/RightsManager.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
 | `TS3AudioBot/Rights/RightsRule.cs` | C++ typed declaration resolution/compiler and resolved tree counterpart (partial; TOML/context/daemon pending) |
-| `TS3AudioBot/Sessions/AnonymousSession.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Sessions/ApiToken.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Sessions/AnonymousSession.cs` | R67 source implementation complete; native_user_sessions.h anonymous session type |
+| `TS3AudioBot/Sessions/ApiToken.cs` | R67 source implementation complete; native_user_sessions.h legacy token metadata and existing TokenExpiry; no duplicate secret storage |
 | `TS3AudioBot/Sessions/NativeTokenSnapshotExporter.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Sessions/SessionManager.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Sessions/SessionManager.cs` | R67 source implementation complete; native_user_sessions.h epoch/generation-scoped client session create/get/remove; connection owner wiring pending |
 | `TS3AudioBot/Sessions/TokenManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Sessions/UserSession.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Sessions/UserSession.cs` | R67 partial; native_user_sessions.h bounded typed association and synchronous response callback; asynchronous service response wiring pending |
 | `TS3AudioBot/Setup.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Ts3Client.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Upgrader.cs` | Reference retained; reconcile native coverage |
@@ -516,3 +516,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Implemented explicit command and usage metadata, command bags, applied arguments, deterministic overload priority and probe-first selection with shared lazy arguments and missing-context precedence. The handler is invoked once after a successful probe; errors from an executed handler do not trigger another handler. Full parameter conversions, advanced wrapped results and command-owner integration remain pending. Public JSON property projection replaces unrestricted reflection; the owner supplies the admitted object.
 - Added typed success/error results, maps/flatten, checked range and duration helpers, dictionary removal and bounded hex diagnostics. C++ value/lifetime rules replace managed covariance, implicit result conversions and null defaults. No build/test execution.
 - Inventory: 392 reference paths; 176 mapped (44.90%), 216 unmapped. R66 maps 11 paths (7 source-complete standalone, 4 partial); cumulative R63-R66 30 source-complete standalone and 9 partial, earlier 137 mixed. No runner dispatch, merge or release; C# sources retained.
+
+### R67 — Native session ownership and linked plugin lifecycle
+
+- Implemented typed session associations, response callback state, anonymous sessions and per-connection epoch/client-generation handles to prevent stale client ID reuse. Session counts and keys are bounded; values remain caller-controlled. Response execution is synchronous for now and must be adapted to the native service owner. Token metadata uses the existing checked expiry policy; new token issuance remains with the native store.
+- Added linked native plugin interfaces, metadata, explicit factories, core/bot/command scope, owned instances, lifecycle failure cleanup, transactional command publication/removal contract, lookup, enable/disable, per-bot teardown and status formatting. The publication owner must revoke and quiesce handlers before shutdown; no dynamic module ABI, filesystem discovery, resolver plugin loading or CLR is introduced. Existing managed plugins are retained and not yet ported. Explicit shutdown is mandatory; destruction with live registrations is fail-fast. Plugin callbacks must be serialized, non-reentrant and publication exceptions must leave the registry unchanged.
+- Inventory: 392 reference paths; 188 mapped (47.96%), 204 unmapped. R67 maps 12 paths (6 source-complete standalone, 6 partial); cumulative R63-R67 36 source-complete standalone and 15 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
