@@ -372,7 +372,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Messages/BaseTypes.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Messages/Deserializer.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Messages/MessageAdditions.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Messages/PermissionTransform.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Messages/PermissionTransform.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/Messages/ResponseDictionary.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Properties.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Query/TsQueryClient.cs` | Reference retained; reconcile native coverage |
@@ -385,10 +385,10 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/TsBaseFunctions.gen.cs` | Reference retained; reconcile native coverage |
 | `TSLib/TsDnsResolver.cs` | Reference retained; reconcile native coverage |
 | `TSLib/TsEnums.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
-| `TSLib/TsPermissionHelper.cs` | Reference retained; reconcile native coverage |
+| `TSLib/TsPermissionHelper.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/TsVersion.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
-| `TSLib/Types.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Types.gen.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Types.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
+| `TSLib/Types.gen.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/WaitBlock.cs` | Reference retained; reconcile native coverage |
 | `TSLib/dnc2_compat/Extensions.cs` | Reference retained; reconcile native coverage |
 | `TSLib/dnc2_compat/Range.cs` | Reference retained; reconcile native coverage |
@@ -480,3 +480,7 @@ Native rights policy connects R57 TOML tree, R41 compiler and R45 matcher evalua
 ## R59 source-only continuation
 
 Generated native catalog from pinned managed sources: 23 enums, 197 error entries, 250 logical permission entries, 144 historical version records and 23 protocol limits. Includes name/description lookup, build selection and a caller-supplied mandatory signature verifier. Logical permission ordinals must not be used as dynamic server IDs. Existing native transport types remain separate until owner integration. No build/test/runner dispatch.
+
+## R60 source-only continuation
+
+Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UID syntax validation and channel path helper. Dynamic server permission ID mapping is separated from logical enum ordinals, with ordered permission overview folding based on the managed precedence implementation. Unknown/duplicate mappings reject rather than map to zero. No claim of live protocol interoperability. No build/test/runner dispatch.
