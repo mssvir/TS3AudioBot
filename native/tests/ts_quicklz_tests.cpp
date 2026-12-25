@@ -48,14 +48,15 @@ void encoder_roundtrips()
     expect(r.status==D::Status::ok && r.size==expected.size() &&
         std::equal(expected.begin(),expected.end(),encoded.begin()),"literal exact wire");
     expect(E::encode(abc,std::span{encoded}.first(1)).status==D::Status::insufficient_space,"encoder capacity");
-    for(std::size_t n: {0u,1u,10u,11u,30u,31u,32u,215u,216u,217u,1024u,65536u}){
-        for(unsigned mode=0;mode<3;++mode){
+    for(std::size_t n: {0u,1u,10u,11u,30u,31u,32u,63u,127u,215u,216u,217u,487u,489u,1024u,4096u,65536u}){
+        for(unsigned mode=0;mode<4;++mode){
             std::vector<std::uint8_t> input(n), result(n);
             std::uint32_t random=0x12345678u;
             for(std::size_t i=0;i<n;++i){
                 random^=random<<13;random^=random>>17;random^=random<<5;
                 input[i]=mode==0?0:mode==1?static_cast<std::uint8_t>("abc"[i%3]):
-                    static_cast<std::uint8_t>(random);
+                    mode==2?static_cast<std::uint8_t>(random):
+                    (i%97<80?static_cast<std::uint8_t>(i%5):static_cast<std::uint8_t>(random));
             }
             std::vector<std::uint8_t> packed(E::capacity_for(n));
             const auto e=E::encode(input,packed);
