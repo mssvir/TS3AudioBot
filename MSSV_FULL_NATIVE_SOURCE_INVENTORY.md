@@ -169,7 +169,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/CommandSystem/Text/TextModFlag.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
 | `TS3AudioBot/CommandSystem/Text/TextModHelper.cs` | Native styled text and bounded UTF-8 splitting counterpart (source-only; exact formatting parity pending) |
 | `TS3AudioBot/CompatibilityProbe.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Config/Config.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/Config.cs` | R76 partial; native_config_repository.h native root/profile read/create/save/copy/delete, TOML writer and layered schema cache; live config wiring, unknown key and comment preservation, full legacy TOML pending |
 | `TS3AudioBot/Config/ConfigArray.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigDynamicTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigEnumerable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
@@ -177,7 +177,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Config/ConfigPart.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Config/ConfigStructs.cs` | Native root/bot schema and defaults (source-only; cross-field validators, full uint64, password hashing and time parsing pending) |
 | `TS3AudioBot/Config/ConfigTable.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
-| `TS3AudioBot/Config/ConfigUpgrade2.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Config/ConfigUpgrade2.cs` | R76 source implementation complete; native_config_repository.h explicit offline bot layout migration with case-insensitive pattern, no-overwrite rename and per-file outcomes; safe profile names and trusted directory required |
 | `TS3AudioBot/Config/ConfigValue.cs` | Native configuration tree/path/schema/state counterpart (source-only; parser, dynamic creation and change events pending) |
 | `TS3AudioBot/Core.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/DbStore.cs` | Reference retained; reconcile native coverage |
@@ -288,7 +288,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Sessions/SessionManager.cs` | R67 source implementation complete; native_user_sessions.h epoch/generation-scoped client session create/get/remove; connection owner wiring pending |
 | `TS3AudioBot/Sessions/TokenManager.cs` | R75 partial; native_token_manager.h facade reuses native_token_store.h, token_expiry.h and UTC clock for durable issuance/lookup/revocation; DB conversion and expiry maintenance/live wiring pending |
 | `TS3AudioBot/Sessions/UserSession.cs` | R67 partial; native_user_sessions.h bounded typed association and synchronous response callback; asynchronous service response wiring pending |
-| `TS3AudioBot/Setup.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Setup.cs` | R76 partial; native_setup_options.h managed CLI option parsing, exit codes and early-exit mode selection; daemon entrypoint, preflights and actual probe output wiring pending |
 | `TS3AudioBot/Ts3Client.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Upgrader.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Web/Api/ApiCall.cs` | R75 partial; native_api_stream.h trusted-principal call metadata and anonymous factory; plaintext token intentionally not retained, typed URI/IP and live routing pending |
@@ -572,3 +572,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added TokenManager facade using the existing durable single-owner store and checked UTC expiry arithmetic. Only committed issuance returns a UID:token string; owner must cleanse it. No plaintext token logging or automatic deletion during lookup. Existing native 64-hex token format retained, no duplicate persistence backend. LiteDB import and expiry maintenance remain pending.
 - Added bounded API call metadata from admitted principals (no retained plaintext token) and owner-driven response streaming with partial sink consumption, backpressure, cancellation and EOF. No HTTP framing integration or per-stream thread.
 - Inventory: 392 reference paths; 251 mapped (64.03%), 141 unmapped. R75 maps 5 paths (5 partial); cumulative R63-R75 77 source-complete standalone/reconciled and 37 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R76 — Native configuration persistence and startup options
+
+- Implemented native TOML serialization over the admitted configuration schema, root/profile open/create/save/copy/delete and inherited bot defaults/cache. Directory-relative no-follow opens, bounded regular file reads and atomic staging publication; explicit uncertain result after failed durability sync. The trusted owner must serialize changes. Delete does not recursively remove unrelated profile files; caller owns directory selection. Unknown legacy keys, TOML comment preservation, full syntax and live integration remain pending.
+- Added explicit offline layout upgrade from bot_NAME.toml to NAME/bot.toml with case-insensitive filename pattern, safe names, no-overwrite Linux rename and per-file outcomes. No migration invoked. Added managed startup option parser and exit/mode model; no actual probes or daemon startup invoked.
+- Inventory: 392 reference paths; 254 mapped (64.80%), 138 unmapped. R76 maps 3 paths (1 source-complete standalone, 2 partial); cumulative R63-R76 78 source-complete standalone/reconciled and 39 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
