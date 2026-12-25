@@ -204,8 +204,8 @@ private:
 };
 // Single-use binding for a trusted connection owner. Do not construct
 // metadata from caller-supplied claims: sequence is the OUTER packet ID
-// and verified generation, not the inner audio ID. The current native
-// transport's parsed observer does not expose that tuple yet.
+// and verified generation, not the inner audio ID. The authenticated
+// transport observer now supplies that tuple without a cleartext fallback.
 class ConnectionVoiceBinding {
     std::mutex gate_;
     const std::uint64_t epoch_;

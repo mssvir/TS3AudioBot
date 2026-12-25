@@ -115,6 +115,11 @@ struct IncomingVoiceSink {
     void* context=nullptr;
     bool (*consume)(void*,const IncomingVoiceView&,VoicePacketProtection) noexcept=nullptr;
     bool allow_cleartext=false;
+    // Strict authenticated mode, independent of the legacy parsed callback.
+    // Outer sequence comes from the successful EAX open, not inner voice_id.
+    // Delivery is fire-and-forget: a policy drop still consumes replay state.
+    void (*authenticated)(void*,Sequence,const IncomingVoiceView&,std::span<const std::uint8_t>) noexcept=nullptr;
+    [[nodiscard]] bool enabled()const noexcept{return consume||authenticated;}
 };
 // S2C layout from AudioPacketReader.Write: ID, sender, codec, data.
 // Borrowed view, no authentication, sequence admission, jitter handling

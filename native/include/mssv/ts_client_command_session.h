@@ -154,8 +154,9 @@ public:
         if(init_pending_)return R::ignored;
         const auto view=parse_datagram(Direction::server_to_client,raw);
         if(!view)return R::ignored;
-        if(view->header.type==Type::voice){
-            return voice.consume&&gate_.receive_voice(id,now,raw,scratch,voice)?R::voice:R::ignored;
+        if(view->header.type==Type::voice||
+            (view->header.type==Type::voice_whisper&&voice.authenticated)){
+            return voice.enabled()&&gate_.receive_voice(id,now,raw,scratch,voice)?R::voice:R::ignored;
         }
         if(view->header.has(Flag::unencrypted)){
             if(!keepalive_||!ready())return R::ignored;

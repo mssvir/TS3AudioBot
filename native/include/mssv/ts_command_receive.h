@@ -77,12 +77,13 @@ public:
     [[nodiscard]] bool receive_voice(std::span<const std::uint8_t> raw,
         std::span<std::uint8_t> scratch,IncomingVoiceSink sink) noexcept
     {
-        if(!ready()||!sink.consume)return false;
+        if(!ready()||!sink.enabled())return false;
         const auto packet=parse_datagram(Direction::server_to_client,raw);
-        if(!packet||packet->header.type!=Type::voice||packet->header.has(Flag::compressed)||
-            packet->header.has(Flag::fragmented))return false;
+        if(!packet||(packet->header.type!=Type::voice&&
+            !(sink.authenticated&&packet->header.type==Type::voice_whisper))||
+            packet->header.has(Flag::compressed)||packet->header.has(Flag::fragmented))return false;
         if(packet->header.has(Flag::unencrypted)){
-            if(!sink.allow_cleartext)return false;
+            if(sink.authenticated||!sink.consume||!sink.allow_cleartext)return false;
             const auto checked=receiver_.cleartext_voice(raw);
             if(!checked)return false;
             const auto voice=parse_incoming_voice(Type::voice,checked->payload);
@@ -93,7 +94,14 @@ public:
         {
             const auto& observer=*static_cast<const IncomingVoiceSink*>(context);
             const auto voice=parse_incoming_voice(opened.header.type,payload);
-            return voice&&voice->sender_id&&
+            if(observer.authenticated){
+                // No replay of a previously authenticated but unconsented,
+                // malformed or rate-limited packet after a policy change.
+                if(voice&&voice->sender_id)observer.authenticated(observer.context,
+                    {opened.header.packet_id,opened.generation},*voice,payload);
+                return true;
+            }
+            return voice&&voice->sender_id&&observer.consume&&
                 observer.consume(observer.context,*voice,VoicePacketProtection::authenticated);
         };
         return receiver_.receive_bounded(raw,scratch,127,127,admit,&sink).status==ReceiveStatus::admitted;

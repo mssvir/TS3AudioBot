@@ -209,6 +209,50 @@ void client_session_confirmation()
         !gate.check_time(1,103)&&!gate.check_time(2,110)&&gate.phase()==P::disconnected,
         "stale epoch and terminal handshake deadline");
 }
+void authenticated_voice_metadata(){
+    constexpr auto direction=Direction::server_to_client;
+    std::array<std::uint8_t,10> alpha{},beta{};
+    std::array<std::uint8_t,20> shared{};shared[0]=42;
+    CryptoMaterial sender;CommandReceiver receiver;
+    expect(sender.initialize(alpha,beta,shared)&&receiver.initialize(alpha,beta,shared),"voice init");
+    struct Observe {
+        unsigned calls=0;
+        Sequence outer{};
+        std::uint16_t inner=0,sender=0;
+        bool whisper=false,allow=false,delivered=false;
+        static void consume(void* p,Sequence seq,const IncomingVoiceView& v,std::span<const std::uint8_t> payload)noexcept{
+            auto& o=*static_cast<Observe*>(p);++o.calls;o.outer=seq;
+            o.inner=v.voice_id;o.sender=v.sender_id;o.whisper=v.whisper;
+            o.delivered=o.allow&&payload.size()==6;
+        }
+    } observer;
+    IncomingVoiceSink sink{};sink.context=&observer;sink.authenticated=&Observe::consume;
+    std::array<std::uint8_t,32> raw{},scratch{};
+    const std::array<std::uint8_t,6> payload{0x12,0x34,0,7,5,0x42};
+    const auto build=[&](Type type,Sequence seq){
+        auto n=seal_encrypted_packet(sender,direction,Header{seq.id,0,type,0},seq,payload,raw);
+        expect(n.has_value(),"voice seal");return std::span<const std::uint8_t>(raw).first(*n);
+    };
+    auto wire=build(Type::voice,{1,0});scratch.fill(0x55);
+    expect(receiver.receive_voice(wire,scratch,sink)&&observer.calls==1&&
+        observer.outer.id==1&&observer.outer.generation==0&&observer.inner==0x1234&&
+        observer.sender==7&&!observer.whisper&&!observer.delivered,"outer sequence not inner");
+    expect(std::all_of(scratch.begin(),scratch.begin()+6,[](auto x){return x==0;}),"voice plaintext wiped");
+    observer.allow=true;
+    expect(!receiver.receive_voice(wire,scratch,sink)&&observer.calls==1,"consent change cannot replay");
+    wire=build(Type::voice,{2,0});raw[0]^=1;
+    expect(!receiver.receive_voice(wire,scratch,sink)&&observer.calls==1,"tampered EAX never delivered");
+    raw[0]^=1;
+    expect(receiver.receive_voice(wire,scratch,sink)&&observer.calls==2&&observer.delivered,"authenticated voice");
+    wire=build(Type::voice_whisper,{1,0});
+    expect(receiver.receive_voice(wire,scratch,sink)&&observer.calls==3&&observer.whisper,"independent whisper lane");
+    expect(!receiver.receive_voice(wire,scratch,sink)&&observer.calls==3,"whisper replay");
+    auto plain=seal_plain_packet(sender,direction,Header{3,0,Type::voice,0x80},payload,raw);
+    sink.allow_cleartext=true;
+    expect(plain&&!receiver.receive_voice(std::span(raw).first(*plain),scratch,sink)&&observer.calls==3,
+        "strict observer never downgrades even if legacy flag set");
 }
-int main(){try{exercise();bounded_candidates();command_receive_pipeline();client_session_confirmation();std::cout<<"mssv session receive tests: ok\n";return 0;}
+
+}
+int main(){try{authenticated_voice_metadata();exercise();bounded_candidates();command_receive_pipeline();client_session_confirmation();std::cout<<"mssv session receive tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

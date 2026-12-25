@@ -2,6 +2,8 @@
 #ifndef MSSV_TS_OWNED_CONNECTION_H
 #define MSSV_TS_OWNED_CONNECTION_H
 #include "mssv/ts_owned_handshake_step.h"
+#include <memory>
+#include <sys/socket.h>
 
 namespace mssv::ts {
 enum class OwnedConnectionPhase { bootstrap,confirming,connected };
@@ -19,6 +21,18 @@ struct OwnedConnectionIo {
     std::optional<UdpCommandInput> input;
     bool datagram_sent=false;
     std::optional<Header> transmitted_header{};
+};
+
+// Optional application receive owner. The kernel-selected endpoint and
+// current transport attempt are supplied by OwnedConnection only after
+// independent trust, key negotiation and authenticated initserver.
+// No callback may retain the borrowed payload or reenter the connection.
+class AuthenticatedVoiceObserver {
+public:
+    virtual ~AuthenticatedVoiceObserver()=default;
+    virtual bool begin(std::uint64_t attempt,const sockaddr* peer,socklen_t size,std::uint64_t now)noexcept=0;
+    virtual void receive(Sequence outer,const IncomingVoiceView&,std::span<const std::uint8_t>,std::uint64_t now)noexcept=0;
+    virtual void close()noexcept=0;
 };
 
 struct ServerKeyVerifier {
@@ -40,7 +54,7 @@ public:
     explicit OwnedConnection(const Identity& identity,std::span<char> response_storage,
         ServerKeyVerifier verifier,bool keepalive=false) noexcept
         :identity_(identity),verifier_(verifier),driver_(response_storage,keepalive){}
-    ~OwnedConnection() noexcept {clear_clientinit();}
+    ~OwnedConnection() noexcept {retire_voice();clear_clientinit();}
     OwnedConnection(const OwnedConnection&)=delete;
     OwnedConnection& operator=(const OwnedConnection&)=delete;
     // Optional diagnostics, bound only before transport admission. Recorder
@@ -49,6 +63,23 @@ public:
     [[nodiscard]] std::uint64_t attempt() const noexcept {return driver_.attempt();}
     [[nodiscard]] bool ready() const noexcept {return driver_.ready();}
     [[nodiscard]] BootstrapDiagnostic bootstrap_diagnostic() const noexcept {return driver_.bootstrap_diagnostic();}
+    // The owner must explicitly opt in, normally at confirmation before
+    // voice traffic. No cleartext fallback or implicit sender consent.
+    [[nodiscard]] bool attach_authenticated_voice(std::uint64_t id,Time now,
+        std::shared_ptr<AuthenticatedVoiceObserver> observer)noexcept
+    {
+        retire_voice_if_stale();
+        auto ms=ticks(now);
+        if(voice_||!observer||!id||id!=attempt()||!ready()||!ms)return false;
+        sockaddr_storage peer{};socklen_t size=sizeof(peer);
+        if(getpeername(driver_.fd(),reinterpret_cast<sockaddr*>(&peer),&size)!=0)return false;
+        if(!observer->begin(id,reinterpret_cast<const sockaddr*>(&peer),size,*ms))return false;
+        voice_attempt_=id;voice_=std::move(observer);return true;
+    }
+    [[nodiscard]] bool detach_authenticated_voice(std::uint64_t id)noexcept{
+        if(!id||!voice_||id!=voice_attempt_)return false;
+        retire_voice();return true;
+    }
 
     [[nodiscard]] std::optional<std::uint64_t> start(const sockaddr* endpoint,socklen_t length,
         ClientHandshakeMode mode,std::uint32_t timestamp,Time now,Time deadline,
@@ -60,6 +91,7 @@ public:
         ParsedCommandText parsed{};
         if(!parse_command_text(clientinit,CommandTextKind::named,parsed)||parsed.name!="clientinit"||
             parsed.row_count!=1||parsed.option_count)return std::nullopt;
+        retire_voice();
         if(driver_.open(endpoint,length)!=0)return std::nullopt;
         session_epoch_=0;clear_clientinit();
         const auto id=attempt();
@@ -98,6 +130,7 @@ public:
         bool readable,bool writable,std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,
         IncomingVoiceSink voice={}) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         using R=OwnedHandshakeStep;using I=UdpCommandInput;
         if(!id||id!=attempt())return {R::stale,{}};
         if(!session_epoch_){
@@ -120,6 +153,20 @@ public:
             return {accepted?R::progress:R::waiting,{},accepted,transmitted};
         }
         if(!readable||!driver_.read_interest(session_epoch_))return {R::waiting,{}};
+        // Registered owner takes precedence over a temporary diagnostic
+        // observer; one delivery path, never duplicate decoding.
+        struct Delivery {
+            AuthenticatedVoiceObserver* observer;
+            std::uint64_t now;
+            static void invoke(void* opaque,Sequence seq,const IncomingVoiceView& view,
+                std::span<const std::uint8_t> payload)noexcept{
+                auto& d=*static_cast<Delivery*>(opaque);
+                d.observer->receive(seq,view,payload,d.now);
+            }
+        } delivery{voice_.get(),*ms};
+        if(voice_&&voice_attempt_==id){
+            voice={};voice.context=&delivery;voice.authenticated=&Delivery::invoke;
+        }
         const auto input=driver_.receive_one(session_epoch_,*ms,raw,scratch,voice);
         switch(input){
         case I::failed:return {R::failed,input};
@@ -153,6 +200,7 @@ public:
     [[nodiscard]] CommandSessionMessage take(std::uint64_t id,Time now,Type lane,
         std::span<std::uint8_t> assembled,std::span<std::uint8_t> text) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         if(!id||id!=attempt()||!session_epoch_)return {};
         const auto ms=ticks(now);
         if(!ms){(void)stop(id);return {SessionGateOutput::failed,0,{}};}
@@ -162,6 +210,7 @@ public:
     // The attempt guard does not replace the owner's track-generation guard.
     [[nodiscard]] bool discard_staged_voice(std::uint64_t id,Time now) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         if(!id||id!=attempt()||!session_epoch_)return false;
         const auto ms=ticks(now);
         if(!ms){(void)stop(id);return false;}
@@ -170,6 +219,7 @@ public:
     [[nodiscard]] VoiceStageStatus stage_voice(std::uint64_t id,Time now,
         VoiceCodec codec,std::span<const std::uint8_t> audio) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         if(!id||id!=attempt()||!session_epoch_)return VoiceStageStatus::not_ready;
         const auto ms=ticks(now);
         if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
@@ -179,6 +229,7 @@ public:
         VoiceCodec codec,std::span<const std::uint64_t> channels,std::span<const std::uint16_t> clients,
         std::span<const std::uint8_t> audio) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         if(!id||id!=attempt()||!session_epoch_)return VoiceStageStatus::not_ready;
         const auto ms=ticks(now);
         if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
@@ -188,6 +239,7 @@ public:
         VoiceCodec codec,WhisperGroupType type,WhisperGroupTarget target,std::uint64_t target_id,
         std::span<const std::uint8_t> audio) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         if(!id||id!=attempt()||!session_epoch_)return VoiceStageStatus::not_ready;
         const auto ms=ticks(now);
         if(!ms){(void)stop(id);return VoiceStageStatus::failed;}
@@ -197,6 +249,7 @@ public:
         std::span<const CommandField> fields,std::uint64_t token,std::uint64_t timeout,
         std::span<char> scratch) noexcept
     {
+        VoiceRetirementGuard guard{*this};
         if(!id||id!=attempt()||!session_epoch_)return {TrackedSendStatus::not_ready,{}};
         const auto ms=ticks(now);
         if(!ms){(void)stop(id);return {TrackedSendStatus::not_ready,{}};}
@@ -210,10 +263,21 @@ public:
     {
         if(!id||id!=attempt())return false;
         const bool closed=session_epoch_?driver_.close(session_epoch_):driver_.close_bootstrap(id);
-        if(closed){session_epoch_=0;clear_clientinit();}
+        if(closed){retire_voice();session_epoch_=0;clear_clientinit();}
+        else retire_voice_if_stale();
         return closed;
     }
 private:
+    void retire_voice()noexcept{
+        if(voice_){auto observer=std::move(voice_);voice_attempt_=0;observer->close();}
+    }
+    void retire_voice_if_stale()noexcept{
+        if(voice_&&(!ready()||voice_attempt_!=attempt()))retire_voice();
+    }
+    struct VoiceRetirementGuard {
+        OwnedConnection& owner;
+        ~VoiceRetirementGuard(){owner.retire_voice_if_stale();}
+    };
     static std::optional<std::uint64_t> ticks(Time now) noexcept
     {
         if(now<Time{})return std::nullopt;
@@ -236,6 +300,8 @@ private:
     std::array<char,normal_outgoing_limit-mac_size-header_size(Direction::client_to_server)> clientinit_{};
     std::size_t clientinit_size_=0;
     std::uint64_t session_epoch_=0;
+    std::uint64_t voice_attempt_=0;
+    std::shared_ptr<AuthenticatedVoiceObserver> voice_;
 };
 } // namespace mssv::ts
 #endif

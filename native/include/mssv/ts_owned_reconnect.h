@@ -93,6 +93,17 @@ public:
             !valid_time(now))return {};
         last_now_=now;return connection_.take(attempt,now,lane,assembled,text);
     }
+    // Attach only through the current confirmed logical and transport IDs.
+    // The normal shared poll dispatcher then delivers authenticated voice.
+    [[nodiscard]] bool attach_authenticated_voice(std::uint64_t id,std::uint64_t attempt,Time now,
+        std::shared_ptr<AuthenticatedVoiceObserver> observer)noexcept{
+        if(id!=epoch()||!attempt||attempt!=transport_attempt_||attempt!=connection_.attempt()||
+            phase()!=ReconnectPhase::connected||!valid_time(now))return false;
+        last_now_=now;return connection_.attach_authenticated_voice(attempt,now,std::move(observer));
+    }
+    [[nodiscard]] bool detach_authenticated_voice(std::uint64_t id,std::uint64_t attempt)noexcept{
+        return id==epoch()&&attempt==transport_attempt_&&connection_.detach_authenticated_voice(attempt);
+    }
     // Only the confirmed, current logical epoch and transport attempt may
     // retire its unsent audio. The track owner checks its own generation.
     [[nodiscard]] bool discard_staged_voice(std::uint64_t id,std::uint64_t attempt,Time now) noexcept
