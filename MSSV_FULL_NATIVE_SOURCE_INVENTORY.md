@@ -375,15 +375,15 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Messages/PermissionTransform.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/Messages/ResponseDictionary.cs` | Native message schema and variant decoder in ts_message_catalog.h / ts_message_decoder.h; typed consumers, enum validation and dispatch remain |
 | `TSLib/Properties.cs` | R81 reconciled managed-only assembly metadata; existing friend/public API boundaries retained, no new public receive plugin API; native/NATIVE_ACCESS_POLICY.md |
-| `TSLib/Query/TsQueryClient.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Query/TsQueryClient.cs` | R83 partial; ts_query_protocol.h bounded query greeting, LFCR/CRLF framing, one outstanding response, notifications and timeout-close; socket/secure transport and full command hookup pending |
 | `TSLib/Query/TsQueryClient.gen.cs` | R82 source implementation complete standalone; ts_client_events.h generated query event set and ordered batch/each callbacks over decoded rows; live transport hookup pending |
 | `TSLib/Scheduler/DedicatedTaskScheduler.cs` | R81 partial; ts_owner_scheduler.h bounded cross-thread posting, owner-polled timer/task dispatch, cleanup admission; no per-bot thread, .NET async task/future equivalence and reactor wiring pending |
 | `TSLib/Scheduler/DispatcherHelper.cs` | R81 source implementation complete standalone; ts_owner_scheduler.h dispatcher title/log ID formatting |
 | `TSLib/Scheduler/TickWorker.cs` | R81 source implementation complete standalone; ts_owner_scheduler.h generation-safe positive-interval timer creation/enable/disable/update/removal and monotonic dispatch |
-| `TSLib/TsBaseFunctions.FileTransfer.cs` | Reference retained; reconcile native coverage |
-| `TSLib/TsBaseFunctions.cs` | Reference retained; reconcile native coverage |
-| `TSLib/TsBaseFunctions.gen.cs` | Reference retained; reconcile native coverage |
-| `TSLib/TsDnsResolver.cs` | Reference retained; reconcile native coverage |
+| `TSLib/TsBaseFunctions.FileTransfer.cs` | R83 partial; ts_file_transfer.h bounded owner-driven upload/download data transfer, key prefix, byte-count and optional MD5, cancel/deadline; trusted peer socket, stream lifetime, resume negotiation and stats hookup pending |
+| `TSLib/TsBaseFunctions.cs` | R83 partial; ts_base_requests.h concrete shared client/channel/group/file commands, hybrid descriptors and typed decoding over existing builders; remaining wrappers/permissions and full transport routing pending |
+| `TSLib/TsBaseFunctions.gen.cs` | R83 partial; ts_base_requests.h generic typed/void/hybrid request and response adapters with ts_client_events.h common event sets; raw dictionary and live routing integration pending |
+| `TSLib/TsDnsResolver.cs` | R83 partial; ts_dns_resolver.h numeric IPv4/IPv6 parsing, system address/SRV worker lookup, bounded cache and nickname/TSDNS policy callbacks; concrete nickname/TSDNS transports, SRV weighting and worker wiring pending |
 | `TSLib/TsEnums.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
 | `TSLib/TsPermissionHelper.cs` | Native strong ID types / permission mapping and ordered merge counterpart (source-only; transport integration pending) |
 | `TSLib/TsVersion.cs` | Native generated protocol catalog / version and limits counterpart (source-only; runtime wiring and verification pending) |
@@ -616,3 +616,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 
 - Generated 11 native Book value records (214 fields), 176 direct M2B assignments, and event sets for 73 full-client and 14 query notifications from the retained C# files. Added an owner-local epoch-scoped Book projection with ordering, subscription, client/group and connection metadata, and batch/each event callbacks. Projection is not an authorization source. Custom limit/type/talk-power conversion, graph validation, typed projection and live hookup remain pending.
 - Inventory: 392 reference paths; 288 mapped/reconciled (73.47%), 104 unmapped. R82 covers 2 standalone implementations and 3 partial paths; cumulative R63-R82 90 source-complete standalone/reconciled and 61 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.
+
+### R83 — Query protocol, DNS and bounded file transfer
+
+- Added serialized ServerQuery framing with handshake, one outstanding response, notification decode and connection abandonment on command timeout. Added shared command descriptors and concrete client/channel/group/file/query wrappers. TCP/TLS/SSH admission and live routing remain pending.
+- Added system DNS and SRV worker resolution with endpoint admission, bounded cache keyed by default port and optional trusted nickname/TSDNS backends. No lookup performed. Added bounded upload/download data pump, transfer-key prefix, exact byte limits, optional MD5, cancellation and timeout. Actual peer-bound transfer sockets and resume/stats wiring pending.
+- Qualified generated Book Server type to avoid name shadowing. Inventory: 392 reference paths; 293 mapped/reconciled (74.74%), 99 unmapped. R83 maps 5 partial paths; cumulative R63-R83 90 source-complete standalone/reconciled and 66 partial, earlier 137 mixed. No build, test, runner dispatch, merge or release; C# sources retained.

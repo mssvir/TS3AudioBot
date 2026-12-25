@@ -240,6 +240,6 @@ struct Connection {
     std::map<catalog::ClientId,Client> Clients{};
     std::map<catalog::ServerGroupId,ServerGroup> Groups{};
     catalog::ClientId OwnClient{};
-    Server Server{};
+    mssv::ts::book::Server Server{};
 };
 }
