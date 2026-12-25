@@ -137,7 +137,7 @@ public:
     }
     void dispose()noexcept{
         if(disposed_)return;
-        disposed_=true;pending_=attachment_=0;primary_=nullptr;end_.reset();update_.reset();
+        disposed_=true;paused_=true;pending_=attachment_=0;primary_=nullptr;end_.reset();update_.reset();
         encoder_.set_out(nullptr);merge_.clear();extras_.clear();extra_end_count_=0;
     }
 };
