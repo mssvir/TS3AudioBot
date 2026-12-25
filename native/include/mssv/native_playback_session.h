@@ -3,11 +3,13 @@
 #define MSSV_NATIVE_PLAYBACK_SESSION_H
 
 #include "mssv/pcm_fd_pump.h"
+#include "mssv/icy_decoder_input.h"
 #include "mssv/process_session.h"
 #include <cerrno>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <unistd.h>
 
@@ -50,6 +52,46 @@ public:
     [[nodiscard]] Start start(const char* executable, const char* const* args,
                               std::uint32_t count) noexcept
     {
+        return start_impl(executable,args,count,0);
+    }
+
+    // ICY caller owns the HTTP transport and supplies bounded wire chunks.
+    // Existing file/HLS start remains unchanged. The input fd is owned only
+    // by this session, and stop/fail always closes it.
+    [[nodiscard]] Start start_icy(const char* executable,const char* const* args,
+        std::uint32_t count,std::uint32_t interval) noexcept
+    {
+        if (!interval) return {MSSV_SESSION_SPAWN_FAILED,EINVAL,0};
+        return start_impl(executable,args,count,interval);
+    }
+    using IcyResult=IcyDecoderInput::Result;
+    [[nodiscard]] int icy_writable_fd() const noexcept {return icy_?icy_->writable_fd():-1;}
+    [[nodiscard]] IcyResult feed_icy(std::span<const std::uint8_t> wire,
+        IcyDecoderInput::Metadata metadata=nullptr,void* context=nullptr) noexcept
+    {
+        if(!icy_||terminal_)return {IcyDecoderInput::State::failed,0,EINVAL};
+        const auto result=icy_->feed(wire,metadata,context);
+        if(result.state==IcyDecoderInput::State::failed)(void)fail(result.error);
+        return result;
+    }
+    [[nodiscard]] IcyResult flush_icy() noexcept
+    {
+        if(!icy_||terminal_)return {IcyDecoderInput::State::failed,0,EINVAL};
+        const auto result=icy_->flush();
+        if(result.state==IcyDecoderInput::State::failed)(void)fail(result.error);
+        return result;
+    }
+    [[nodiscard]] IcyResult finish_icy() noexcept
+    {
+        if(!icy_||terminal_)return {IcyDecoderInput::State::failed,0,EINVAL};
+        const auto result=icy_->finish();
+        if(result.state==IcyDecoderInput::State::failed)(void)fail(result.error);
+        return result;
+    }
+private:
+    [[nodiscard]] Start start_impl(const char* executable,const char* const* args,
+        std::uint32_t count,std::uint32_t icy_interval) noexcept
+    {
         if (session_) return {MSSV_SESSION_SPAWN_FAILED, EBUSY, 0};
         if (!pipeline_.valid() || !pipeline_.stop())
             return {MSSV_SESSION_SPAWN_FAILED, EIO, 0};
@@ -60,7 +102,11 @@ public:
         if (result.status != MSSV_SESSION_STARTED) return result;
         session_.reset(raw);
         const int in = mssv_session_take_stdin(raw);
-        if (in >= 0) (void)close(in);
+        if(icy_interval){
+            icy_.reset(new(std::nothrow) IcyDecoderInput(in,icy_interval));
+            if(!icy_){if(in>=0)(void)close(in);(void)fail(ENOMEM);return {MSSV_SESSION_SPAWN_FAILED,ENOMEM,0};}
+            if(!icy_->valid()){(void)fail(EIO);return {MSSV_SESSION_SPAWN_FAILED,EIO,0};}
+        } else if (in >= 0) (void)close(in);
         pump_.emplace(mssv_session_take_stdout(raw));
         if (!pump_->valid()) {
             fail(EIO);
@@ -75,6 +121,7 @@ public:
         return result;
     }
 
+public:
     // Serialized track replacement/seek. Owner must detach from any
     // reactor first, which discards its held packet. Never spawn the
     // replacement if cleanup fails; failed spawn leaves an idle source.
@@ -109,6 +156,7 @@ public:
         if (grace_ms > 10000 || kill_ms > 10000) return EINVAL;
         paused_ = true;
         const bool reset = pipeline_.stop();
+        icy_.reset();
         pump_.reset();
         if (session_) {
             const auto code = mssv_session_stop(session_.get(), grace_ms, kill_ms);
@@ -195,6 +243,7 @@ private:
     Step fail(int error) noexcept
     {
         pause();
+        icy_.reset();
         pump_.reset();
         auto result = make(Action::failed);
         result.error = error != 0 ? error : EIO;
@@ -205,6 +254,7 @@ private:
 
     std::unique_ptr<mssv_process_session, decltype(&mssv_session_destroy)> session_{nullptr, mssv_session_destroy};
     NativeAudioPipeline pipeline_;
+    std::unique_ptr<IcyDecoderInput> icy_;
     std::optional<PcmFdPump> pump_;
     std::optional<Step> terminal_;
     std::optional<std::uint64_t> exit_wait_start_;
