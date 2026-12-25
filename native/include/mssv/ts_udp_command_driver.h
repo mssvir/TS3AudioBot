@@ -3,6 +3,7 @@
 #define MSSV_TS_UDP_COMMAND_DRIVER_H
 #include "mssv/ts_client_command_session.h"
 #include "mssv/ts_udp_socket.h"
+#include "mssv/ts_network_stats.h"
 #include "mssv/ts_init_wire.h"
 #include "mssv/ts_pending_keys.h"
 #include "mssv/ts_clientek_exchange.h"
@@ -47,6 +48,12 @@ public:
     explicit UdpCommandDriver(std::span<char> body_storage,bool keepalive=false) noexcept
         :session_(body_storage,keepalive){}
     ~UdpCommandDriver() noexcept {clear_identity_reply();}
+    // Optional borrowed recorder; configure only while closed. The owner
+    // retains it for this transport lifetime. No allocation when disabled.
+    [[nodiscard]] bool set_network_stats(NetworkStats* stats)noexcept{
+        if(fd()>=0||session_.active())return false;
+        stats_=stats;return true;
+    }
     [[nodiscard]] int fd() const noexcept {return socket_.fd();}
     // Transport attempt is distinct from the authenticated session epoch.
     [[nodiscard]] std::uint64_t attempt() const noexcept {return fd()>=0?attempt_:0;}
@@ -57,7 +64,12 @@ public:
     [[nodiscard]] std::optional<CommandRequest> take_abandoned() noexcept
     {return session_.take_abandoned();}
     [[nodiscard]] std::optional<UnauthenticatedPingRtt> take_ping_rtt(std::uint64_t id) noexcept
-    {return matches(id)?session_.take_ping_rtt(id):std::nullopt;}
+    {
+        if(!matches(id))return {};
+        auto sample=session_.take_ping_rtt(id);
+        if(sample&&stats_)(void)stats_->add_ping_us(sample->elapsed_us);
+        return sample;
+    }
     [[nodiscard]] int open(const sockaddr* peer,socklen_t length) noexcept
     {
         if(session_.active())return EALREADY;
@@ -65,7 +77,7 @@ public:
         if(session_.has_abandoned())return EBUSY;
         if(attempt_==std::numeric_limits<std::uint64_t>::max())return EOVERFLOW;
         const int error=socket_.open(peer,length);
-        if(!error){++attempt_;bootstrap_diagnostic_={};init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
+        if(!error){if(stats_)stats_->reset();++attempt_;bootstrap_diagnostic_={};init_.reset();clientek_.reset();owned_pending_.reset();clear_identity_reply();init_active_=init_used_=false;clientek_accepted_=false;}
         return error;
     }
     // Unconditional administrative shutdown by the serialized owner.
@@ -739,7 +751,7 @@ public:
     {
         if(transmitted)transmitted->reset();
         if(!matches(id))return ReliablePoll::failed;
-        ReceiptContext context{&socket_,{}};
+        ReceiptContext context{&socket_,{},stats_,now};
         const auto result=session_.poll(id,now,send_with_receipt,&context);
         if(result==ReliablePoll::sent&&transmitted)*transmitted=context.header;
         if(result==ReliablePoll::failed){(void)session_.close(id);socket_.close();}
@@ -765,6 +777,11 @@ public:
         if(received.state!=S::ok){(void)close(id);return R::failed;}
         const auto result=session_.receive(id,now,raw.first(received.size),scratch.first(receive_buffer_limit),voice);
         if(!session_.active()){socket_.close();return R::failed;}
+        if(stats_&&(result==CommandSessionInput::admitted||result==CommandSessionInput::duplicate||
+            result==CommandSessionInput::control||result==CommandSessionInput::voice)){
+            auto view=parse_datagram(Direction::server_to_client,raw.first(received.size));
+            if(view)(void)stats_->log(Direction::server_to_client,view->header.type,received.size,now);
+        }
         switch(result){
         case CommandSessionInput::admitted:return R::admitted;
         case CommandSessionInput::duplicate:return R::duplicate;
@@ -967,19 +984,23 @@ private:
         if(result.state==UdpSocket::State::would_block)return WireSend::would_block;
         return WireSend::fatal;
     }
-    struct ReceiptContext { UdpSocket* socket; std::optional<Header> header; };
+    struct ReceiptContext { UdpSocket* socket; std::optional<Header> header; NetworkStats* stats; std::uint64_t now; };
     static WireSend send_with_receipt(void* opaque,std::span<const std::uint8_t> raw) noexcept
     {
         auto& context=*static_cast<ReceiptContext*>(opaque);
         const auto result=send_wire(context.socket,raw);
         if(result==WireSend::accepted){
             const auto view=parse_datagram(Direction::client_to_server,raw);
-            if(view)context.header=view->header;
+            if(view){
+                context.header=view->header;
+                if(context.stats)(void)context.stats->log(Direction::client_to_server,view->header.type,raw.size(),context.now);
+            }
         }
         return result;
     }
     BootstrapDiagnostic bootstrap_diagnostic_{};
     UdpSocket socket_;
+    NetworkStats* stats_=nullptr;
     InitWireExchange init_;
     ClientEkExchange clientek_;
     PendingSessionKeys owned_pending_;

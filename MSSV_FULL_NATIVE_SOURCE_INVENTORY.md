@@ -118,19 +118,19 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/Audio/NativeVoiceMix.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/NativeVoiceReceiveOwner.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/PlayInfo.cs` | Native resource/playlist model or API mapping added (source-only; storage/serialization/owner integration pending) |
-| `TS3AudioBot/Audio/PlayInfoEventArgs.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/PlayInfoEventArgs.cs` | R65 source implementation complete; native_call_models.h playback event data model; event emission owner pending |
 | `TS3AudioBot/Audio/PlayManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/PlaybackSourceSlot.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/Player.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/SongEndEventArgs.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/Audio/SongInfoChanged.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/Audio/SongEndEventArgs.cs` | R65 source implementation complete; native_call_models.h native end event; event emission owner pending |
+| `TS3AudioBot/Audio/SongInfoChanged.cs` | R65 source implementation complete; native_call_models.h title and generation event model; event emission owner pending |
 | `TS3AudioBot/Audio/StallCheckPipe.cs` | R64 source implementation complete; native_audio_pipes.h legacy call-count cooldown; caller wiring pending |
 | `TS3AudioBot/Audio/StreamAudioPlayerSource.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Audio/VoiceReceiveAdmission.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Bot.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/BotManager.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/CallerInfo.cs` | Reference retained; reconcile native coverage |
-| `TS3AudioBot/ClientCall.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/CallerInfo.cs` | R65 partial native_call_models.h and dispatcher budget adapter; authenticated provenance and trusted skip policy owner pending |
+| `TS3AudioBot/ClientCall.cs` | R65 source implementation complete; native_call_models.h typed client call and trusted rights context adapter; event owner wiring pending |
 | `TS3AudioBot/CommandSystem/Ast/AstCommand.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
 | `TS3AudioBot/CommandSystem/Ast/AstError.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/CommandSystem/Ast/AstNode.cs` | C++ parser/AST counterpart added (source-only; partial AST contract) |
@@ -210,7 +210,7 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TS3AudioBot/History/IHistoryFormatter.cs` | Native token-budget history formatting (source-only; localization/owner wiring pending) |
 | `TS3AudioBot/History/SearchQuery.cs` | Native history state/model/query counterpart added (source-only; durable storage/migration pending) |
 | `TS3AudioBot/History/SmartHistoryFormatter.cs` | Native token-budget history formatting (source-only; localization/owner wiring pending) |
-| `TS3AudioBot/InvokerData.cs` | Reference retained; reconcile native coverage |
+| `TS3AudioBot/InvokerData.cs` | R65 source implementation complete; native_call_models.h UID and anonymous data model; caller wiring pending |
 | `TS3AudioBot/Limits.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Localization/DynamicResourceManager.cs` | Reference retained; reconcile native coverage |
 | `TS3AudioBot/Localization/LocalStr.cs` | Reference retained; reconcile native coverage |
@@ -337,12 +337,12 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/DisconnectEventArgs.cs` | Reference retained; reconcile native coverage |
 | `TSLib/EventDispatcher.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/Book/Book.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/Book/SpecialTypes.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/Book/SpecialTypes.cs` | R65 source implementation complete; ts_helper_values.h bounded typed book values; cache owner wiring pending |
 | `TSLib/Full/ConnectionVoiceBinding.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/GenerationWindow.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/IdentityData.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/License.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Full/NetworkStats.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Full/NetworkStats.cs` | R65 partial ts_network_stats.h and opt-in post-key UDP driver instrumentation; bounded exact-ms rate history, ping deviation and status builder; bootstrap, measured loss and automatic reply owner pending |
 | `TSLib/Full/Packet.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/PacketHandler.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Full/PacketType.cs` | Reference retained; reconcile native coverage |
@@ -360,8 +360,8 @@ Ordered remaining source work: command dispatch and matching/rights; full native
 | `TSLib/Helper/AsyncEventHandler.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/CommandErrorExtensions.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/DebugUtil.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/LogId.cs` | Reference retained; reconcile native coverage |
-| `TSLib/Helper/MissingEnumCaseException.cs` | Reference retained; reconcile native coverage |
+| `TSLib/Helper/LogId.cs` | R65 source implementation complete; ts_helper_values.h typed signed log identifier, formatting and hash; caller wiring pending |
+| `TSLib/Helper/MissingEnumCaseException.cs` | R65 source implementation complete for C++ exception semantics; ts_helper_values.h; managed serialization intentionally absent |
 | `TSLib/Helper/NativeLibraryLoader.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/R.cs` | Reference retained; reconcile native coverage |
 | `TSLib/Helper/SpanExtensions.cs` | Native bounded span/IO helpers (source-only; caller migration pending) |
@@ -504,3 +504,9 @@ Native strongly typed Client/Channel/Group IDs, JSON numeric/string decoding, UI
 - Added bounded native metadata/graph interfaces, mono expansion adapter, active filter, volume pipe, stall cooldown, static metadata, packet reader, fan-out and explicit chain ownership. Added voice target subscription state and snapshot selection for the existing immutable PlaybackVoiceSink destinations. Exposed human volume on NativePlaybackSession; made the seeded shuffle arithmetic explicitly unchecked 32-bit compatible.
 - Graph callbacks are serialized and borrow spans only during the call; no implicit lifetime, cycle or concurrent graph mutation handling. Splitter capped at 32 sinks and PCM scratch at 1 MiB. Managed CloneMeta has no implemented behavior, and metadata remains shared between synchronous consumers. Nonfinite gain, malformed payload and invalid target counts reject. Temporary channel semantics follow the documented interface rather than the inverted legacy implementation. Dynamic target reattachment and final application wiring remain pending.
 - Inventory: 392 reference paths; 155 with native source coverage (39.54%), 237 unmapped. Of 18 paths newly mapped in R63-R64, 15 source-complete standalone implementations and 3 partial. Earlier 137 remain mixed and require a completeness audit. No build, test, benchmark, runner dispatch, merge or release; C# sources retained.
+
+### R65 — Network statistics and typed caller/event models
+
+- Implemented packet kind classification, saturating total counters, bounded 4096-event windows per direction, 60-sample ping history, sample deviation and typed setconnectioninfo generation. Optional caller-owned recorder integrated into accepted post-key UDP sends and admitted receive outcomes; no allocation on disabled path. Ping is recorded when the owner consumes the diagnostic RTT. Incomplete windows reject status generation; packet loss is omitted unless explicitly measured. Bootstrap accounting, automatic server-request response and final ownership are pending. These diagnostic counters never authorize traffic.
+- Added typed log IDs, native exception/book value models, invoker/client call and playback events, plus a dispatcher complexity-budget adapter. Rights context must originate from a trusted event; no automatic skip-rights bypass. Native UTC milliseconds in talk-power model and explicit source generation IDs require wire/owner adapters. No managed exception serialization.
+- Inventory: 392 reference paths; 165 with native source coverage (42.09%), 227 unmapped. Of 28 newly mapped paths in R63-R65, 23 source-complete standalone implementations and 5 partial. Earlier 137 remain mixed and require a completeness audit. No build, test, benchmark, runner dispatch, merge or release; C# sources retained.
