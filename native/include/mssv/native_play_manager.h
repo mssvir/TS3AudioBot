@@ -112,8 +112,14 @@ public:
         if(ticket!=ticket_||(phase_!=Phase::resolving&&phase_!=Phase::before_start&&phase_!=Phase::starting))return Outcome::stale;
         request_.reset();candidate_.reset();
         if(source_retired){current_.reset();attachment_=0;}
-        if(retries_++>=10){phase_=Phase::idle;return Outcome::exhausted;}
-        return select(direction_);
+        if(retries_>=10||serial_==std::numeric_limits<Ticket>::max()){
+            phase_=Phase::idle;return Outcome::exhausted;
+        }
+        // Each resolver/start retry must have a fresh ticket. Otherwise a
+        // late completion from the failed worker could publish as its retry.
+        const auto retries=retries_+1;
+        if(!issue_ticket()){phase_=Phase::idle;return Outcome::exhausted;}
+        retries_=retries;return select(direction_);
     }
     // Natural EOF is coalesced during async hooks; a stale attachment can
     // never advance or stop the replacement source.
@@ -125,7 +131,8 @@ public:
         if(phase_!=Phase::idle||!deferred_end_)return false;
         auto id=*deferred_end_;deferred_end_.reset();
         if(id!=attachment_||!current_||!issue_ticket())return false;
-        invoker_=current_->invoker;manual_=false;direction_=PlaylistMove::next;
+        invoker_=current_->invoker;current_.reset();attachment_=0;
+        manual_=false;direction_=PlaylistMove::next;
         phase_=Phase::resource_stopped;return true;
     }
     Outcome end_hook_completed(Ticket ticket){

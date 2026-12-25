@@ -7,6 +7,7 @@
 #include "mssv/native_play_manager.h"
 #include "mssv/native_command_binding.h"
 #include "mssv/native_command_extensions.h"
+#include <cstdio>
 namespace mssv {
 namespace library_command_detail {
 using R=NativeCommandResult;
@@ -44,13 +45,33 @@ inline R result(NativeJson raw,ResourceText display){
     if(display.size()>65536||!NativeJsonWriter::serialize(raw))return fail(E::no_return_match);
     return {NativeStructuredResult{std::move(raw),std::move(display)},{}};
 }
+inline std::optional<std::string> utc_timestamp(std::int64_t ticks){
+    if(ticks<0||ticks>3155378975999999999LL)return {};
+    using namespace std::chrono;
+    constexpr auto epoch=sys_days{year{1}/January/1};
+    auto date=epoch+days{ticks/864000000000LL};
+    year_month_day ymd(date);
+    auto rest=ticks%864000000000LL;
+    auto sec=rest/10000000;
+    char buffer[40]{};
+    auto n=std::snprintf(buffer,sizeof buffer,"%04d-%02u-%02uT%02d:%02d:%02d.%07d",
+        int(ymd.year()),unsigned(ymd.month()),unsigned(ymd.day()),
+        int(sec/3600),int(sec/60%60),int(sec%60),int(rest%10000000));
+    if(n<=0||static_cast<std::size_t>(n)>=sizeof buffer)return {};
+    std::string out(buffer,static_cast<std::size_t>(n));
+    while(out.back()=='0')out.pop_back();
+    if(out.back()=='.')out.pop_back();
+    out+='Z';return out;
+}
 inline std::optional<NativeJson> log_row(const NativeAudioLogEntry& e){
     auto resource=native_audio_resource_json(e.resource);if(!resource)return {};
     NativeJson uid;
     if(e.user_uid){auto s=json_text(*e.user_uid);if(!s)return {};uid=std::move(*s);}
+    auto timestamp=utc_timestamp(e.utc_ticks);if(!timestamp)return {};
     return NativeJson{NativeJson::Object{{"Id",NativeJson{static_cast<std::int64_t>(e.id)}},
         {"AudioResource",std::move(*resource)},{"UserUid",std::move(uid)},
-        {"PlayCount",NativeJson{static_cast<std::int64_t>(e.play_count)}},{"UtcTicks",NativeJson{e.utc_ticks}}}};
+        {"UserInvokeId",e.legacy_user_invoke_id?NativeJson{static_cast<std::uint64_t>(*e.legacy_user_invoke_id)}:NativeJson{}},
+        {"PlayCount",NativeJson{static_cast<std::int64_t>(e.play_count)}},{"Timestamp",NativeJson{std::move(*timestamp)}}}};
 }
 inline R history_rows(std::span<const NativeAudioLogEntry> rows){
     NativeJson::Array raw;ResourceText display;
@@ -65,7 +86,8 @@ inline R history_rows(std::span<const NativeAudioLogEntry> rows){
 }
 inline bool native_register_library_commands(NativeCommandDispatcher& d,NativePlaylistStore& store,
     NativePlaylistManager& queue,NativeHistoryStore& history,NativePlayManager& play,
-    std::function<ResourceText(std::u16string_view)> lower){
+    std::function<ResourceText(std::u16string_view)> lower,
+    std::function<std::optional<ResourceText>(const NativeAudioResource&)> restore_link={}){
     using namespace library_command_detail;
     if(!lower)return false;
     auto read_list=[&](std::string_view id)->NativePlaylistStore::Read{
@@ -124,13 +146,13 @@ inline bool native_register_library_commands(NativeCommandDispatcher& d,NativePl
         for(const auto& list:*lists){
             auto name=json_text(list.id),title=json_text(list.title);if(!name||!title)return fail();
             raw.push_back(NativeJson{NativeJson::Object{{"Id",std::move(*name)},{"Title",std::move(*title)},
-                {"SongCount",NativeJson{static_cast<std::uint64_t>(list.song_count)}}}});
+                {"SongCount",NativeJson{static_cast<std::uint64_t>(list.song_count)}},{"DisplayOffset",NativeJson{std::int64_t{0}}}}});
             if(!display.empty())display+=u", ";
             display+=list.id;
         }
         return result(NativeJson{std::move(raw)},std::move(display));
     }))return false;
-    if(!d.register_handler(u"list show",[read_list](auto&,Args a)->R{
+    if(!d.register_handler(u"list show",[read_list,restore_link](auto&,Args a)->R{
         if(a.empty()||a.size()>3)return fail(E::missing_parameter);
         auto name=id(a[0]);if(!name)return fail();
         auto list=read_list(*name);if(!list.list)return io(list.status);
@@ -141,9 +163,17 @@ inline bool native_register_library_commands(NativeCommandDispatcher& d,NativePl
         auto length=static_cast<std::size_t>(std::clamp(*count,0,static_cast<int>(std::min<std::size_t>(20,list.list->size()-start))));
         NativeJson::Array items;ResourceText display=list.list->title()+u"\n";
         for(std::size_t i=start;i<start+length;++i){
-            auto& item=list.list->at(i);auto raw=native_audio_resource_json(item.resource);
-            auto n=native_utf8_to_utf16(std::to_string(i));if(!raw||!n)return fail();
-            items.push_back(std::move(*raw));display+=*n+u": "+item.describe()+u"\n";
+            auto& item=list.list->at(i);
+            // The owner supplies a metadata-only link restorer. Never use
+            // an untrusted resource ID as a guessed public URL.
+            auto type=json_text(item.resource.audio_type);
+            auto title=item.resource.title?json_text(*item.resource.title):std::optional<NativeJson>(NativeJson{});
+            auto link=restore_link?restore_link(item.resource):std::nullopt;
+            auto link_json=link?json_text(*link):std::optional<NativeJson>(NativeJson{});
+            auto n=native_utf8_to_utf16(std::to_string(i));
+            if(!type||!title||!link_json||!n)return fail();
+            items.push_back(NativeJson{NativeJson::Object{{"AudioType",std::move(*type)},
+                {"Title",std::move(*title)},{"Link",std::move(*link_json)}}});display+=*n+u": "+item.describe()+u"\n";
             if(display.size()>65536)return fail();
         }
         auto title=json_text(list.list->title());if(!title)return fail();
@@ -181,15 +211,29 @@ inline bool native_register_library_commands(NativeCommandDispatcher& d,NativePl
         auto id=number<std::uint32_t>(a[0]);return id?io(history.remove(*id)):fail();
     }))return false;
     for(auto path:{u"history id",u"history from",u"history title",u"history last"}){
-        if(!d.register_handler(path,[&history,lower,path=std::u16string_view(path)](auto&,Args a)->R{
+        if(!d.register_handler(path,[&history,&play,lower,path=std::u16string_view(path)](auto& ctx,Args a)->R{
             auto state=history.snapshot();if(!state)return fail(E::internal_error);
             if(path==u"history id"){
                 if(a.size()!=1)return fail(E::missing_parameter);
-                auto id=number<std::uint32_t>(a[0]);auto row=id?state->find_id(*id):nullptr;
+                auto value=str(a[0]);if(!value)return fail();
+                if(*value==u"last"||*value==u"next"){
+                    auto id=static_cast<std::int64_t>(state->highest_id())+(*value==u"next"?1:0);
+                    return {id,{}};
+                }
+                auto id=native_bind::integer<std::uint32_t>(std::u16string_view(*value));auto row=id?state->find_id(*id):nullptr;
                 if(!row)return fail();
-                return history_rows(std::span(row,1));
+                auto raw=log_row(*row);if(!raw)return fail();
+                auto text=native_utf8_to_utf16(std::to_string(row->id));if(!text)return fail();
+                return result(std::move(*raw),*text+u": "+row->resource.title.value_or(row->resource.resource_id));
             }
             NativeHistorySearchQuery query;
+            if(path==u"history last"&&a.empty()){
+                auto who=invoker(ctx);if(!who)return fail(E::missing_context);
+                query.max_results=1;auto rows=state->search(query,lower);
+                if(rows.empty())return fail();
+                NativePlaylistItem item{rows.front().resource,{}};
+                return outcome(play.play_items(*who,std::span(&item,1)));
+            }
             std::size_t count_at=0;
             if(path!=u"history last"){
                 if(a.empty())return fail(E::missing_parameter);

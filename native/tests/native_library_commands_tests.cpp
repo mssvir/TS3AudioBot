@@ -61,7 +61,8 @@ void fixture(){
         auto r=call(u"!list show alpha 0 1");
         assert(r.ok()&&r.text()->find(u"Second song")!=std::u16string_view::npos);
         auto raw=std::get<NativeStructuredResult>(r.value).raw;
-        assert(std::get<NativeJson::Array>(raw.member("Items")->value).size()==1);
+        auto& items=std::get<NativeJson::Array>(raw.member("Items")->value);
+        assert(items.size()==1&&items[0].member("Title")&&items[0].member("AudioType")&&items[0].member("Link")&&!items[0].member("resid"));
         assert(!call(u"!list delete alpha").ok()&&!call(u"!history delete 1").ok());
         assert(call(u"!list play alpha 1").ok()&&play.request()&&play.request()->item.resource.resource_id==u"first");
         assert(play.request()->invoker.client_uid.value==*ctx.invoker_uid);
@@ -69,7 +70,17 @@ void fixture(){
         assert(call(u"!jump @-1").ok()&&play.request()->item.resource.resource_id==u"second");
         assert(call(u"!next").ok()&&play.request()->item.resource.resource_id==u"first");
         r=call(u"!history title first");assert(r.ok()&&std::get<NativeJson::Array>(std::get<NativeStructuredResult>(r.value).raw.value).size()==1);
+        r=call(u"!history id 1");
+        assert(r.ok()&&std::get<NativeStructuredResult>(r.value).raw.member("Timestamp"));
+        assert(std::get<std::int64_t>(call(u"!history id last").value)==1);
+        assert(std::get<std::int64_t>(call(u"!history id next").value)==2);
+        assert(call(u"!history last").ok()&&play.request()->item.resource.resource_id==u"First");
         assert(call(u"!history play 1").ok()&&play.request()->item.resource.resource_id==u"First");
+        using library_command_detail::utc_timestamp;
+        assert(utc_timestamp(0)=="0001-01-01T00:00:00Z");
+        assert(utc_timestamp(621355968000000001LL)=="1970-01-01T00:00:00.0000001Z");
+        assert(utc_timestamp(3155378975999999999LL)=="9999-12-31T23:59:59.9999999Z");
+        assert(!utc_timestamp(-1));
         ctx.authorize=[](auto right){return right!=u"cmd.history.rename";};
         assert(!call(u"!history rename 1 Changed").ok()&&history.snapshot()->find_id(1)->resource.title==u"First");
         ctx.authorize=[](auto){return true;};

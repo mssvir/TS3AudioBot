@@ -72,10 +72,13 @@ public:
     // never publish; the caller retains ownership of a rejected source.
     [[nodiscard]] Ticket begin_start(std::uint64_t now){
         if(!ready())return 0;
-        if(pending_&&!stop(now))return 0;
-        pending_=next();return pending_;
+        (void)now;
+        // Supersede only the pending startup. Keep the currently published
+        // source alive until the replacement actually commits.
+        auto id=next();if(!id)return 0;
+        pending_=id;return pending_;
     }
-    bool cancel_pending(std::uint64_t now){if(!pending_)return false;return stop(now);}
+    bool cancel_pending(std::uint64_t now){(void)now;if(!pending_)return false;pending_=0;return true;}
     bool complete_start(Ticket ticket,std::unique_ptr<Source>& source,std::uint64_t now){
         if(!ready()||!ticket||pending_!=ticket||!source)return false;
         auto id=next();if(!id)return false;
@@ -93,7 +96,7 @@ public:
         }
         primary_=raw;attachment_=id;pending_=0;return true;
     }
-    bool fail_start(Ticket ticket,std::uint64_t now){return ticket&&pending_==ticket&&stop(now);}
+    bool fail_start(Ticket ticket,std::uint64_t now){return ticket&&pending_==ticket&&cancel_pending(now);}
     bool stop(std::uint64_t now){
         pending_=0;retire_primary();drain_extras();
         bool ok=encoder_.reset();
