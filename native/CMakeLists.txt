@@ -395,6 +395,19 @@ foreach(domain_target IN ITEMS icy_framer playlist_cursor token_expiry permissio
     add_test(NAME mssv_${domain_target}_tests COMMAND mssv_${domain_target}_tests)
 endforeach()
 
+# Consolidated local read API boundary; no network listener or service deployment.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND MSSV_ENABLE_TS_CRYPTO)
+    add_executable(mssv_native_read_api_socket_tests tests/native_read_api_socket_tests.cpp)
+    target_include_directories(mssv_native_read_api_socket_tests PRIVATE include)
+    target_link_libraries(mssv_native_read_api_socket_tests PRIVATE mssv_ts_crypto Threads::Threads)
+    target_compile_features(mssv_native_read_api_socket_tests PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(mssv_native_read_api_socket_tests PRIVATE -UNDEBUG)
+    endif()
+    list(APPEND MSSV_TEST_TARGETS mssv_native_read_api_socket_tests)
+    add_test(NAME mssv_native_read_api_socket_tests COMMAND mssv_native_read_api_socket_tests)
+endif()
+
 foreach(test_target IN LISTS MSSV_TEST_TARGETS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(${test_target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
