@@ -534,6 +534,14 @@ void local_queue_continuation(){
     mutate(R"(!list\sadd\semptyable\sone.wav)");
     mutate(R"(!list\sclear\semptyable)");
     assert(port.connection_port.replies.back()=="Playlist saved."&&port.files_started.size()==6);
+    mutate(R"(!list\screate\smerged\sMerged)");
+    mutate(R"(!list\sadd\smerged\sbase.wav)");
+    mutate(R"(!list\smerge\smerged\sworking)");
+    mutate(R"(!list\smerge\smerged\sunsafe)",NativeConfigIo::invalid);
+    mutate(R"(!list\smerge\sunsafe\sworking)",NativeConfigIo::invalid);
+    mutate(R"(!list\smerge\smerged\smissing)",NativeConfigIo::missing);
+    send(R"(!list\smerge\smerged\s../working)");respond(2);flush_reply();assert(!lists.take());
+    send(R"(!list\smerge\smerged\sworking\sextra)");respond(2);flush_reply();assert(!lists.take());
 
     lists.shutdown();
     const auto saved=store->read("working");
@@ -542,7 +550,16 @@ void local_queue_continuation(){
         saved.list->at(1).resource.resource_id==u"one.wav");
     const auto cleared=store->read("emptyable");
     assert(cleared.status==NativeConfigIo::ok&&cleared.list&&cleared.list->size()==0&&cleared.list->title()==u"Keep Title");
+    const auto merged=store->read("merged");
+    assert(merged.list&&merged.list->title()==u"Merged"&&merged.list->size()==3&&
+        merged.list->at(0).resource.resource_id==u"base.wav"&&
+        merged.list->at(1).resource.resource_id==u"two.ogg"&&merged.list->at(1).resource.title==u"Second Track"&&
+        merged.list->at(2).resource.resource_id==u"one.wav");
     const auto revision=store->revision();
+    bool merge_checked=false;
+    assert(store->merge("merged","working",[&]{merge_checked=true;return false;})==NativeConfigIo::invalid);
+    const auto not_merged=store->read("merged");
+    assert(merge_checked&&store->revision()==revision&&not_merged.list&&not_merged.list->size()==3);
     bool publication_checked=false;
     assert(store->edit("working",[](auto& list){list.set_title(u"Unpublished");return NativeConfigIo::ok;},[&]{
         publication_checked=true;return false;
@@ -558,9 +575,20 @@ void local_queue_continuation(){
     assert(!read_only.submit({1,{Storage::clear,"working"},Jobs::Clock::now()+3s}));
     assert(!read_only.submit({1,{Storage::remove_item,"working"},Jobs::Clock::now()+3s}));
     assert(!read_only.submit({1,{Storage::item_title,"working",u"Blocked"},Jobs::Clock::now()+3s}));
+    ts::LocalPlaylistJobs::Operation merge_op{Storage::merge,"merged"};merge_op.source="working";
+    assert(!read_only.submit({1,merge_op,Jobs::Clock::now()+3s}));
     assert(read_only.submit({1,{Storage::read,"working"},Jobs::Clock::now()+3s}));
     assert(take(read_only).ok());
     read_only.shutdown();
+
+    NativePlaylist nearly_full;
+    for(std::size_t i=0;i<NativePlaylist::max_songs-1;++i)
+        assert(nearly_full.add({{u"base.wav",{},u"local",{}},{}})==PlaylistEdit::ok);
+    assert(store->import(*store->revision(),"nearly-full",nearly_full)==NativeConfigIo::ok);
+    const auto before_full=store->revision();
+    assert(store->merge("nearly-full","working")==NativeConfigIo::invalid&&store->revision()==before_full);
+    const auto still_full=store->read("nearly-full");
+    assert(still_full.list&&still_full.list->size()==NativePlaylist::max_songs-1);
 
     ts::LocalPlaylistJobs publishing(store,true);
     const auto committed=publishing.submit({1,{Storage::create,"committed",u"Committed"},Jobs::Clock::now()+3s});

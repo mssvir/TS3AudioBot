@@ -65,13 +65,19 @@ public:
         if(existing.list->add_range(incoming.items())!=PlaylistEdit::ok)return I::invalid;
         return save(id,*existing.list,true);
     }
-    [[nodiscard]] I merge(std::string_view destination,std::string_view source){
+    // The local worker supplies both its publication claim and its media
+    // admission predicate. Generic callers retain their existing behavior.
+    [[nodiscard]] I merge(std::string_view destination,std::string_view source,
+        const native_config_io_detail::PublishCheck& publish={},
+        const std::function<bool(const NativePlaylist&)>& admit={}){
         auto other=read(source);if(!other.list)return other.status;
+        if(admit&&!admit(*other.list))return I::invalid;
         return edit(destination,[&](NativePlaylist& list){
+            if(admit&&!admit(list))return I::invalid;
             if(other.list->size()>NativePlaylist::max_songs-list.size())return I::invalid;
             if(other.list->size()==0)return I::ok;
             return list.add_range(other.list->items())==PlaylistEdit::ok?I::ok:I::invalid;
-        });
+        },publish);
     }
     [[nodiscard]] I erase(std::string_view id){
         if(revision_==UINT64_MAX)return I::invalid;

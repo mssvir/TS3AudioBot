@@ -11,13 +11,14 @@ namespace mssv::ts {
 class LocalPlaylistJobs {
 public:
     using Clock=std::chrono::steady_clock;
-    enum class Action {read,create,append,title,move,remove_item,item_title,clear};
+    enum class Action {read,create,append,title,move,remove_item,item_title,clear,merge};
     struct Operation {
         Action action=Action::read;
         std::string id;
         ResourceText title{};
         std::optional<audio::LocalMediaFile> file{};
         std::size_t from=0,to=0;
+        std::string source{};
     };
     struct Request {
         std::uint64_t route;
@@ -49,6 +50,7 @@ public:
     {
         if(closed_||!ready()||!request.route||request.deadline<=Clock::now()||
             !native_config_io_detail::name_ok(request.operation.id)||
+            (request.operation.action==Action::merge&&!native_config_io_detail::name_ok(request.operation.source))||
             (request.operation.action!=Action::read&&!writable_)||serial_==std::numeric_limits<std::uint64_t>::max())return {};
         for(std::size_t i=0;i<jobs_.size();++i){
             auto& slot=jobs_[i];
@@ -114,6 +116,12 @@ private:
             if(stop.stop_requested()||Clock::now()>=request.deadline)(void)cancel();
             return gate.load()==Gate::cancelled;
         }
+        static bool local_resource(const NativeAudioResource& resource)
+        {
+            if(resource.audio_type!=u"local"&&resource.audio_type!=u"media")return false;
+            const auto path=native_utf16_to_utf8(resource.resource_id);
+            return path&&audio::LocalMediaFile::parse(*path).has_value();
+        }
         void read(std::stop_token stop)
         {
             auto stored=store.read(request.operation.id);
@@ -123,9 +131,7 @@ private:
             for(const auto& item:stored.list->items()){
                 if(cancelled(stop))return;
                 const auto& resource=item.resource;
-                const auto path=native_utf16_to_utf8(resource.resource_id);
-                if((resource.audio_type!=u"local"&&resource.audio_type!=u"media")||
-                    !path||!audio::LocalMediaFile::parse(*path))return;
+                if(!local_resource(resource))return;
                 // A saved provider or owner field never authorizes decoding.
                 if(local.add({{resource.resource_id,{},u"local",{}},{}})!=PlaylistEdit::ok)return;
             }
@@ -142,6 +148,11 @@ private:
                 return gate.compare_exchange_strong(expected,Gate::publishing);
             };
             if(op.action==Action::create)return store.create(op.id,op.title,publish);
+            if(op.action==Action::merge)return store.merge(op.id,op.source,publish,[&](const NativePlaylist& list){
+                return !cancelled(stop)&&std::ranges::all_of(list.items(),[&](const NativePlaylistItem& item){
+                    return !cancelled(stop)&&local_resource(item.resource);
+                });
+            });
             return store.edit(op.id,[&](NativePlaylist& list){
                 if(cancelled(stop))return Status::invalid;
                 switch(op.action){

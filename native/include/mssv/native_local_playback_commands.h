@@ -49,7 +49,8 @@ struct LocalPlaybackRequest {
         {"!list create",Action::list_edit,Storage::create},{"!list add",Action::list_edit,Storage::append},
         {"!list name",Action::list_edit,Storage::title},{"!list item move",Action::list_edit,Storage::move},
         {"!list item delete",Action::list_edit,Storage::remove_item},
-        {"!list item name",Action::list_edit,Storage::item_title},{"!list clear",Action::list_edit,Storage::clear}};
+        {"!list item name",Action::list_edit,Storage::item_title},{"!list clear",Action::list_edit,Storage::clear},
+        {"!list merge",Action::list_edit,Storage::merge}};
     const auto* matched=std::ranges::find_if(syntax,[value](const Syntax& entry){
         return value.starts_with(entry.prefix)&&(value.size()==entry.prefix.size()||value[entry.prefix.size()]==' ');
     });
@@ -119,6 +120,10 @@ struct LocalPlaybackRequest {
     }
     case Storage::clear:
         if(!tail.empty())return invalid;
+        break;
+    case Storage::merge:
+        if(!native_config_io_detail::name_ok(tail))return invalid;
+        operation.source=std::string(tail);
         break;
     }
     return LocalPlaybackRequest{text->invoker_id,matched->action,{},
