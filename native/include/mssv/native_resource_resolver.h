@@ -12,6 +12,7 @@
 #include <optional>
 #include <span>
 #include <stop_token>
+#include <type_traits>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -34,6 +35,9 @@ struct NativeResolveContext {
     // also enforce it on redirects, resolved endpoints, file paths and
     // subprocess arguments; a string-level admission is not SSRF protection.
     std::function<bool(std::u16string_view)> admit;
+    // Worker custody mode: even a cancelled/failed result must return a
+    // temporary resource to its retirement owner. ok() remains false.
+    bool retain_failed_temporary=false;
     [[nodiscard]] bool cancelled()const noexcept{
         return stop.stop_requested()||std::chrono::steady_clock::now()>=deadline;
     }
@@ -161,9 +165,14 @@ private:
     template<class T>
     [[nodiscard]] static NativeResolveResult<T> finish(const NativeResolveContext& c,NativeResolveResult<T> r){
         using R=NativeResolveResult<T>;
-        if(c.cancelled())return R::failure(NativeResolveError::cancelled);
+        if(c.cancelled())r.error=NativeResolveError::cancelled;
         if(r.error==NativeResolveError::none&&!r.value)return R::failure(NativeResolveError::internal_error);
-        if(!r.ok())r.value.reset();
+        if(!r.ok()){
+            if constexpr(std::is_same_v<T,NativePlayResource>){
+                if(c.retain_failed_temporary&&r.value&&r.value->temporary_file)return r;
+            }
+            r.value.reset();
+        }
         return r;
     }
     template<class T,class LoadMember,class MatchMember>
@@ -199,7 +208,7 @@ private:
             for(auto* r:always){
                 if(c.cancelled())return R::failure(NativeResolveError::cancelled);
                 auto result=finish(c,(r->*loader)(c,link));
-                if(result.ok())return result;
+                if(result.ok()||result.value)return result; // retained temporary custody must not be overwritten
                 last=result.error;
                 if(last!=NativeResolveError::not_found&&last!=NativeResolveError::provider_error)return result;
             }

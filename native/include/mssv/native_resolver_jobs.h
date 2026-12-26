@@ -1,0 +1,148 @@
+// Licensed under OSL-3.0. Shared bounded resource-worker bridge.
+// One pool per service, never one thread per bot. Serialized submit/take/
+// cancel/shutdown owner; provider and admission callbacks must be thread-safe.
+#pragma once
+#include "mssv/native_resource_resolver.h"
+#include "mssv/shared_worker_pool.h"
+#include "mssv/linux_worker_wake.h"
+#include <map>
+#include <limits>
+namespace mssv {
+template<std::size_t Workers=2,std::size_t Capacity=32>
+class NativeResolverJobs {
+public:
+    using Clock=std::chrono::steady_clock;
+    enum class Kind {link,playlist,by_id};
+    struct Request{
+        std::uint64_t route=0; // unique bot lifetime ID, assigned by service
+        Kind kind=Kind::link;
+        ResourceText link;
+        std::optional<ResourceText> type;
+        NativeAudioResource resource;
+        std::function<bool(std::u16string_view)> admit;
+        Clock::time_point deadline;
+        bool metadata_only=false;
+    };
+    struct Result{
+        std::uint64_t token=0,route=0;
+        NativeResolveError error=NativeResolveError::unavailable;
+        std::optional<NativePlayResource> play;
+        std::optional<NativePlaylist> playlist;
+        bool cleanup_failed=false;
+        [[nodiscard]] bool ok()const noexcept{
+            return error==NativeResolveError::none&&!cleanup_failed&&(play.has_value()!=playlist.has_value());
+        }
+    };
+    // Receives sole scratch custody, including on failure. Must either
+    // remove the admitted scratch file or quarantine it in an external
+    // owner for reconciliation. Never infer permission from a path string.
+    // The callback and context outlive shutdown; invoked on worker threads.
+    using Retire=bool(*)(void*,NativePlayResource&&)noexcept;
+private:
+    struct Job{
+        Request request;
+        Result result;
+        std::shared_ptr<const NativeResourceResolver> resolver;
+        Retire retire;
+        void* retirement_context;
+        std::stop_source stop;
+        static void run(void* opaque,std::stop_token pool_stop)noexcept{
+            auto& j=*static_cast<Job*>(opaque);
+            std::stop_callback forward(pool_stop,[&j]{j.stop.request_stop();});
+            try{
+                NativeResolveContext c{j.stop.get_token(),j.request.deadline,j.request.admit,true};
+                if(c.cancelled()){j.result.error=NativeResolveError::cancelled;return;}
+                auto type=j.request.type?std::optional<std::u16string_view>(*j.request.type):std::nullopt;
+                if(j.request.kind==Kind::playlist){
+                    auto r=j.resolver->load_playlist(c,j.request.link,type);
+                    j.result.error=r.error;j.result.playlist=std::move(r.value);
+                }else{
+                    auto r=j.request.kind==Kind::by_id?j.resolver->load(c,j.request.resource):
+                        j.resolver->load(c,j.request.link,type);
+                    j.result.error=r.error;j.result.play=std::move(r.value);
+                    if(j.result.play&&j.result.play->temporary_file){
+                        // This bridge is not a temporary-file playback owner.
+                        // A metadata-only command may keep canonical fields
+                        // after retirement, never the temporary play URI.
+                        auto resource=std::move(*j.result.play);j.result.play.reset();
+                        NativePlayResource metadata{};
+                        if(j.request.metadata_only){
+                            metadata.resource=std::move(resource.resource);
+                            metadata.play_info=std::move(resource.play_info);
+                        }
+                        if(!j.retire(j.retirement_context,std::move(resource))){
+                            j.result.cleanup_failed=true;j.result.error=NativeResolveError::internal_error;return;
+                        }
+                        if(j.result.error==NativeResolveError::none){
+                            if(j.request.metadata_only)j.result.play=std::move(metadata);
+                            else j.result.error=NativeResolveError::unavailable;
+                        }
+                    }
+                }
+                if(c.cancelled()){
+                    j.result.play.reset();j.result.playlist.reset();j.result.error=NativeResolveError::cancelled;
+                }
+            }catch(...){
+                if(j.result.play&&j.result.play->temporary_file)
+                    j.result.cleanup_failed=!j.retire(j.retirement_context,std::move(*j.result.play));
+                j.result.play.reset();j.result.playlist.reset();j.result.error=NativeResolveError::internal_error;
+            }
+        }
+    };
+    std::shared_ptr<const NativeResourceResolver> resolver_;
+    Retire retire_;
+    void* retirement_context_;
+    LinuxWorkerWake wake_;
+    std::map<std::uint64_t,std::unique_ptr<Job>> jobs_;
+    std::uint64_t serial_=0;
+    bool closed_=false,cleanup_failed_=false;
+    SharedWorkerPool<Workers,Capacity> pool_; // joined before job contexts die
+public:
+    NativeResolverJobs(std::shared_ptr<const NativeResourceResolver> resolver,Retire retire,void* context=nullptr)
+        :resolver_(std::move(resolver)),retire_(retire),retirement_context_(context),
+         pool_(LinuxWorkerWake::notify,&wake_){}
+    NativeResolverJobs(const NativeResolverJobs&)=delete;
+    NativeResolverJobs& operator=(const NativeResolverJobs&)=delete;
+    ~NativeResolverJobs(){shutdown();}
+    [[nodiscard]] int fd()const noexcept{return wake_.fd();}
+    [[nodiscard]] bool drain_wake()noexcept{return wake_.drain();}
+    [[nodiscard]] bool cleanup_failed()const noexcept{return cleanup_failed_;}
+    [[nodiscard]] std::optional<std::uint64_t> submit(Request request){
+        if(closed_||cleanup_failed_||!resolver_||!retire_||wake_.fd()<0||!request.route||!request.admit||
+            request.deadline<=Clock::now()||serial_==UINT64_MAX||jobs_.size()>=Capacity||
+            request.link.size()>NativeResourceResolver::max_input||
+            (request.type&&request.type->size()>64))return {};
+        auto token=++serial_;
+        auto job=std::make_unique<Job>();
+        job->request=std::move(request);job->result.token=token;job->result.route=job->request.route;
+        job->resolver=resolver_;job->retire=retire_;job->retirement_context=retirement_context_;
+        auto [it,inserted]=jobs_.emplace(token,std::move(job));if(!inserted)return {};
+        if(!pool_.submit({token,&Job::run,it->second.get()})){jobs_.erase(it);return {};}
+        return token;
+    }
+    [[nodiscard]] bool cancel(std::uint64_t token,std::uint64_t route){
+        auto it=jobs_.find(token);if(it==jobs_.end()||it->second->request.route!=route)return false;
+        it->second->stop.request_stop();return true;
+    }
+    [[nodiscard]] std::optional<Result> take(){
+        auto completion=pool_.take();if(!completion)return {};
+        auto it=jobs_.find(completion->token);if(it==jobs_.end())return {};
+        auto& job=*it->second;
+        auto result=std::move(job.result);
+        if(result.cleanup_failed)cleanup_failed_=true;
+        if(completion->state==WorkerCompletionState::cancelled||job.stop.stop_requested()||
+            Clock::now()>=job.request.deadline){
+            result.play.reset();result.playlist.reset();
+            if(!result.cleanup_failed)result.error=NativeResolveError::cancelled;
+        }
+        jobs_.erase(it);return result;
+    }
+    // Explicit shutdown joins cooperative callbacks. Completions remain
+    // collectable. No arbitrary blocking provider can be forcibly stopped.
+    void shutdown(){
+        if(closed_)return;
+        closed_=true;for(auto& [id,job]:jobs_){(void)id;job->stop.request_stop();}
+        pool_.shutdown();
+    }
+};
+}

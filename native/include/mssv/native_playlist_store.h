@@ -9,13 +9,15 @@ class NativePlaylistStore {
     using I=NativeConfigIo;
     native_config_io_detail::Fd dir_;
     bool ready_=false;
+    std::uint64_t revision_=1;
     static bool valid(std::string_view id)noexcept{return native_config_io_detail::name_ok(id);}
     I settle(I status)noexcept{
+        if(status==I::ok)++revision_;
         if(status==I::uncertain)ready_=false;
         return status;
     }
     I save(std::string_view id,const NativePlaylist& list,bool replace){
-        if(!ready_||!valid(id))return I::invalid;
+        if(!ready_||!valid(id)||revision_==UINT64_MAX)return I::invalid;
         auto raw=NativePlaylistCodec::encode(list);if(!raw)return I::invalid;
         return settle(native_config_io_detail::write_file(dir_.value,std::string(id).c_str(),*raw,replace));
     }
@@ -26,6 +28,7 @@ public:
     NativePlaylistStore(const NativePlaylistStore&)=delete;
     NativePlaylistStore& operator=(const NativePlaylistStore&)=delete;
     [[nodiscard]] bool ready()const noexcept{return ready_;}
+    [[nodiscard]] std::optional<std::uint64_t> revision()const noexcept{return ready_?std::optional(revision_):std::nullopt;}
     struct Read {I status;std::optional<NativePlaylist> list;};
     [[nodiscard]] Read read(std::string_view id)const{
         if(!ready_||!valid(id))return {I::invalid,{}};
@@ -46,6 +49,19 @@ public:
         auto status=edit(*old.list);if(status!=I::ok)return status;
         return save(id,*old.list,true);
     }
+    [[nodiscard]] I import(std::uint64_t expected,std::string_view id,const NativePlaylist& incoming){
+        if(!revision()||expected!=*revision()||!valid(id)||!incoming.size())return I::invalid;
+        auto existing=read(id);
+        if(existing.status==I::missing){
+            NativePlaylist next=incoming;
+            auto title=native_utf8_to_utf16(id);if(!title)return I::invalid;
+            next.set_title(*title);return save(id,next,false);
+        }
+        if(!existing.list)return existing.status;
+        if(incoming.size()>NativePlaylist::max_songs-existing.list->size())return I::invalid;
+        if(existing.list->add_range(incoming.items())!=PlaylistEdit::ok)return I::invalid;
+        return save(id,*existing.list,true);
+    }
     [[nodiscard]] I merge(std::string_view destination,std::string_view source){
         auto other=read(source);if(!other.list)return other.status;
         return edit(destination,[&](NativePlaylist& list){
@@ -55,6 +71,7 @@ public:
         });
     }
     [[nodiscard]] I erase(std::string_view id){
+        if(revision_==UINT64_MAX)return I::invalid;
         auto existing=read(id);if(!existing.list)return existing.status;
         auto name=std::string(id);
         if(unlinkat(dir_.value,name.c_str(),0)!=0)return I::io_error;

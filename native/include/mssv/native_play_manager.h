@@ -90,6 +90,11 @@ public:
         if(ticket!=ticket_||phase_!=Phase::resolving||!request_)return Outcome::stale;
         if(play.play_uri.empty()||std::all_of(play.play_uri.begin(),play.play_uri.end(),[](auto c){return c==u' '||c==u'\t'||c==u'\r'||c==u'\n';}))return Outcome::invalid;
         play.play_info=merge_play_info(play.play_info,request_->item.play_info);
+        // Ownership is set by the queue owner, never by the provider.
+        if(request_->item.play_info&&request_->item.play_info->resource_owner_uid){
+            if(!play.play_info)play.play_info.emplace();
+            play.play_info->resource_owner_uid=request_->item.play_info->resource_owner_uid;
+        }
         candidate_.emplace(NativePlayInfoEvent{invoker_,play,std::move(link)});
         request_.reset();phase_=Phase::before_start;return Outcome::accepted;
     }
