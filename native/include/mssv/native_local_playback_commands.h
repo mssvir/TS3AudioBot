@@ -50,7 +50,7 @@ struct LocalPlaybackRequest {
         {"!list name",Action::list_edit,Storage::title},{"!list item move",Action::list_edit,Storage::move},
         {"!list item delete",Action::list_edit,Storage::remove_item},
         {"!list item name",Action::list_edit,Storage::item_title},{"!list clear",Action::list_edit,Storage::clear},
-        {"!list merge",Action::list_edit,Storage::merge}};
+        {"!list merge",Action::list_edit,Storage::merge},{"!list delete",Action::list_edit,Storage::delete_prepare}};
     const auto* matched=std::ranges::find_if(syntax,[value](const Syntax& entry){
         return value.starts_with(entry.prefix)&&(value.size()==entry.prefix.size()||value[entry.prefix.size()]==' ');
     });
@@ -125,6 +125,16 @@ struct LocalPlaybackRequest {
         if(!native_config_io_detail::name_ok(tail))return invalid;
         operation.source=std::string(tail);
         break;
+    case Storage::delete_prepare:
+        if(!tail.empty()){
+            constexpr std::string_view confirm="confirm ";
+            if(!tail.starts_with(confirm))return invalid;
+            const auto code=client_event_detail::decimal<std::uint64_t>(tail.substr(confirm.size()));
+            if(!code||!*code)return invalid;
+            operation.action=Storage::erase;operation.confirmation=*code;
+        }
+        break;
+    case Storage::erase:return invalid; // Only the explicit confirmation syntax selects it.
     }
     return LocalPlaybackRequest{text->invoker_id,matched->action,{},
         LocalPlaybackRequest::Selection{std::move(operation),index}};
@@ -163,7 +173,7 @@ public:
             item.plan.phase!=ReconnectPhase::connected)return;
         command_detail::skip_spaces(wire);
         const auto kind=notification_kind(wire.substr(0,wire.find(' ')));
-        if(intent_||launch_||replies_[0]||!queued_.empty()||load_){
+        if(intent_||launch_||replies_[0]||!queued_.empty()||load_||deletion_){
             if(client_event_detail::kind(kind))invalidate_clients(wire);
             if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request){
                 const auto& result=*message.response;
@@ -193,6 +203,7 @@ public:
     {
         auto* owner=bots_.playback(bot_);
         if(!owner||!item.plan.transport)return false;
+        if(deletion_&&(now>=deletion_->deadline||!current(deletion_->session,now)))deletion_.reset();
         if(intent_){
             auto& proof=intent_->proof;
             if(!live(proof,now))intent_.reset();
@@ -208,6 +219,7 @@ public:
 private:
     static constexpr std::uint64_t intent_token=2,reply_token=3,send_token=4,advance_token=5,playlist_token=6;
     using Action=LocalPlaybackRequest::Action;
+    using Storage=LocalPlaylistJobs::Action;
     struct Session {
         ConnectionPollHandle handle;
         std::uint64_t epoch,attempt;
@@ -239,6 +251,15 @@ private:
         bool editing;
         bool valid=true;
         std::optional<LocalPlaylistJobs::Result> result{};
+        Storage operation=Storage::read;
+        std::string id{};
+    };
+    struct DeleteConfirmation {
+        Session session;
+        Time deadline;
+        std::string id;
+        std::uint64_t token,revision;
+        bool prompted=false;
     };
     struct Launch {
         Session session;
@@ -248,6 +269,7 @@ private:
     struct Reply {
         Proof proof;
         std::string_view text;
+        std::uint64_t deletion_token=0;
     };
     // The NativePlayManager owns playlist items and cursor. This FIFO is
     // only the matching session grant for each item not yet launched.
@@ -295,6 +317,7 @@ private:
                 [client](const auto& event){return event.client_id==client;});
         };
         if(intent_&&invalidated(intent_->proof.session.client))intent_.reset();
+        if(deletion_&&invalidated(deletion_->session.client))deletion_.reset();
         if(load_&&invalidated(load_->proof.session.client)){
             load_->valid=false;
             if(!load_->result)(void)playlists_->cancel(load_->token,playlist_route());
@@ -357,11 +380,11 @@ private:
         return response.status==TrackedSendStatus::busy||response.status==TrackedSendStatus::not_ready;
     }
 
-    void enqueue_reply(const Session& session,Time now,std::string_view text) noexcept
+    void enqueue_reply(const Session& session,Time now,std::string_view text,std::uint64_t deletion_token=0) noexcept
     {
         if(!current(session,now))return;
         for(auto& slot:replies_)if(!slot){
-            slot.emplace(Reply{{session,now+std::chrono::seconds{8},{},false},text});
+            slot.emplace(Reply{{session,now+std::chrono::seconds{8},{},false},text,deletion_token});
             return;
         }
     }
@@ -376,15 +399,25 @@ private:
     {
         if(!replies_[0])return;
         auto& reply=*replies_[0];
-        if(!reply.proof.session.matches(item)||!live(reply.proof,now)){pop_reply();return;}
+        if(!reply.proof.session.matches(item)||!live(reply.proof,now)||
+            (reply.deletion_token&&(!deletion_||deletion_->token!=reply.deletion_token||
+                deletion_->session!=reply.proof.session||now>=deletion_->deadline))){pop_reply();return;}
         if(!reply.proof.verified){
             if(!request_proof(reply.proof,item,now,reply_token))pop_reply();
             return;
         }
+        std::string prompt;
+        auto text=reply.text;
+        if(reply.deletion_token){
+            prompt="Confirm permanent playlist deletion: !list delete "+deletion_->id+
+                " confirm "+std::to_string(deletion_->token);
+            text=prompt;
+        }
         std::array<char,5> digits{};
         const std::array<CommandField,3> fields{{{"targetmode","1"},
-            {"target",client_id(reply.proof.session.client,digits)},{"msg",reply.text}}};
+            {"target",client_id(reply.proof.session.client,digits)},{"msg",text}}};
         const auto sent=request(item,now,"sendtextmessage",fields,send_token);
+        if(reply.deletion_token&&sent.status==TrackedSendStatus::staged)deletion_->prompted=true;
         // Once staged, reliable delivery and response correlation belong to
         // the connection. Never issue another command to retry that reply.
         if(sent.status!=TrackedSendStatus::busy&&sent.status!=TrackedSendStatus::not_ready)pop_reply();
@@ -427,10 +460,25 @@ private:
         if(!playlists_){enqueue_reply(session,now,"Named playlists are not configured.");return;}
         const bool editing=intent.action==Action::list_edit;
         if(editing&&!playlists_->writable()){enqueue_reply(session,now,"Named playlist editing is disabled.");return;}
-        const auto token=playlists_->submit({playlist_route(),std::move(intent.playlist->operation),intent.proof.deadline});
+        auto& operation=intent.playlist->operation;
+        const auto action=operation.action;
+        auto id=operation.id;
+        auto deadline=intent.proof.deadline;
+        if(action==Storage::delete_prepare)deletion_.reset();
+        if(action==Storage::erase){
+            if(!deletion_||!deletion_->prompted||deletion_->session!=session||deletion_->id!=id||
+                deletion_->token!=operation.confirmation||now>=deletion_->deadline){
+                enqueue_reply(session,now,"No matching deletion confirmation. Request deletion again.");
+                return;
+            }
+            operation.expected_revision=deletion_->revision;
+            deadline=std::min(deadline,deletion_->deadline);
+            deletion_.reset(); // A challenge authorizes at most one submitted deletion.
+        }
+        const auto token=playlists_->submit({playlist_route(),std::move(operation),deadline});
         if(!token){enqueue_reply(session,now,"Could not schedule the playlist request.");return;}
-        load_.emplace(PlaylistLoad{*token,{session,intent.proof.deadline,{},false},
-            intent.playlist->index,intent.action==Action::list_play,editing});
+        load_.emplace(PlaylistLoad{*token,{session,deadline,{},false},
+            intent.playlist->index,intent.action==Action::list_play,editing,true,{},action,std::move(id)});
     }
 
     [[nodiscard]] static std::string_view edit_reply(const LocalPlaylistJobs::Result& result) noexcept
@@ -449,7 +497,21 @@ private:
         if(!load_)return true;
         if(!load_->valid||!current(load_->proof.session,now)){cancel_playlist();return true;}
         if(load_->editing&&load_->result){
-            if(!load_->result->cancelled)enqueue_reply(load_->proof.session,now,edit_reply(*load_->result));
+            const auto& result=*load_->result;
+            if(!result.cancelled){
+                if(load_->operation==Storage::delete_prepare&&result.ok()&&result.revision&&now<load_->proof.deadline){
+                    deletion_.emplace(DeleteConfirmation{load_->proof.session,now+std::chrono::seconds{30},
+                        std::move(load_->id),result.token,*result.revision});
+                    enqueue_reply(deletion_->session,now,{},deletion_->token);
+                }else if(load_->operation==Storage::erase){
+                    enqueue_reply(load_->proof.session,now,result.ok()?"Playlist deleted.":
+                        result.status==NativeConfigIo::uncertain?"Playlist deletion could not be confirmed. Check it before retrying.":
+                        "Could not delete the playlist. Request deletion again.");
+                }else if(load_->operation==Storage::delete_prepare){
+                    enqueue_reply(load_->proof.session,now,result.status==NativeConfigIo::missing?
+                        "Playlist not found.":"Could not prepare playlist deletion.");
+                }else enqueue_reply(load_->proof.session,now,edit_reply(result));
+            }
             load_.reset();return true;
         }
         if(now>=load_->proof.deadline){
@@ -585,6 +647,7 @@ private:
     LocalPlaylistJobs* const playlists_;
     std::optional<Intent> intent_;
     std::optional<PlaylistLoad> load_;
+    std::optional<DeleteConfirmation> deletion_;
     std::optional<Launch> launch_;
     std::deque<QueuedGrant> queued_;
     std::optional<Proof> advance_;

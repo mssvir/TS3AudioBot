@@ -11,7 +11,7 @@ namespace mssv::ts {
 class LocalPlaylistJobs {
 public:
     using Clock=std::chrono::steady_clock;
-    enum class Action {read,create,append,title,move,remove_item,item_title,clear,merge};
+    enum class Action {read,create,append,title,move,remove_item,item_title,clear,merge,delete_prepare,erase};
     struct Operation {
         Action action=Action::read;
         std::string id;
@@ -19,6 +19,8 @@ public:
         std::optional<audio::LocalMediaFile> file{};
         std::size_t from=0,to=0;
         std::string source{};
+        std::uint64_t confirmation=0;
+        std::optional<std::uint64_t> expected_revision{};
     };
     struct Request {
         std::uint64_t route;
@@ -30,6 +32,7 @@ public:
         NativeConfigIo status=NativeConfigIo::invalid;
         bool cancelled=false;
         std::optional<NativePlaylist> playlist{};
+        std::optional<std::uint64_t> revision{};
         [[nodiscard]] bool ok() const noexcept {return !cancelled&&status==NativeConfigIo::ok;}
     };
 
@@ -51,6 +54,7 @@ public:
         if(closed_||!ready()||!request.route||request.deadline<=Clock::now()||
             !native_config_io_detail::name_ok(request.operation.id)||
             (request.operation.action==Action::merge&&!native_config_io_detail::name_ok(request.operation.source))||
+            (request.operation.action==Action::erase&&!request.operation.expected_revision)||
             (request.operation.action!=Action::read&&!writable_)||serial_==std::numeric_limits<std::uint64_t>::max())return {};
         for(std::size_t i=0;i<jobs_.size();++i){
             auto& slot=jobs_[i];
@@ -82,6 +86,7 @@ public:
             slot->gate.load()==Gate::cancelled||Clock::now()>=slot->request.deadline)){
             slot->result.cancelled=true;
             slot->result.playlist.reset();
+            slot->result.revision.reset();
         }
         auto result=std::move(slot->result);
         slot.reset();
@@ -147,6 +152,15 @@ private:
                 auto expected=Gate::open;
                 return gate.compare_exchange_strong(expected,Gate::publishing);
             };
+            if(op.action==Action::delete_prepare){
+                auto existing=store.read(op.id);
+                if(existing.status!=Status::ok)return existing.status;
+                if(!existing.list||cancelled(stop))return Status::invalid;
+                result.revision=store.revision();
+                return result.revision?Status::ok:Status::invalid;
+            }
+            if(op.action==Action::erase)return op.expected_revision?
+                store.erase(op.id,publish,op.expected_revision):Status::invalid;
             if(op.action==Action::create)return store.create(op.id,op.title,publish);
             if(op.action==Action::merge)return store.merge(op.id,op.source,publish,[&](const NativePlaylist& list){
                 return !cancelled(stop)&&std::ranges::all_of(list.items(),[&](const NativePlaylistItem& item){

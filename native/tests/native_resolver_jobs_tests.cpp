@@ -543,7 +543,37 @@ void local_queue_continuation(){
     send(R"(!list\smerge\smerged\s../working)");respond(2);flush_reply();assert(!lists.take());
     send(R"(!list\smerge\smerged\sworking\sextra)");respond(2);flush_reply();assert(!lists.take());
 
+    // Deletion requires the exact one-shot challenge and a fresh proof.
+    const auto prepare_delete=[&](std::string_view id){
+        std::string command=R"(!list\sdelete\s)";command+=id;
+        send(command);respond(2);
+        auto result=take(lists);assert(result.ok()&&result.revision&&!result.playlist);
+        const auto token=result.token;
+        controller.accept_playlist(std::move(result));service();flush_reply();
+        assert(port.connection_port.replies.back()=="Confirm permanent playlist deletion: !list delete "+
+            std::string(id)+" confirm "+std::to_string(token));
+        return token;
+    };
+    const auto confirmation=[](std::string_view id,std::uint64_t token){
+        return std::string(R"(!list\sdelete\s)")+std::string(id)+R"(\sconfirm\s)"+std::to_string(token);
+    };
+    send(confirmation("emptyable",1));respond(2);flush_reply();assert(!lists.take());
+    auto challenge=prepare_delete("emptyable");
+    send(confirmation("working",challenge));respond(2);flush_reply();assert(!lists.take());
+    mutate(R"(!list\sname\semptyable\sKeep\sTitle)"); // Any committed store change invalidates the revision.
+    mutate(confirmation("emptyable",challenge),NativeConfigIo::invalid);
+    assert(port.connection_port.replies.back()=="Could not delete the playlist. Request deletion again.");
+    challenge=prepare_delete("emptyable");
+    observe("notifyclientleftview clid=8");
+    send(confirmation("emptyable",challenge));respond(2);flush_reply();assert(!lists.take());
+    mutate(R"(!list\screate\sdisposable)");
+    challenge=prepare_delete("disposable");
+    mutate(confirmation("disposable",challenge));
+    assert(port.connection_port.replies.back()=="Playlist deleted.");
+    send(confirmation("disposable",challenge));respond(2);flush_reply();assert(!lists.take());
+
     lists.shutdown();
+    assert(store->read("disposable").status==NativeConfigIo::missing);
     const auto saved=store->read("working");
     assert(saved.list&&saved.list->title()==u"Final Title"&&saved.list->size()==2&&
         saved.list->at(0).resource.resource_id==u"two.ogg"&&saved.list->at(0).resource.title==u"Second Track"&&
@@ -556,6 +586,10 @@ void local_queue_continuation(){
         merged.list->at(1).resource.resource_id==u"two.ogg"&&merged.list->at(1).resource.title==u"Second Track"&&
         merged.list->at(2).resource.resource_id==u"one.wav");
     const auto revision=store->revision();
+    bool erase_checked=false;
+    assert(store->erase("emptyable",[&]{erase_checked=true;return false;},revision)==NativeConfigIo::invalid);
+    assert(erase_checked&&store->revision()==revision&&store->read("emptyable").list);
+    assert(store->erase("emptyable",{},*revision+1)==NativeConfigIo::invalid);
     bool merge_checked=false;
     assert(store->merge("merged","working",[&]{merge_checked=true;return false;})==NativeConfigIo::invalid);
     const auto not_merged=store->read("merged");
@@ -577,6 +611,9 @@ void local_queue_continuation(){
     assert(!read_only.submit({1,{Storage::item_title,"working",u"Blocked"},Jobs::Clock::now()+3s}));
     ts::LocalPlaylistJobs::Operation merge_op{Storage::merge,"merged"};merge_op.source="working";
     assert(!read_only.submit({1,merge_op,Jobs::Clock::now()+3s}));
+    assert(!read_only.submit({1,{Storage::delete_prepare,"working"},Jobs::Clock::now()+3s}));
+    ts::LocalPlaylistJobs::Operation erase_op{Storage::erase,"working"};erase_op.expected_revision=revision;
+    assert(!read_only.submit({1,erase_op,Jobs::Clock::now()+3s}));
     assert(read_only.submit({1,{Storage::read,"working"},Jobs::Clock::now()+3s}));
     assert(take(read_only).ok());
     read_only.shutdown();

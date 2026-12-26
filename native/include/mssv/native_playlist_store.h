@@ -79,12 +79,23 @@ public:
             return list.add_range(other.list->items())==PlaylistEdit::ok?I::ok:I::invalid;
         },publish);
     }
-    [[nodiscard]] I erase(std::string_view id){
-        if(revision_==UINT64_MAX)return I::invalid;
-        auto existing=read(id);if(!existing.list)return existing.status;
+    [[nodiscard]] I erase(std::string_view id,const native_config_io_detail::PublishCheck& publish={},
+        std::optional<std::uint64_t> expected_revision={}){
+        using namespace native_config_io_detail;
+        if(!ready_||!valid(id)||revision_==UINT64_MAX||
+            (expected_revision&&*expected_revision!=revision_)||!safe_dir(dir_.value))return I::invalid;
         auto name=std::string(id);
+        struct stat before{},after{};
+        if(fstatat(dir_.value,name.c_str(),&before,AT_SYMLINK_NOFOLLOW)!=0)
+            return errno==ENOENT?I::missing:I::io_error;
+        if(!safe_file(before))return I::invalid;
+        auto existing=read(id);if(!existing.list)return existing.status;
+        if(fstatat(dir_.value,name.c_str(),&after,AT_SYMLINK_NOFOLLOW)!=0||!same(before,after))return I::io_error;
+        // The serialized directory owner excludes cooperating writers.
+        // Cancellation must win before the irreversible unlink.
+        if(publish&&!publish())return I::invalid;
         if(unlinkat(dir_.value,name.c_str(),0)!=0)return I::io_error;
-        return settle(native_config_io_detail::sync(dir_.value)?I::ok:I::uncertain);
+        return settle(sync(dir_.value)?I::ok:I::uncertain);
     }
     [[nodiscard]] std::optional<std::vector<NativePlaylistInfo>> list(std::string_view contains={})const{
         if(!ready_||contains.size()>64)return {};
