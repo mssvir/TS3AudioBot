@@ -11,7 +11,7 @@ namespace mssv::ts {
 class LocalPlaylistJobs {
 public:
     using Clock=std::chrono::steady_clock;
-    enum class Action {read,create,append,title,move};
+    enum class Action {read,create,append,title,move,remove_item,item_title,clear};
     struct Operation {
         Action action=Action::read;
         std::string id;
@@ -147,6 +147,12 @@ private:
                 switch(op.action){
                 case Action::title:list.set_title(op.title);return Status::ok;
                 case Action::move:return list.move_item(op.from,op.to)==PlaylistEdit::ok?Status::ok:Status::invalid;
+                case Action::remove_item:return list.remove_at(op.from)==PlaylistEdit::ok?Status::ok:Status::invalid;
+                case Action::item_title:
+                    if(op.title.empty()||op.title.size()>NativePlaylist::max_title||
+                        std::ranges::any_of(op.title,[](char16_t c){return c<32||c==127;}))return Status::invalid;
+                    return list.rename_item(op.from,op.title)==PlaylistEdit::ok?Status::ok:Status::invalid;
+                case Action::clear:list.clear();return Status::ok;
                 case Action::append:{
                     if(!op.file)return Status::invalid;
                     auto path=native_utf8_to_utf16(op.file->path());

@@ -47,7 +47,9 @@ struct LocalPlaybackRequest {
     constexpr Syntax syntax[]{
         {"!list play",Action::list_play,Storage::read},{"!list queue",Action::list_queue,Storage::read},
         {"!list create",Action::list_edit,Storage::create},{"!list add",Action::list_edit,Storage::append},
-        {"!list name",Action::list_edit,Storage::title},{"!list item move",Action::list_edit,Storage::move}};
+        {"!list name",Action::list_edit,Storage::title},{"!list item move",Action::list_edit,Storage::move},
+        {"!list item delete",Action::list_edit,Storage::remove_item},
+        {"!list item name",Action::list_edit,Storage::item_title},{"!list clear",Action::list_edit,Storage::clear}};
     const auto* matched=std::ranges::find_if(syntax,[value](const Syntax& entry){
         return value.starts_with(entry.prefix)&&(value.size()==entry.prefix.size()||value[entry.prefix.size()]==' ');
     });
@@ -65,6 +67,13 @@ struct LocalPlaybackRequest {
         const auto parsed=client_event_detail::decimal<std::size_t>(token);
         return parsed&&*parsed<NativePlaylist::max_songs?parsed:std::nullopt;
     };
+    const auto parse_title=[](std::string_view raw)->std::optional<ResourceText>{
+        if(raw.empty())return {};
+        auto title=native_utf8_to_utf16(raw);
+        if(!title||title->size()>NativePlaylist::max_title||
+            std::ranges::any_of(*title,[](char16_t c){return c<32||c==127;}))return {};
+        return title;
+    };
     switch(operation.action){
     case Storage::read:
         if(!tail.empty()){
@@ -76,10 +85,9 @@ struct LocalPlaybackRequest {
     case Storage::create:
     case Storage::title:{
         if(operation.action==Storage::title&&tail.empty())return invalid;
-        const auto title=native_utf8_to_utf16(tail.empty()?id:tail);
-        if(!title||title->size()>NativePlaylist::max_title||
-            std::ranges::any_of(*title,[](char16_t c){return c<32||c==127;}))return invalid;
-        operation.title=*title;
+        auto title=parse_title(tail.empty()?id:tail);
+        if(!title)return invalid;
+        operation.title=std::move(*title);
         break;
     }
     case Storage::append:
@@ -94,6 +102,24 @@ struct LocalPlaybackRequest {
         operation.from=*from;operation.to=*to;
         break;
     }
+    case Storage::remove_item:{
+        const auto at=position(tail);
+        if(!at)return invalid;
+        operation.from=*at;
+        break;
+    }
+    case Storage::item_title:{
+        const auto split=tail.find(' ');
+        if(split==tail.npos)return invalid;
+        const auto at=position(tail.substr(0,split));
+        auto title=parse_title(tail.substr(split+1));
+        if(!at||!title)return invalid;
+        operation.from=*at;operation.title=std::move(*title);
+        break;
+    }
+    case Storage::clear:
+        if(!tail.empty())return invalid;
+        break;
     }
     return LocalPlaybackRequest{text->invoker_id,matched->action,{},
         LocalPlaybackRequest::Selection{std::move(operation),index}};

@@ -516,16 +516,32 @@ void local_queue_continuation(){
     mutate(R"(!list\sadd\sworking\stwo.ogg)");
     mutate(R"(!list\sname\sworking\sFinal\sTitle)");
     mutate(R"(!list\sitem\smove\sworking\s1\s0)");
+    mutate(R"(!list\sitem\sname\sworking\s0\sSecond\sTrack)");
+    mutate(R"(!list\sadd\sworking\sthree.flac)");
+    mutate(R"(!list\sitem\sdelete\sworking\s2)");
     assert(port.connection_port.replies.back()=="Playlist saved.");
     mutate(R"(!list\screate\sworking)",NativeConfigIo::exists);
     assert(port.connection_port.replies.back()=="Playlist already exists.");
     send(R"(!list\sadd\sworking\s../outside.wav)");respond(2);flush_reply();
     assert(!lists.take()&&port.files_started.size()==6);
+    mutate(R"(!list\sitem\sdelete\sworking\s2)",NativeConfigIo::invalid);
+    mutate(R"(!list\sitem\sname\sworking\s9\sWrong)",NativeConfigIo::invalid);
+    for(auto invalid:{R"(!list\sitem\sdelete\sworking\s-1)",R"(!list\sitem\sdelete\sworking\s0\s1)",
+        R"(!list\sitem\sname\sworking\s0)",R"(!list\sclear\sworking\sextra)"}){
+        send(invalid);respond(2);flush_reply();assert(!lists.take());
+    }
+    mutate(R"(!list\screate\semptyable\sKeep\sTitle)");
+    mutate(R"(!list\sadd\semptyable\sone.wav)");
+    mutate(R"(!list\sclear\semptyable)");
+    assert(port.connection_port.replies.back()=="Playlist saved."&&port.files_started.size()==6);
 
     lists.shutdown();
     const auto saved=store->read("working");
     assert(saved.list&&saved.list->title()==u"Final Title"&&saved.list->size()==2&&
-        saved.list->at(0).resource.resource_id==u"two.ogg"&&saved.list->at(1).resource.resource_id==u"one.wav");
+        saved.list->at(0).resource.resource_id==u"two.ogg"&&saved.list->at(0).resource.title==u"Second Track"&&
+        saved.list->at(1).resource.resource_id==u"one.wav");
+    const auto cleared=store->read("emptyable");
+    assert(cleared.status==NativeConfigIo::ok&&cleared.list&&cleared.list->size()==0&&cleared.list->title()==u"Keep Title");
     const auto revision=store->revision();
     bool publication_checked=false;
     assert(store->edit("working",[](auto& list){list.set_title(u"Unpublished");return NativeConfigIo::ok;},[&]{
@@ -539,6 +555,9 @@ void local_queue_continuation(){
     using Storage=ts::LocalPlaylistJobs::Action;
     ts::LocalPlaylistJobs read_only(store);assert(read_only.ready()&&!read_only.writable());
     assert(!read_only.submit({1,{Storage::create,"blocked"},Jobs::Clock::now()+3s}));
+    assert(!read_only.submit({1,{Storage::clear,"working"},Jobs::Clock::now()+3s}));
+    assert(!read_only.submit({1,{Storage::remove_item,"working"},Jobs::Clock::now()+3s}));
+    assert(!read_only.submit({1,{Storage::item_title,"working",u"Blocked"},Jobs::Clock::now()+3s}));
     assert(read_only.submit({1,{Storage::read,"working"},Jobs::Clock::now()+3s}));
     assert(take(read_only).ok());
     read_only.shutdown();
