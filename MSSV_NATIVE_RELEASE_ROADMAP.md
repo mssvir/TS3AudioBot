@@ -39,7 +39,9 @@ Earlier R1–R111 evidence is retained in the inventory and PR; no blanket retro
 
 ### A — Media and source routing
 
-- [ ] **R124 — YouTube/yt-dlp.** Acceptance: Complete bounded native process invocation, output/schema, canonical IDs, search, audio-only selection, cancellation, errors, trusted executable and provider registration; no shell, arbitrary arguments or credential leakage. Evidence: pending.
+- [ ] **R124 — YouTube/yt-dlp.** Acceptance: Complete bounded native process invocation, output/schema, canonical IDs, search, audio-only selection, cancellation, errors, trusted executable and provider registration; no shell, arbitrary arguments or credential leakage. Evidence: partial; R124.a below. Parent remains unchecked.
+  - [x] **R124.a — Metadata adapter and quiet capture (source scope).** Evidence: [`c4bd3a5`](https://github.com/mssvir/TS3AudioBot/commit/c4bd3a552c23ba679da9f6b1cc4cecd20633f9c1); `native_ytdl_backend.h`, `native_ytdl_capture.h`, offline `native_ytdl_backend_tests.cpp`, CMake and inventory. Source reviewed, committed and HEAD verified; no build or execution.
+  - [ ] **R124.b — Trusted owner integration and remaining provider behavior.** Actual bounded resolver-worker registration, admitted executable/dependency and descendant egress enforcement, safe direct-download custody and thumbnail, cookie/JS and error compatibility; explicitly resolve Python/JS dependency against final native policy. Evidence: pending.
 - [ ] **R125 — Live HLS and remote concurrency.** Acceptance: Rolling manifest/segment scheduling, sequence/discontinuity, bounded buffers, cleanup, retry, per-origin and global credits; multi-bot fairness and no dedicated network thread per bot. Add master variants, fMP4/encryption only as required by audited reference behavior and authorized policy. Evidence: pending.
 - [ ] **R126 — Metadata and now playing.** Acceptance: ICY StreamTitle, ID3/audio tags, duration, artwork and Unicode; generation-bound event, safe channel/chat/API publication and bounded cache. Evidence: pending.
 - [ ] **R127 — Resource cache.** Acceptance: Typed cache keys, expiry, negative cache, quota, eviction, isolation, cancellation; no stale signed URL reuse. Evidence: pending.
@@ -117,7 +119,8 @@ Earlier R1–R111 evidence is retained in the inventory and PR; no blanket retro
 
 ## Active checkpoint
 
-- Next: **R124**. Continue source-only on existing PR; first read current HEAD and inventory.
+- Next: **R124.b** (parent R124 remains open). Continue source-only on existing PR; first read current HEAD and inventory.
 - R124–R163: 40 planned source/preparation milestones. R164–R180: 17 validation/release milestones. 57 remaining as of R123. IDs are planning checkpoints, not estimates of effort or dates.
 - Completion record template: `ID | source SHA | checked scope | fixture files | qualification run/artifact (if applicable) | limitations | next unchecked item`.
 - Status change log: 2026-12-26 — initial roadmap created at R123; source-only records R112–R123 checked, all 57 future milestones unchecked. No code change, build, workflow/runner dispatch, production action or release.
+- Status change log: 2026-12-26 — R124.a committed and HEAD verified at `c4bd3a552c23ba679da9f6b1cc4cecd20633f9c1`; scoped source substep checked, parent R124 and all 57 remaining top-level milestones unchecked. No qualification, workflow dispatch or production action.
