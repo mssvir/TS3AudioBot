@@ -157,12 +157,18 @@ struct LocalCommandPortFixture : PlaybackPortFixture {
         ts::OwnedReconnectPlan plan;
         std::optional<ts::CommandRequest> tracking;
         std::uint32_t serial=0;
+        std::vector<std::string> replies;
         std::optional<ts::OwnedReconnectPlan> snapshot(ts::ConnectionPollHandle,Time)const{return plan;}
         ts::TrackedSendResult request(ts::ConnectionPollHandle,std::uint64_t,std::uint64_t,Time,
             std::string_view command,std::span<const ts::CommandField> fields,std::uint64_t token,
             std::uint64_t timeout,std::span<char>)
         {
-            assert(command=="clientinfo"&&fields.size()==1&&fields.front().value=="8");
+            if(tracking)return {ts::TrackedSendStatus::busy,{}};
+            if(command=="sendtextmessage"){
+                assert(fields.size()==3&&fields[0].key=="targetmode"&&fields[0].value=="1"&&
+                    fields[1].key=="target"&&fields[1].value=="8"&&fields[2].key=="msg");
+                replies.emplace_back(fields[2].value);
+            }else assert(command=="clientinfo"&&fields.size()==1&&fields.front().value=="8");
             tracking=ts::CommandRequest{++serial,token,timeout};
             return {ts::TrackedSendStatus::staged,tracking};
         }
@@ -170,7 +176,11 @@ struct LocalCommandPortFixture : PlaybackPortFixture {
     struct TransportReactor {
         enum class State {active,idle,failed,completed};
         struct Outcome {State state;};
-        std::optional<Outcome> outcome(Owner::Token)const{return Outcome{State::active};}
+        State state=State::active;
+        struct Playout {std::uint64_t accepted_packets;};
+        std::uint64_t packets=0;
+        std::optional<Outcome> outcome(Owner::Token)const{return Outcome{state};}
+        std::optional<Playout> playout(Owner::Token)const{return Playout{packets};}
     } audio_port;
     Registry& registry(){return registry_port;}
     Connections& connections(){return connection_port;}
@@ -261,10 +271,13 @@ void local_command_admission(){
     constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     constexpr std::string_view play=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!play\sdir/song\sone.wav)";
     constexpr std::string_view stop=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!stop)";
+    constexpr std::string_view invalid=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!play\s../other.wav)";
     auto req=ts::parse_local_playback_request(play,uid,7);
     assert(req&&req->client==8&&req->file&&req->file->path()=="dir/song one.wav");
     req=ts::parse_local_playback_request(stop,uid,7);
-    assert(req&&!req->file);
+    assert(req&&req->action==ts::LocalPlaybackRequest::Action::stop&&!req->file);
+    req=ts::parse_local_playback_request(invalid,uid,7);
+    assert(req&&req->action==ts::LocalPlaybackRequest::Action::invalid_file&&!req->file);
     assert(!ts::parse_local_playback_request(play,uid,8));
     assert(!ts::parse_local_playback_request(play,"BBBBBBBBBBBBBBBBBBBBBBBBBBA=",7));
     for(auto raw:{"/song.wav","../song.wav","music/../song.wav","music//song.wav","http://example.invalid/a.wav",
@@ -299,10 +312,16 @@ void local_command_admission(){
     };
     const auto confirm=[&](std::string_view body,std::uint32_t code){
         auto request=*port.connection_port.tracking;
+        if(request.code==code)port.connection_port.tracking.reset();
         request.code=code;
         const ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},body};
         const ts::CommandSessionMessage message{ts::SessionGateOutput::application,0,response};
         controller.observe(session,ts::Type::command,7,message,"error id=0 msg=ok");
+    };
+    const auto service=[&]{assert(controller.service(session,Jobs::Clock::now()));};
+    const auto next_proof=[&](std::string_view body){
+        confirm(body,port.connection_port.tracking->code);
+        service();
     };
     constexpr std::string_view in_channel="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     submit(play);
@@ -316,8 +335,32 @@ void local_command_admission(){
     assert(!port.queued);
     submit(play);confirm(in_channel,3);
     assert(controller.service(session,Jobs::Clock::now())&&port.queued==1&&port.owner.attached);
-    submit(stop);confirm(in_channel,4);
-    assert(controller.service(session,Jobs::Clock::now())&&port.stopped==1&&!port.owner.attached);
+    assert(port.connection_port.serial==3&&port.connection_port.replies.empty());
+    port.audio_port.packets=1;
+    service();
+    assert(port.connection_port.serial==4&&port.connection_port.replies.empty());
+    next_proof(in_channel);
+    assert(port.connection_port.replies==std::vector<std::string>{"Playback started."});
+    next_proof({}); // Server result for sendtextmessage releases the tracked lane.
+    assert(port.connection_port.replies.size()==1);
+
+    submit(stop);next_proof(in_channel);
+    assert(port.stopped==1&&!port.owner.attached&&port.connection_port.replies.size()==1);
+    next_proof("clid=8 cid=42 client_unique_identifier=BBBBBBBBBBBBBBBBBBBBBBBBBBA=");
+    assert(port.connection_port.replies.size()==1);
+
+    submit(invalid);next_proof(in_channel);
+    assert(port.connection_port.replies.size()==1);
+    confirm(in_channel,port.connection_port.tracking->code);
+    submit("notifyclientleftview clid=8");
+    assert(port.connection_port.replies.size()==1);
+
+    port.audio_port.packets=0;
+    port.audio_port.state=LocalCommandPortFixture::TransportReactor::State::failed;
+    submit(play);next_proof(in_channel);
+    assert(port.queued==2&&port.stopped==2&&port.connection_port.replies.size()==1);
+    next_proof(in_channel);
+    assert(port.connection_port.replies.size()==2&&port.connection_port.replies.back()=="Could not start playback.");
 }
 
 }

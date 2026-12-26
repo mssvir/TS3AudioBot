@@ -5,8 +5,10 @@
 
 namespace mssv::ts {
 struct LocalPlaybackRequest {
+    enum class Action {play,stop,invalid_file};
     std::uint16_t client;
-    std::optional<audio::LocalMediaFile> file; // absent for !stop
+    Action action;
+    std::optional<audio::LocalMediaFile> file;
 };
 
 // The caller passes only authenticated application messages. This checks
@@ -25,11 +27,12 @@ struct LocalPlaybackRequest {
     const auto size=unescape_command_value(text->message,command);
     if(!size)return {};
     const std::string_view value(command.data(),*size);
-    if(value=="!stop")return LocalPlaybackRequest{text->invoker_id,{}};
+    using Action=LocalPlaybackRequest::Action;
+    if(value=="!stop")return LocalPlaybackRequest{text->invoker_id,Action::stop,{}};
+    if(value=="!play")return LocalPlaybackRequest{text->invoker_id,Action::invalid_file,{}};
     if(!value.starts_with(play))return {};
     auto file=audio::LocalMediaFile::parse(value.substr(play.size()));
-    if(!file)return {};
-    return LocalPlaybackRequest{text->invoker_id,std::move(file)};
+    return LocalPlaybackRequest{text->invoker_id,file?Action::play:Action::invalid_file,std::move(file)};
 }
 
 template<class Lifecycle>
@@ -46,27 +49,25 @@ public:
     void observe(const ConnectionPollItem& item,Type lane,std::uint16_t self,
         const CommandSessionMessage& message,std::string_view wire) noexcept
     {
-        if(!item.plan.transport||item.plan.phase!=ReconnectPhase::connected)return;
+        if(message.status!=SessionGateOutput::application||!item.plan.transport||
+            item.plan.phase!=ReconnectPhase::connected)return;
         command_detail::skip_spaces(wire);
         const auto kind=notification_kind(wire.substr(0,wire.find(' ')));
-        if(intent_||approval_){
+        if(intent_||launch_||replies_[0]){
             if(client_event_detail::kind(kind))invalidate_clients(wire);
-            if(intent_&&message.response&&message.response->kind==ResponseInput::completed&&
-                message.response->request&&message.response->request->token==request_token){
-                if(!intent_->code||message.response->request->code!=*intent_->code)return;
-                const auto& subject=intent_->session;
-                if(subject.matches(item)&&verify_self_channel_snapshot(*message.response,request_token,
-                    channel_,controller_,subject.client))intent_->verified=true;
-                else intent_.reset();
-                return;
+            if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request){
+                const auto& result=*message.response;
+                const auto token=result.request->token;
+                if(token==intent_token&&intent_&&!accept_proof(intent_->proof,item,result,intent_token))intent_.reset();
+                if(token==reply_token&&replies_[0]&&!accept_proof(replies_[0]->proof,item,result,reply_token))pop_reply();
             }
         }
         if(lane!=Type::command||kind!=NotificationKind::TextMessage||intent_)return;
         try{
             if(auto request=parse_local_playback_request(wire,controller_,self))
-                intent_.emplace(Intent{std::move(request->file),
-                    {item.handle,item.plan.epoch,item.plan.transport->attempt,request->client},
-                    Time::clock::now()+std::chrono::seconds{15},{},false});
+                intent_.emplace(Intent{request->action,std::move(request->file),
+                    {{item.handle,item.plan.epoch,item.plan.transport->attempt,request->client},
+                    Time::clock::now()+std::chrono::seconds{15},{},false}});
         }catch(...){intent_.reset();}
     }
 
@@ -74,30 +75,21 @@ public:
     // stage another packet. A bad request does not fail the daemon.
     [[nodiscard]] bool service(const ConnectionPollItem& item,Time now)
     {
-        using Result=typename NativeTransportPlayback<Lifecycle>::Result;
-        using State=typename Lifecycle::TransportReactor::State;
         auto* owner=bots_.playback(bot_);
         if(!owner||!item.plan.transport)return false;
         if(intent_){
-            if(now>=intent_->deadline||!current(intent_->session,now))intent_.reset();
-            else if(!intent_->verified)verify(item,now);
-            else if(!apply(*owner,now))return false;
+            auto& proof=intent_->proof;
+            if(!live(proof,now))intent_.reset();
+            else if(proof.verified){if(!apply(*owner,now))return false;}
+            else if(!request_proof(proof,item,now,intent_token))intent_.reset();
         }
-        const auto started=playback_.publish(now);
-        if(started==Result::cleanup_failed)return false;
-        if(started!=Result::pending)approval_.reset();
-        if(started==Result::published&&play_.after_completed(play_.ticket())!=NativePlayManager::Outcome::accepted)
-            return playback_.stop(now);
-
-        if(!play_.playing())return true;
-        const auto token=owner->token();
-        const auto result=token?bots_.reactor().outcome(*token):std::nullopt;
-        if(!result||result->state==State::failed||result->state==State::idle||
-            (result->state==State::completed&&!item.plan.transport->write_interest))return playback_.stop(now);
+        if(!service_playback(*owner,item,now))return false;
+        service_replies(item,now);
         return true;
     }
 private:
-    static constexpr std::uint64_t request_token=2;
+    static constexpr std::uint64_t intent_token=2,reply_token=3,send_token=4;
+    using Action=LocalPlaybackRequest::Action;
     struct Session {
         ConnectionPollHandle handle;
         std::uint64_t epoch,attempt;
@@ -109,13 +101,53 @@ private:
                 item.plan.transport&&attempt==item.plan.transport->attempt;
         }
     };
-    struct Intent {
-        std::optional<audio::LocalMediaFile> file;
+    struct Proof {
         Session session;
         Time deadline;
         std::optional<std::uint32_t> code;
         bool verified;
     };
+    struct Intent {
+        Action action;
+        std::optional<audio::LocalMediaFile> file;
+        Proof proof;
+    };
+    struct Launch {
+        Session session;
+        Time deadline;
+        bool valid=true;
+    };
+    struct Reply {
+        Proof proof;
+        std::string_view text;
+    };
+
+    [[nodiscard]] bool service_playback(typename Lifecycle::Owner& owner,const ConnectionPollItem& item,Time now)
+    {
+        using Result=typename NativeTransportPlayback<Lifecycle>::Result;
+        using State=typename Lifecycle::TransportReactor::State;
+        const auto started=playback_.publish(now);
+        if(started==Result::cleanup_failed)return false;
+        if(started==Result::published&&play_.after_completed(play_.ticket())!=NativePlayManager::Outcome::accepted)
+            return fail_playback(now);
+        if(started!=Result::idle&&started!=Result::pending&&started!=Result::published){
+            finish_launch(now,"Could not start playback.");
+            return true;
+        }
+
+        if(!play_.playing())return true;
+        const auto token=owner.token();
+        const auto result=token?bots_.reactor().outcome(*token):std::nullopt;
+        if(launch_){
+            const auto playout=token?bots_.reactor().playout(*token):std::nullopt;
+            if(playout&&playout->accepted_packets)finish_launch(now,"Playback started.");
+            else if(!result||result->state==State::completed||result->state==State::failed||
+                result->state==State::idle||now>=launch_->deadline)return fail_playback(now);
+        }
+        if(!result||result->state==State::failed||result->state==State::idle||
+            (result->state==State::completed&&!item.plan.transport->write_interest))return playback_.stop(now);
+        return true;
+    }
 
     void invalidate_clients(std::string_view wire) noexcept
     {
@@ -125,8 +157,10 @@ private:
             return !count||std::ranges::any_of(std::span{events}.first(*count),
                 [client](const auto& event){return event.client_id==client;});
         };
-        if(intent_&&invalidated(intent_->session.client))intent_.reset();
-        if(approval_&&invalidated(approval_->client))approval_.reset();
+        if(intent_&&invalidated(intent_->proof.session.client))intent_.reset();
+        if(launch_&&invalidated(launch_->session.client))launch_->valid=false;
+        if(replies_[1]&&invalidated(replies_[1]->proof.session.client))replies_[1].reset();
+        if(replies_[0]&&invalidated(replies_[0]->proof.session.client))pop_reply();
     }
 
     [[nodiscard]] bool current(const Session& session,Time now) const noexcept
@@ -137,45 +171,132 @@ private:
         return plan&&!plan->recover&&!plan->report_failure&&!plan->confirm&&session.matches({session.handle,*plan});
     }
 
-    void verify(const ConnectionPollItem& item,Time now)
+    [[nodiscard]] bool live(const Proof& proof,Time now) const noexcept
+    {return now<proof.deadline&&current(proof.session,now);}
+
+    [[nodiscard]] bool accept_proof(Proof& proof,const ConnectionPollItem& item,
+        const ResponseResult& message,std::uint64_t token) const noexcept
     {
-        if(intent_->code||!item.plan.transport||item.plan.transport->write_interest||
-            item.plan.transport->normal_command||item.plan.transport->low_command)return;
-        std::array<char,5> digits{};
-        const auto n=std::to_chars(digits.data(),digits.data()+digits.size(),intent_->session.client);
-        if(n.ec!=std::errc{}){intent_.reset();return;}
-        const std::array<CommandField,1> fields{{{"clid",{digits.data(),static_cast<std::size_t>(n.ptr-digits.data())}}}};
+        // A late response for a cancelled subject cannot affect its replacement.
+        if(!proof.code||message.request->code!=*proof.code)return true;
+        proof.verified=proof.session.matches(item)&&verify_self_channel_snapshot(message,token,
+            channel_,controller_,proof.session.client);
+        return proof.verified;
+    }
+
+    [[nodiscard]] TrackedSendResult request(const ConnectionPollItem& item,Time now,
+        std::string_view command,std::span<const CommandField> fields,std::uint64_t token)
+    {
+        if(!item.plan.transport||item.plan.transport->write_interest||
+            item.plan.transport->normal_command||item.plan.transport->low_command)
+            return {TrackedSendStatus::busy,{}};
         std::array<char,normal_outgoing_limit> scratch{};
-        const auto response=bots_.connections().request(item.handle,item.plan.epoch,item.plan.transport->attempt,
-            now,"clientinfo",fields,request_token,5000,scratch);
-        if(response.status==TrackedSendStatus::staged&&response.request&&response.request->code)
-            intent_->code=response.request->code;
-        else if(response.status!=TrackedSendStatus::busy&&response.status!=TrackedSendStatus::not_ready)intent_.reset();
+        return bots_.connections().request(item.handle,item.plan.epoch,item.plan.transport->attempt,
+            now,command,fields,token,5000,scratch);
+    }
+
+    [[nodiscard]] static std::string_view client_id(std::uint16_t client,std::span<char,5> digits) noexcept
+    {
+        const auto n=std::to_chars(digits.data(),digits.data()+digits.size(),client);
+        return {digits.data(),static_cast<std::size_t>(n.ptr-digits.data())};
+    }
+
+    [[nodiscard]] bool request_proof(Proof& proof,const ConnectionPollItem& item,Time now,std::uint64_t token)
+    {
+        if(!proof.session.matches(item))return false;
+        if(proof.code)return true;
+        std::array<char,5> digits{};
+        const std::array<CommandField,1> fields{{{"clid",client_id(proof.session.client,digits)}}};
+        const auto response=request(item,now,"clientinfo",fields,token);
+        if(response.status==TrackedSendStatus::staged&&response.request&&response.request->code){
+            proof.code=response.request->code;
+            return true;
+        }
+        return response.status==TrackedSendStatus::busy||response.status==TrackedSendStatus::not_ready;
+    }
+
+    void enqueue_reply(const Session& session,Time now,std::string_view text) noexcept
+    {
+        if(!current(session,now))return;
+        for(auto& slot:replies_)if(!slot){
+            slot.emplace(Reply{{session,now+std::chrono::seconds{8},{},false},text});
+            return;
+        }
+    }
+
+    void pop_reply() noexcept
+    {
+        replies_[0]=std::move(replies_[1]);
+        replies_[1].reset();
+    }
+
+    void service_replies(const ConnectionPollItem& item,Time now)
+    {
+        if(!replies_[0])return;
+        auto& reply=*replies_[0];
+        if(!reply.proof.session.matches(item)||!live(reply.proof,now)){pop_reply();return;}
+        if(!reply.proof.verified){
+            if(!request_proof(reply.proof,item,now,reply_token))pop_reply();
+            return;
+        }
+        std::array<char,5> digits{};
+        const std::array<CommandField,3> fields{{{"targetmode","1"},
+            {"target",client_id(reply.proof.session.client,digits)},{"msg",reply.text}}};
+        const auto sent=request(item,now,"sendtextmessage",fields,send_token);
+        // Once staged, reliable delivery and response correlation belong to
+        // the connection. Never issue another command to retry that reply.
+        if(sent.status!=TrackedSendStatus::busy&&sent.status!=TrackedSendStatus::not_ready)pop_reply();
+    }
+
+    void finish_launch(Time now,std::string_view text) noexcept
+    {
+        if(launch_&&launch_->valid)enqueue_reply(launch_->session,now,text);
+        launch_.reset();
+    }
+
+    [[nodiscard]] bool fail_playback(Time now)
+    {
+        finish_launch(now,"Could not start playback.");
+        return playback_.stop(now);
     }
 
     [[nodiscard]] bool apply(typename Lifecycle::Owner& owner,Time now)
     {
-        if(!intent_->file){intent_.reset();approval_.reset();return playback_.stop(now);}
-        if(play_.playing()||play_.phase()!=NativePlayManager::Phase::idle){intent_.reset();return true;}
-        if(!owner.media_can_start(now))return true;
+        if(intent_->action==Action::play&&!play_.playing()&&
+            play_.phase()==NativePlayManager::Phase::idle&&!owner.media_can_start(now))return true;
         auto intent=std::move(*intent_);intent_.reset();
+        const auto& session=intent.proof.session;
+        if(intent.action==Action::stop){
+            const bool playing=play_.playing()||launch_.has_value();
+            if(!playback_.stop(now))return false;
+            finish_launch(now,"Playback cancelled.");
+            enqueue_reply(session,now,playing?"Playback stopped.":"No playback is active.");
+            return true;
+        }
+        if(intent.action==Action::invalid_file){
+            enqueue_reply(session,now,"Choose a relative WAV, MP3, FLAC or Ogg file.");
+            return true;
+        }
+        if(play_.playing()||play_.phase()!=NativePlayManager::Phase::idle){
+            enqueue_reply(session,now,"Playback is busy. Use !stop first.");
+            return true;
+        }
         auto name=native_utf8_to_utf16(intent.file->path());
         if(!name)return true;
         NativeInvokerData actor{catalog::Uid{controller_}};
         NativePlaylistItem item{{*name,*name,u"local",{}},{}};
         NativePlayResource file{};file.resource=item.resource;file.play_uri=std::move(*name);
         using Outcome=NativePlayManager::Outcome;
-        if(play_.play_items(actor,std::span(&item,1))!=Outcome::accepted)return true;
-        if(play_.resolved(play_.ticket(),file)!=Outcome::accepted)return playback_.stop(now);
-        approval_=intent.session;
+        launch_=Launch{session,intent.proof.deadline,true};
+        if(play_.play_items(actor,std::span(&item,1))!=Outcome::accepted||
+            play_.resolved(play_.ticket(),file)!=Outcome::accepted)return fail_playback(now);
         using Result=typename NativeTransportPlayback<Lifecycle>::Result;
-        const auto result=playback_.begin_local(play_.ticket(),now,intent.deadline,
-            {root_,std::move(*intent.file)},[this,session=intent.session]{
-                return approval_==session&&current(session,Time::clock::now());
+        const auto result=playback_.begin_local(play_.ticket(),now,intent.proof.deadline,
+            {root_,std::move(*intent.file)},[this,session]{
+                return launch_&&launch_->valid&&launch_->session==session&&current(session,Time::clock::now());
             });
         if(result==Result::pending)return true;
-        approval_.reset();
-        return result!=Result::cleanup_failed&&playback_.stop(now);
+        return result!=Result::cleanup_failed&&fail_playback(now);
     }
 
     Lifecycle& bots_;
@@ -187,6 +308,7 @@ private:
     NativePlayManager play_{queue_};
     NativeTransportPlayback<Lifecycle> playback_;
     std::optional<Intent> intent_;
-    std::optional<Session> approval_;
+    std::optional<Launch> launch_;
+    std::array<std::optional<Reply>,2> replies_{};
 };
 }
