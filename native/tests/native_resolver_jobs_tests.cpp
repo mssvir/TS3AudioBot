@@ -130,7 +130,7 @@ struct PlaybackPortFixture{
     using Time=Jobs::Clock::time_point;
     enum class Stop {stopped,pending,missing};
     struct Owner {
-        enum class Start {not_ready,pending,started,failed};
+        enum class Start {not_ready,pending,started,decoder_failed,attach_failed};
         struct Token {std::uint64_t generation;};
         std::optional<Token> attached;
         std::uint64_t request=0;
