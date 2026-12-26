@@ -3,6 +3,7 @@
 #include <array>
 #include <cerrno>
 #include <csignal>
+#include <cstdlib>
 #include <vector>
 #include <chrono>
 #include <fcntl.h>
@@ -177,6 +178,36 @@ void test_quiet_session()
         mssv_session_active_count() == 0, "quiet reap keeps quota and omits duration capture");
 }
 
+void test_quiet_file_session()
+{
+    char name[] = "/tmp/mssv-process-input-XXXXXX";
+    Fd writer(mkstemp(name));
+    expect(writer.get() >= 0, "create input fixture");
+    Fd input(open(name, O_RDONLY | O_CLOEXEC));
+    const int unlinked = unlink(name);
+    expect(input.get() >= 3 && unlinked == 0, "input survives removal of its pathname");
+    expect(write(writer.get(), "audio", 5) == 5, "write file input fixture");
+    mssv_process_session* raw = nullptr;
+    int32_t error = 0;
+    expect(mssv_session_open_quiet_file("/bin/cat", nullptr, 0, writer.get(), &raw, &error, nullptr)
+        == MSSV_SESSION_INVALID_ARGUMENT && !raw && error == EINVAL, "reject write-capable descriptor");
+    writer.reset();
+    expect(mssv_session_open_quiet_file("/bin/cat", nullptr, 0, input.get(), &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "start with admitted file descriptor");
+    Session session(raw, mssv_session_destroy);
+    input.reset();
+    expect(mssv_session_take_stdin(raw) == -1, "file session does not expose a writable stdin pipe");
+    Fd out(mssv_session_take_stdout(raw));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    expect(mssv_session_poll_exit(raw) == 1, "file session reaches EOF");
+    std::array<char, 8> bytes{};
+    expect(read(out.get(), bytes.data(), bytes.size()) == 5 && std::string_view(bytes.data(), 5) == "audio",
+        "stdin reads exact file bytes after the pathname and parent descriptor are gone");
+}
+
 void test_exit_result()
 {
     int32_t kind = -1, value = -1;
@@ -294,6 +325,7 @@ int main(int argc, char** argv)
         test_duration_metadata();
         test_duration_at_eof();
         test_quiet_session();
+        test_quiet_file_session();
         test_exit_result();
         test_stop();
         test_session_quota();

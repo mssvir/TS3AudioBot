@@ -1018,6 +1018,15 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     const auto connected=poll_set.snapshot(*handle,sample.steady);
     expect(connected.has_value(),"capture current transport for decoder startup");
     const ConnectionPollItem start_item{*handle,*connected};
+    const auto fake_cleanup=[](void*) noexcept {return 0;};
+    expect(queue.submit_cleanup(*handle,sample.steady,fake_cleanup,nullptr)&&
+        queue.hold_media_work(*handle,sample.steady)&&poll_set.current(start_item,sample.steady),
+        "detached track can be reaped without leasing the current transport");
+    readable(queue.fd());
+    const auto live_cleanup=queue.collect();
+    expect(live_cleanup.wake_ok&&live_cleanup.count==1&&live_cleanup.items[0].released&&
+        live_cleanup.items[0].cleanup_result==0&&poll_set.current(start_item,sample.steady),
+        "cleanup leaves the same transport available for another track");
     auto old_start=start_item;
     ++old_start.plan.epoch;
     const auto fake_start=[](void*,std::stop_token) noexcept {return 0;};
@@ -1040,7 +1049,7 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     const auto abandoned=poll_set.recover(*handle,1);
     expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
         !poll_set.recover(*handle,1),"owner returns abandoned request exactly once");
-    expect(queue.hold_retired_media_start(*handle,sample.steady)&&
+    expect(queue.hold_media_work(*handle,sample.steady)&&
         !poll_set.detach(*handle)&&!poll_set.current(start_item,sample.steady),
         "retired startup keeps the registration alive until collection");
     readable(queue.fd());
@@ -1050,7 +1059,6 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         started.items[0].start_result==0&&started.items[0].handle==*handle&&
         started.items[0].epoch==1&&started.items[0].attempt==1&&queue.outstanding()==0,
         "decoder completion returns the original transport identity and releases retirement lease");
-    const auto fake_cleanup=[](void*) noexcept {return 0;};
     expect(queue.submit_cleanup(*handle,sample.steady,fake_cleanup,nullptr),
         "retired decoder can reuse the same slot for cleanup");
     readable(queue.fd());

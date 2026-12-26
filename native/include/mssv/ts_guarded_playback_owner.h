@@ -77,13 +77,16 @@ public:
     [[nodiscard]] bool media_can_start(Time now) const noexcept
     {return !cleanup_pending_&&media_plan(now).has_value();}
     [[nodiscard]] bool media_requested() const noexcept {return cleanup_pending_;}
+    [[nodiscard]] std::uint64_t media_request_id() const noexcept {return cleanup_pending_?media_serial_:0;}
     // Admission and publication each require proof for the current transport.
     [[nodiscard]] Start request_media_start(Queue& queue,Time now,
         typename Queue::MediaStart start,void* context)
     {
         const auto plan=media_plan(now);
         if(cleanup_pending_||!plan)return Start::not_ready;
+        if(media_serial_==UINT64_MAX)return Start::decoder_failed;
         if(!queue.submit_media_start({handle_,*plan},now,start,context))return Start::decoder_failed;
+        ++media_serial_;
         start_state_=StartState::starting;
         cleanup_pending_=true;
         return Start::pending;
@@ -101,6 +104,7 @@ public:
     {if(media_starting())start_state_=StartState::failed;}
     [[nodiscard]] Start publish_media(Time now) noexcept
     {
+        if(retiring_media_)return Start::not_ready;
         if(token_)return Start::started;
         if(!cleanup_pending_)return Start::not_ready;
         if(start_state_==StartState::failed)return Start::decoder_failed;
@@ -113,12 +117,21 @@ public:
     // from a generic I/O result. The transport is closed and the decoder
     // detached before the caller submits any process cleanup.
     [[nodiscard]] bool media_clean() const noexcept {return !active_&&!token_&&!cleanup_pending_;}
-    [[nodiscard]] bool media_cleanup_pending() const noexcept {return !active_&&!token_&&cleanup_pending_;}
+    [[nodiscard]] bool media_cleanup_pending() const noexcept {return retiring_media_&&!token_&&cleanup_pending_;}
+    // On a live socket detach through the sink, which discards its staged
+    // datagram as well as the reactor's held packet. A failure requires the
+    // caller to close the transport before the next poll.
+    [[nodiscard]] bool retire_media(Time now) noexcept
+    {
+        if(!cleanup_pending_)return true;
+        if(token_&&!bindings_.retire(handle_,*token_,now))return false;
+        token_.reset();retiring_media_=true;return true;
+    }
     [[nodiscard]] bool finish_media_cleanup() noexcept
     {
         if(!media_cleanup_pending()||media_starting())return false;
         start_state_=StartState::idle;
-        cleanup_pending_=false;return true;
+        retiring_media_=false;cleanup_pending_=false;return true;
     }
     [[nodiscard]] bool retry(std::uint64_t old_epoch,Time now,const ReconnectLaunch& launch) noexcept
     {
@@ -149,6 +162,7 @@ public:
         const bool closed=reason?set_.fail(handle_,epoch_,*reason,now):set_.stop(handle_,epoch_);
         if(!closed)return Retire::transport_failed;
         active_=false;
+        retiring_media_=cleanup_pending_;
         if(!detached)return Retire::cleanup_failed;
         return Retire::retired;
     }
@@ -176,9 +190,9 @@ private:
     const bool configured_;
     PlaybackProbe probe_;
     std::optional<Token> token_;
-    std::uint64_t epoch_=0,attempt_=0;
+    std::uint64_t epoch_=0,attempt_=0,media_serial_=0;
     StartState start_state_=StartState::idle;
-    bool active_=false,cleanup_pending_=false;
+    bool active_=false,cleanup_pending_=false,retiring_media_=false;
 };
 } // namespace mssv::ts
 #endif

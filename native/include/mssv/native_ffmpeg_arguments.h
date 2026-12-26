@@ -36,6 +36,24 @@ inline std::string ffmpeg_seek(std::int64_t ms){
 inline void ffmpeg_pcm_suffix(FfmpegArgs& args){
     args.insert(args.end(),{"-ac","2","-ar","48000","-f","s16le","-acodec","pcm_s16le","pipe:1"});
 }
+enum class FfmpegFileFormat { wav,mp3,flac,ogg };
+// For a single admitted file descriptor, not a path or a playlist. Force
+// an audio demuxer and restrict FFmpeg to pipe input and output.
+inline std::optional<FfmpegArgs> ffmpeg_file_pipe_args(FfmpegFileFormat format){
+    const char* demuxer=nullptr;
+    switch(format){
+    case FfmpegFileFormat::wav:demuxer="wav";break;
+    case FfmpegFileFormat::mp3:demuxer="mp3";break;
+    case FfmpegFileFormat::flac:demuxer="flac";break;
+    case FfmpegFileFormat::ogg:demuxer="ogg";break;
+    }
+    if(!demuxer)return {};
+    FfmpegArgs args={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
+        "-protocol_whitelist","pipe","-f",demuxer,"-i","pipe:0","-map","0:a:0",
+        "-vn","-sn","-dn","-threads","1"};
+    ffmpeg_pcm_suffix(args);
+    return args;
+}
 inline std::optional<FfmpegArgs> ffmpeg_url_args(std::string_view url,std::int64_t offset_ms){
     if(url.empty()||!ffmpeg_valid_arg(url))return {};
     FfmpegArgs args;

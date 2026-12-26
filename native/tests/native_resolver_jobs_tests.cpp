@@ -1,12 +1,14 @@
 // Source fixtures for real bounded shared workers and owner-side commands.
 #include "mssv/native_media_service.h"
 #include "mssv/native_service_poll.h"
+#include "mssv/native_transport_playback.h"
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
 #include <poll.h>
 using namespace mssv;
 using namespace std::chrono_literals;
+
 namespace {
 using Jobs=NativeResolverJobs<1,4>;
 using Owner=NativeMediaCommandOwner<Jobs>;
@@ -123,6 +125,26 @@ struct EmptyReactor{
     bool notify_writable(Token,int){return false;}
     bool notify_readable(Token,int){return false;}
 };
+
+struct PlaybackPortFixture{
+    using Time=Jobs::Clock::time_point;
+    enum class Stop {stopped,pending,missing};
+    struct Owner {
+        enum class Start {not_ready,pending,started,failed};
+        struct Token {std::uint64_t generation;};
+        std::optional<Token> attached;
+        std::uint64_t request=0;
+        Start publish_media(Time){attached=Token{7};return Start::started;}
+        std::optional<Token> token()const{return attached;}
+        std::uint64_t media_request_id()const{return request;}
+    } owner;
+    unsigned queued=0,stopped=0;
+    Owner::Start start_file_media(ts::BotRegistration,Time,Time,std::string_view,
+        audio::FfmpegDescriptor input,audio::FfmpegFileFormat){assert(input);owner.request=++queued;return Owner::Start::pending;}
+    Owner* playback(ts::BotRegistration){return &owner;}
+    Stop stop_media(ts::BotRegistration,Time){++stopped;owner.attached.reset();owner.request=0;return Stop::pending;}
+};
+
 void routing(){
     Directory dir1,dir2;Fixture f;Jobs jobs(resolver(f),Fixture::retire,&f);
     NativePlaylistStore store1(dir1.fd),store2(dir2.fd);
@@ -160,6 +182,38 @@ void routing(){
     assert(seen==3&&old_stale&&new_applied&&list_applied);
     assert(p1.candidate()&&p1.candidate()->resource_data().resource_id==u"new"&&!p2.candidate());
     assert(store2.read("alpha").list->size()==1&&!store1.read("alpha").list);
+    assert(native_config_io_detail::write_file(dir1.fd,"input.wav","fixture",false)==NativeConfigIo::ok);
+    auto file=[&]{return audio::FfmpegDescriptor(openat(dir1.fd,"input.wav",O_RDONLY|O_CLOEXEC|O_NOFOLLOW));};
+    PlaybackPortFixture port;
+    ts::NativeTransportPlayback playback(port,ts::BotRegistration{0,1},p1,"/trusted/ffmpeg");
+    using Result=decltype(playback)::Result;
+    const auto now=Jobs::Clock::now();
+    bool current_session=true;
+    auto admit_session=[&]{return current_session;};
+    auto begin=[&]{return playback.begin(p1.ticket(),now,now+3s,file(),audio::FfmpegFileFormat::wav,admit_session);};
+    assert(begin()==Result::pending&&port.queued==1);
+    current_session=false;
+    assert(playback.publish(now)==Result::denied&&port.stopped==1&&!port.owner.attached&&!p1.playing());
+    auto resolve_again=[&]{
+        assert(p1.move(actor,PlaylistMove::current)==NativePlayManager::Outcome::accepted);
+        assert(service.pump(1)==1);
+        auto result=take(jobs);
+        assert(service.find(*c)->apply(std::move(result))==Owner::Completion::applied&&p1.candidate());
+    };
+    current_session=true;
+    resolve_again();assert(begin()==Result::pending);
+    assert(p1.move(actor,PlaylistMove::current)==NativePlayManager::Outcome::accepted);
+    const auto replacement=p1.ticket();
+    assert(playback.publish(now)==Result::stale&&port.stopped==2&&p1.request()&&p1.ticket()==replacement);
+    resolve_again();assert(begin()==Result::pending);
+    port.owner.request=999;
+    assert(playback.publish(now)==Result::stale&&port.stopped==2&&port.owner.request==999&&!p1.playing());
+    port.owner.request=0;
+    resolve_again();assert(begin()==Result::pending);
+    assert(playback.publish(now)==Result::published&&p1.current()&&port.owner.attached);
+    assert(p1.natural_end(6)==NativePlayManager::Outcome::stale);
+    assert(p1.natural_end(7)==NativePlayManager::Outcome::accepted);
+    assert(playback.stop(now)&&!p1.current()&&port.stopped==3);
     service.retire_all();jobs.shutdown();
 }
 

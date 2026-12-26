@@ -65,7 +65,10 @@ public:
         const auto lease=set_.acquire_work(item,now);
         if(!lease)return false;
         auto& pending=slots_[lease->handle.slot];
-        if(pending.start){(void)set_.release_work(*lease);return false;}
+        if(pending.start||pending.cleanup){(void)set_.release_work(*lease);return false;}
+        pending.handle=lease->handle;
+        pending.epoch=lease->epoch;
+        pending.attempt=lease->attempt;
         pending.lease=lease;
         pending.budget=budget;
         pending.clock=clock_;
@@ -83,7 +86,7 @@ public:
             plan->transport->phase!=OwnedConnectionPhase::connected||plan->report_failure||
             plan->recover||plan->confirm)return false;
         auto& pending=slots_[item.handle.slot];
-        if(pending.start)return false;
+        if(pending.lease||pending.start||pending.cleanup)return false;
         pending.handle=item.handle;
         pending.epoch=plan->epoch;
         pending.attempt=plan->transport->attempt;
@@ -91,14 +94,17 @@ public:
         pending.context=context;
         return submit_pending(pending);
     }
-    // Once the owner has closed the transport, suppress any retry until
-    // the in-flight start returns and the same slot can reap its decoder.
-    [[nodiscard]] bool hold_retired_media_start(ConnectionPollHandle handle,Time now) noexcept
+    // Keep an active transport available. If it has retired while media
+    // work is outstanding, suppress reconnect until the worker returns.
+    [[nodiscard]] bool hold_media_work(ConnectionPollHandle handle,Time now) noexcept
     {
         if(handle.slot>=slots_.size())return false;
         auto& pending=slots_[handle.slot];
-        if(!pending.start||pending.handle!=handle)return false;
-        if(!pending.lease)pending.lease=set_.acquire_cleanup(handle,now);
+        if((!pending.start&&!pending.cleanup)||pending.handle!=handle)return false;
+        if(pending.lease)return true;
+        const auto plan=set_.snapshot(handle,now);
+        if(plan&&plan->phase==ReconnectPhase::connected)return true;
+        pending.lease=set_.acquire_cleanup(handle,now);
         return pending.lease.has_value();
     }
     // The target has been detached from the reactor. The owner must wait
@@ -106,12 +112,18 @@ public:
     [[nodiscard]] bool submit_cleanup(ConnectionPollHandle handle,Time now,
         CleanupWork cleanup,void* context)
     {
-        if(!cleanup||!can_submit())return false;
-        const auto lease=set_.acquire_cleanup(handle,now);
-        if(!lease)return false;
+        if(!cleanup||!can_submit()||handle.slot>=slots_.size())return false;
         auto& pending=slots_[handle.slot];
-        if(pending.start){(void)set_.release_work(*lease);return false;}
-        pending.lease=lease;
+        if(pending.lease||pending.start||pending.cleanup)return false;
+        const auto plan=set_.snapshot(handle,now);
+        if(!plan)return false;
+        if(plan->phase!=ReconnectPhase::connected){
+            pending.lease=set_.acquire_cleanup(handle,now);
+            if(!pending.lease)return false;
+        }
+        pending.handle=handle;
+        pending.epoch=plan->epoch;
+        pending.attempt=plan->transport?plan->transport->attempt:0;
         pending.cleanup=cleanup;
         pending.context=context;
         return submit_pending(pending);
@@ -273,11 +285,6 @@ private:
     };
     [[nodiscard]] bool submit_pending(Pending& pending)
     {
-        if(!pending.start){
-            pending.handle=pending.lease->handle;
-            pending.epoch=pending.lease->epoch;
-            pending.attempt=pending.lease->attempt;
-        }
         // A slot cannot be reused until its completion has been collected.
         if(!pool_.submit({pending.handle.slot+1,&execute,&pending})){
             if(pending.lease)(void)set_.release_work(*pending.lease);

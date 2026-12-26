@@ -1,0 +1,106 @@
+// Licensed under OSL-3.0. Owner-thread handoff from a resolved playlist
+// candidate to the existing TeamSpeak playback reactor.
+#pragma once
+#include "mssv/native_bot_lifecycle.h"
+#include "mssv/native_play_manager.h"
+
+namespace mssv::ts {
+template<class Lifecycle>
+class NativeTransportPlayback {
+public:
+    using Time=typename Lifecycle::Time;
+    using Ticket=NativePlayManager::Ticket;
+    using Revalidate=std::function<bool()>;
+    enum class Result {idle,pending,published,busy,stale,denied,input_rejected,failed,cleanup_failed};
+
+    NativeTransportPlayback(Lifecycle& bots,BotRegistration bot,NativePlayManager& play,
+        std::string executable):bots_(bots),bot_(bot),play_(play),executable_(std::move(executable)){}
+    NativeTransportPlayback(const NativeTransportPlayback&)=delete;
+    NativeTransportPlayback& operator=(const NativeTransportPlayback&)=delete;
+
+    // The application binds the descriptor and revalidation callback to
+    // this candidate and the invoking session. The descriptor must be an
+    // exclusively owned, pre-opened audio file. Revalidation runs on the
+    // owner thread and must not block or reenter. No URI is opened here.
+    [[nodiscard]] Result begin(Ticket ticket,Time now,Time deadline,audio::FfmpegDescriptor input,
+        audio::FfmpegFileFormat format,Revalidate revalidate)
+    {
+        using Phase=NativePlayManager::Phase;
+        using Start=typename Lifecycle::Owner::Start;
+        const auto* candidate=play_.candidate();
+        if(ticket!=play_.ticket()||play_.phase()!=Phase::before_start||!candidate)return Result::stale;
+        if(pending_||play_.playing())return Result::busy;
+        if(!revalidate||!revalidate())return Result::denied;
+        const auto& resource=candidate->play_resource;
+        if(!input||resource.temporary_file||resource.temporary_file_path||resource.icy_stream||
+            (resource.play_info&&resource.play_info->start_offset.value_or(ResourceTicks{}).count()!=0))
+            return Result::input_rejected;
+        if(deadline<=now)return Result::failed;
+        const auto result=bots_.start_file_media(bot_,now,deadline,executable_,std::move(input),format);
+        if(result==Start::not_ready)return Result::busy;
+        if(result!=Start::pending)return Result::failed;
+        const auto* owner=bots_.playback(bot_);
+        if(!owner||!owner->media_request_id())return retire(now)?Result::failed:Result::cleanup_failed;
+        if(play_.before_completed(ticket)!=NativePlayManager::Outcome::accepted)
+            return retire(now)?Result::stale:Result::cleanup_failed;
+        pending_.emplace(Pending{ticket,owner->media_request_id(),deadline,std::move(revalidate)});
+        return Result::pending;
+    }
+
+    // Call after transport policy and before ticking audio. The caller
+    // owns after-start and EOF hooks and must stop before dropping a route.
+    [[nodiscard]] Result publish(Time now)
+    {
+        using Phase=NativePlayManager::Phase;
+        using Start=typename Lifecycle::Owner::Start;
+        if(!pending_)return Result::idle;
+        const auto ticket=pending_->ticket;
+        const bool current=ticket==play_.ticket()&&play_.phase()==Phase::starting;
+        auto* owner=bots_.playback(bot_);
+        if(!owner||owner->media_request_id()!=pending_->request){
+            pending_.reset();
+            if(current)(void)play_.stop(true);
+            return Result::stale;
+        }
+        if(!current)return reject(now,Result::stale,false);
+        if(now>=pending_->deadline)return reject(now,Result::failed,true);
+        if(!pending_->revalidate())return reject(now,Result::denied,true);
+        const auto result=owner->publish_media(now);
+        if(result==Start::pending)return Result::pending;
+        if(result!=Start::started||!owner->token())return reject(now,Result::failed,true);
+        if(play_.start_completed(ticket,owner->token()->generation)!=NativePlayManager::Outcome::accepted)
+            return reject(now,Result::stale,false);
+        pending_.reset();
+        return Result::published;
+    }
+
+    [[nodiscard]] bool stop(Time now)
+    {
+        pending_.reset();
+        const bool clean=retire(now);
+        return play_.stop(clean)==NativePlayManager::Outcome::accepted;
+    }
+private:
+    struct Pending {Ticket ticket;std::uint64_t request;Time deadline;Revalidate revalidate;};
+
+    [[nodiscard]] bool retire(Time now)
+    {
+        using Stop=typename Lifecycle::Stop;
+        const auto result=bots_.stop_media(bot_,now);
+        return result==Stop::stopped||result==Stop::pending||result==Stop::missing;
+    }
+    [[nodiscard]] Result reject(Time now,Result reason,bool cancel_ticket)
+    {
+        pending_.reset();
+        const bool clean=retire(now);
+        if(cancel_ticket)(void)play_.stop(clean);
+        return clean?reason:Result::cleanup_failed;
+    }
+
+    Lifecycle& bots_;
+    const BotRegistration bot_;
+    NativePlayManager& play_;
+    const std::string executable_;
+    std::optional<Pending> pending_;
+};
+} // namespace mssv::ts

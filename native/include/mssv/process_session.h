@@ -51,6 +51,13 @@ MSSV_SESSION_API int32_t mssv_session_open_quiet(
     const char* executable, const char* const* arguments, uint32_t count,
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
 
+/* Quiet session with an admitted read-only regular file on stdin. The
+ * CLOEXEC descriptor must be >= 3 and remain open through this call.
+ * Its current file offset is shared with the child. No stdin pipe is returned. */
+MSSV_SESSION_API int32_t mssv_session_open_quiet_file(
+    const char* executable, const char* const* arguments, uint32_t count, int input_fd,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
 /* Transfer a blocking CLOEXEC descriptor once; -1 if unavailable.
  * The recipient closes it and handles SIGPIPE/EPIPE on writes.
  * Calls on one session must be externally serialized; fd I/O may be

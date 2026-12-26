@@ -82,9 +82,13 @@ public:
     // the connection has been safely closed or the boundary retried.
     template<class Reactor>
     [[nodiscard]] bool retire_track(Reactor& reactor,typename Reactor::Token token) noexcept
+    {return retire_track(reactor,token,clock_(context_));}
+
+    template<class Reactor>
+    [[nodiscard]] bool retire_track(Reactor& reactor,typename Reactor::Token token,Time now) noexcept
     {
         if(retired_||!reactor.attached_to(token,*this))return false;
-        if(!set_.discard_staged_voice(handle_,epoch_,attempt_,clock_(context_)))return false;
+        if(!set_.discard_staged_voice(handle_,epoch_,attempt_,now))return false;
         retired_=true;
         return reactor.detach(token);
     }

@@ -33,6 +33,7 @@ struct ProcessSpec {
     bool redirect_stdin{false};
     bool redirect_stdout{false};
     bool discard_stderr{false};
+    int input_fd{-1}; // Borrowed CLOEXEC fd, duplicated onto the child's stdin.
 };
 
 class LinuxProcessBackend final : public ProcessBackend {

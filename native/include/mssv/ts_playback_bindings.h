@@ -75,15 +75,24 @@ public:
     }
 
     [[nodiscard]] bool detach(ConnectionPollHandle handle,Token token) noexcept
+    {return remove(handle,token,{});}
+
+    // Retire one track while keeping its transport available. This also
+    // removes any voice packet already staged on the socket's send lane.
+    [[nodiscard]] bool retire(ConnectionPollHandle handle,Token token,Time now) noexcept
+    {return remove(handle,token,now);}
+private:
+    [[nodiscard]] bool remove(ConnectionPollHandle handle,Token token,std::optional<Time> retire_at) noexcept
     {
         if(handle.slot>=Capacity)return false;
         auto& slot=slots_[handle.slot];
         if(!slot.token||slot.handle!=handle||*slot.token!=token)return false;
-        if(!reactor_.detach(token))return false;
+        if(retire_at){
+            if(!slot.sink||!slot.sink->retire_track(reactor_,token,*retire_at))return false;
+        }else if(!reactor_.detach(token))return false;
         slot.token.reset();slot.sink.reset();slot.handle={};
         slot.epoch=0;slot.attempt=0;slot.guard=nullptr;return true;
     }
-private:
     struct Slot {
         ConnectionPollHandle handle{};
         std::uint64_t epoch=0,attempt=0;

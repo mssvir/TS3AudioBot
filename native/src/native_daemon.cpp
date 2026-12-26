@@ -550,7 +550,8 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::sp
             if(read(control.value,&signal,sizeof(signal))!=static_cast<ssize_t>(sizeof(signal)))status=3;
             break;
         }
-        if(!runtime->bots.drive(round)||!std::ranges::all_of(active,[&](auto& bot){
+        if(!runtime->bots.drive_transport(round)||!runtime->bots.run_audio(Http::Time::clock::now())||
+            !std::ranges::all_of(active,[&](auto& bot){
             return bot.service(runtime->bots,Http::Time::clock::now());
         })){
             status=3;break;

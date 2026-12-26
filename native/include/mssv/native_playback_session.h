@@ -58,6 +58,14 @@ public:
         return start_impl(executable,args,count,0);
     }
 
+    // The launching worker owns the admitted fd until posix_spawn returns.
+    [[nodiscard]] Start start_file(const char* executable,const char* const* args,
+        std::uint32_t count,int fd) noexcept
+    {
+        if(fd<3)return {MSSV_SESSION_INVALID_ARGUMENT,EINVAL,0};
+        return start_impl(executable,args,count,0,fd);
+    }
+
     // ICY caller owns the HTTP transport and supplies bounded wire chunks.
     // Existing file/HLS start remains unchanged. The input fd is owned only
     // by this session, and stop/fail always closes it.
@@ -93,7 +101,7 @@ public:
     }
 private:
     [[nodiscard]] Start start_impl(const char* executable,const char* const* args,
-        std::uint32_t count,std::uint32_t icy_interval) noexcept
+        std::uint32_t count,std::uint32_t icy_interval,int input_fd=-1) noexcept
     {
         if (session_) return {MSSV_SESSION_SPAWN_FAILED, EBUSY, 0};
         if (!pipeline_.valid() || !pipeline_.stop())
@@ -101,8 +109,8 @@ private:
         mssv_process_session* raw = nullptr;
         Start result{MSSV_SESSION_SPAWN_FAILED, 0, 0};
         const auto open = stderr_mode_ == Stderr::discard ? mssv_session_open_quiet : mssv_session_open;
-        result.status = open(executable, args, count, &raw,
-            &result.error, &result.retry_after_ms);
+        result.status = input_fd>=0 ? mssv_session_open_quiet_file(executable,args,count,input_fd,
+            &raw,&result.error,&result.retry_after_ms) : open(executable,args,count,&raw,&result.error,&result.retry_after_ms);
         if (result.status != MSSV_SESSION_STARTED) return result;
         session_.reset(raw);
         const int in = mssv_session_take_stdin(raw);

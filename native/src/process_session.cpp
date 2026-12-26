@@ -5,10 +5,12 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <memory>
 #include <new>
 #include <string>
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <utility>
 #include <vector>
 
@@ -171,7 +173,8 @@ extern "C" int32_t mssv_session_configure_limit(const uint32_t limit)
 namespace {
 int32_t open_session(
     const char* executable, const char* const* arguments, const uint32_t count,
-    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms, bool quiet)
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms, bool quiet,
+    int input_fd = -1)
 {
     if (out != nullptr) { *out = nullptr; }
     set_error(native_error, 0);
@@ -200,7 +203,8 @@ int32_t open_session(
         // Only a structured duration can leave the stderr capture.
         if (!quiet) { spec.stderr_capture = StderrCaptureOptions{4096, {}, true}; }
         spec.discard_stderr = quiet;
-        spec.redirect_stdin = true;
+        spec.redirect_stdin = input_fd < 0;
+        spec.input_fd = input_fd;
         spec.redirect_stdout = true;
         SessionSlot reservation;
         if (!reservation.held()) {
@@ -241,6 +245,23 @@ extern "C" int32_t mssv_session_open_quiet(
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
 {
     return open_session(executable, arguments, count, out, native_error, retry_after_ms, true);
+}
+
+extern "C" int32_t mssv_session_open_quiet_file(
+    const char* executable, const char* const* arguments, const uint32_t count, int input_fd,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    const int flags = input_fd >= 3 ? fcntl(input_fd, F_GETFL) : -1;
+    const int fd_flags = flags >= 0 ? fcntl(input_fd, F_GETFD) : -1;
+    struct stat status{};
+    if (flags < 0 || (flags & (O_ACCMODE | O_PATH)) != O_RDONLY || fd_flags < 0 ||
+        !(fd_flags & FD_CLOEXEC) || fstat(input_fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+        if (out != nullptr) { *out = nullptr; }
+        set_error(native_error, EINVAL);
+        if (retry_after_ms != nullptr) { *retry_after_ms = 0; }
+        return MSSV_SESSION_INVALID_ARGUMENT;
+    }
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, true, input_fd);
 }
 
 extern "C" int32_t mssv_session_take_stdin(mssv_process_session* session)
