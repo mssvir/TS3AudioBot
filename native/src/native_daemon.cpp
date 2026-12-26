@@ -479,7 +479,10 @@ struct Autoplay {
             // when no other fd wakes the existing common poll.
             wait_ms=std::min(wait_ms,20);
             icy_round=icy->prepare(now,wait_ms);
-        }else if(icy_attempt)wait_ms=std::min(wait_ms,20);
+        }else if(icy_attempt&&now<icy_retry_at){
+            const auto ms=std::chrono::ceil<std::chrono::milliseconds>(icy_retry_at-now).count();
+            wait_ms=static_cast<int>(std::min<std::int64_t>(wait_ms,ms));
+        }
         return icy_round.poll_fds();
     }
 
@@ -514,6 +517,9 @@ struct Autoplay {
         if(icy_launch_deadline&&now>=*icy_launch_deadline)return retry_icy(bots,now,true);
         const auto token=owner.token();
         if(!token){
+            // A published decoder losing its attachment is not a startup
+            // request; never dereference the cleared startup deadline.
+            if(!icy_launch_deadline)return retry_icy(bots,now,false);
             if(!owner.media_requested()){
                 const auto interval=icy->ingress().interval();
                 if(interval&&owner.media_can_start(now)){
@@ -552,7 +558,7 @@ struct Autoplay {
             return finish(bots,now);
         if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport){
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
-            if(icy)return finish(bots,now);
+            if(icy_attempt)return finish(bots,now);
 #endif
             return true;
         }
@@ -563,7 +569,7 @@ struct Autoplay {
         auto& owner=*bots.playback(*bot);
         if(!owner.guard().permits(plan->epoch)){
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
-            if(icy)return finish(bots,now);
+            if(icy_attempt)return finish(bots,now);
 #endif
             return true;
         }
