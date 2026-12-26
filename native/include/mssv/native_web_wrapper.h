@@ -18,16 +18,18 @@ struct NativeWebRequest {
     std::string body;
     long timeout_ms=10000;
     std::size_t max_body=10*1024*1024;
+    unsigned max_redirects=5;
 };
 enum class NativeWebError{none,invalid,denied,timeout,cancelled,network,status,redirect,too_large,json};
 struct NativeWebResponse {
     NativeWebError error=NativeWebError::invalid;
     long status=0;
-    std::string body,content_type;
+    std::string body{},content_type{};
     std::optional<NativeJson> json()const{
         if(error!=NativeWebError::none)return {};
         auto result=NativeJsonParser::parse(body);
-        if(!result||std::holds_alternative<std::nullptr_t>(result->value))return {};return result;
+        if(!result||std::holds_alternative<std::nullptr_t>(result->value))return {};
+        return result;
     }
 };
 class NativeWebWrapper {
@@ -74,13 +76,13 @@ public:
         const std::atomic_bool* cancel=nullptr){
         using E=NativeWebError;using Clock=std::chrono::steady_clock;
         if(!resolve||request.url.empty()||request.url.size()>16384||request.url.find('\0')!=request.url.npos||
-            request.timeout_ms<1||request.timeout_ms>60000||request.max_body>16*1024*1024||
+            request.timeout_ms<1||request.timeout_ms>60000||request.max_body>16*1024*1024||request.max_redirects>5||
             request.body.size()>2*1024*1024||request.headers.size()>64)return {E::invalid};
         if(request.method!="GET"&&request.method!="HEAD"&&request.method!="POST"&&request.method!="PUT"&&request.method!="DELETE"&&request.method!="PATCH")return {E::invalid};
         for(auto& [k,v]:request.headers)if(!header_ok(k,v))return {E::invalid};
         Url url(curl_url(),&curl_url_cleanup);if(!url||curl_url_set(url.get(),CURLUPART_URL,request.url.c_str(),0)!=CURLUE_OK)return {E::invalid};
         const auto deadline=Clock::now()+std::chrono::milliseconds(request.timeout_ms);
-        for(unsigned redirect=0;redirect<=5;++redirect){
+        for(unsigned redirect=0;redirect<=request.max_redirects;++redirect){
             if(cancel&&cancel->load(std::memory_order_relaxed))return {E::cancelled};
             auto scheme=part(url.get(),CURLUPART_SCHEME),host=part(url.get(),CURLUPART_HOST),port=part(url.get(),CURLUPART_PORT,CURLU_DEFAULT_PORT);
             if(!scheme||!host||!port||(*scheme!="http"&&*scheme!="https")||part(url.get(),CURLUPART_USER)||part(url.get(),CURLUPART_PASSWORD))return {E::denied};
@@ -121,7 +123,7 @@ public:
                 cancel&&cancel->load(std::memory_order_relaxed)?E::cancelled:E::network};
             long status=0;if(curl_easy_getinfo(c,CURLINFO_RESPONSE_CODE,&status)!=CURLE_OK)return {E::network};
             if(status==301||status==302||status==303||status==307||status==308){
-                char* next=nullptr;if(redirect==5||request.method!="GET"||
+                char* next=nullptr;if(redirect==request.max_redirects||request.method!="GET"||
                     curl_easy_getinfo(c,CURLINFO_REDIRECT_URL,&next)!=CURLE_OK||!next)return {E::redirect,status};
                 if(curl_url_set(url.get(),CURLUPART_URL,next,0)!=CURLUE_OK)return {E::redirect,status};
                 auto next_scheme=part(url.get(),CURLUPART_SCHEME);
