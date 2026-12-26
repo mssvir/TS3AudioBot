@@ -20,6 +20,7 @@ public:
     using Time=typename PollSet::Time;
     using Token=typename Reactor::Token;
     using Drain=typename Queue::CommandDrain;
+    using ApplicationObserver=void(*)(void*,Type,std::uint16_t,const CommandSessionMessage&,std::string_view) noexcept;
     enum class Start {started,pending,not_ready,decoder_failed,attach_failed};
     enum class Retire {retired,stale,transport_failed,cleanup_failed};
 
@@ -54,11 +55,12 @@ public:
     {return probe_.context(item);}
 
     [[nodiscard]] Drain drain(Queue& queue,const ConnectionPollItem& item,std::size_t budget,
-        std::span<std::uint8_t> assembled,std::span<std::uint8_t> text)
+        std::span<std::uint8_t> assembled,std::span<std::uint8_t> text,
+        ApplicationObserver observe=nullptr,void* context=nullptr)
     {
         if(!matches(item))return {Queue::DrainStatus::stale,0};
-        auto ctx=probe_.context(item);
-        return queue.drain_commands(item,budget,assembled,text,&PlaybackProbe::receive,&ctx);
+        CommandObservation state{probe_.context(item),observe,context};
+        return queue.drain_commands(item,budget,assembled,text,&CommandObservation::receive,&state);
     }
     [[nodiscard]] bool confirm(const ConnectionPollItem& item,Time now) noexcept
     {
@@ -167,6 +169,21 @@ public:
         return Retire::retired;
     }
 private:
+    struct CommandObservation {
+        PlaybackProbe::Context proof;
+        ApplicationObserver observe;
+        void* context;
+
+        static bool receive(void* opaque,Type lane,const CommandSessionMessage& message,std::string_view wire) noexcept
+        {
+            auto& state=*static_cast<CommandObservation*>(opaque);
+            if(!PlaybackProbe::receive(&state.proof,lane,message,wire))return false;
+            if(state.observe&&message.status==SessionGateOutput::application&&
+                state.proof.probe->guard().permits(state.proof.epoch))
+                state.observe(state.context,lane,state.proof.probe->confirmed_client(),message,wire);
+            return true;
+        }
+    };
     enum class StartState {idle,starting,ready,failed};
     [[nodiscard]] std::optional<OwnedReconnectPlan> media_plan(Time now) const noexcept
     {

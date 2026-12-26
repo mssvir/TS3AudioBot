@@ -3,7 +3,7 @@
 #define MSSV_NATIVE_BOT_LIFECYCLE_H
 
 #include "mssv/native_bot_registry.h"
-#include "mssv/native_ffmpeg_process.h"
+#include "mssv/native_local_media.h"
 #include "mssv/ts_guarded_playback_owner.h"
 
 namespace mssv::ts {
@@ -21,9 +21,14 @@ public:
     using Time=typename PollSet::Time;
     using Bot=typename PollSet::Bot;
     using Owner=GuardedPlaybackOwner<Queue,Reactor>;
+    using TransportReactor=Reactor;
     using Registry=NativeBotRegistry<PollSet,Capacity>;
     enum class Stop { stopped,pending,missing,stale,busy,cleanup_failed };
     using RetryLaunch=std::optional<ReconnectLaunch>(*)(void*,BotRegistration,Time);
+    // Called during ordered authenticated command delivery. Observers may
+    // copy intents only; apply them after drive_transport has returned.
+    using CommandObserver=void(*)(void*,BotRegistration,const ConnectionPollItem&,
+        Type,std::uint16_t,const CommandSessionMessage&,std::string_view) noexcept;
 
     [[nodiscard]] PollSet& connections() noexcept {return connections_;}
     [[nodiscard]] Queue& queue() noexcept {return queue_;}
@@ -66,6 +71,14 @@ public:
         auto args=audio::ffmpeg_file_pipe_args(format);
         if(!input||!args)return Start::decoder_failed;
         return queue_media(bot,now,deadline,executable,std::move(*args),std::move(input));
+    }
+
+    [[nodiscard]] typename Owner::Start start_local_media(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,audio::LocalMediaInput input)
+    {
+        auto args=audio::ffmpeg_file_pipe_args(input.file.format());
+        if(!input.root||!args)return Owner::Start::decoder_failed;
+        return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},std::move(input));
     }
 
     [[nodiscard]] bool connect(BotRegistration bot,Time now,const ReconnectLaunch& launch) noexcept
@@ -126,7 +139,8 @@ public:
     // poll. An optional provider supplies trusted data only for a due retry.
     // Its views need to survive until retry() returns and must not reenter.
     [[nodiscard]] bool drive_transport(const typename Queue::Iteration& round,
-        RetryLaunch prepare_retry=nullptr,void* context=nullptr)
+        RetryLaunch prepare_retry=nullptr,void* context=nullptr,
+        CommandObserver observer=nullptr,void* observer_context=nullptr)
     {
         if(round.error||round.polled.control_events||!round.completed.wake_ok)return false;
         using H=OwnedHandshakeStep;
@@ -149,7 +163,8 @@ public:
             }
         }
         for(std::size_t i=0;i<round.count;++i)
-            if(!dispatch(round.polled.items[i],round.dispatched[i],prepare_retry,context))return false;
+            if(!dispatch(round.polled.items[i],round.dispatched[i],prepare_retry,context,
+                observer,observer_context))return false;
 
         const auto now=Time::clock::now();
         for(std::size_t id=0;id<Capacity;++id){
@@ -211,7 +226,8 @@ public:
 
 private:
     [[nodiscard]] typename Owner::Start queue_media(BotRegistration bot,Time now,Time deadline,
-        std::string_view executable,audio::FfmpegArgs args,audio::FfmpegDescriptor input)
+        std::string_view executable,audio::FfmpegArgs args,audio::FfmpegDescriptor input,
+        std::optional<audio::LocalMediaInput> local={})
     {
         using Start=typename Owner::Start;
         auto* owner=playback(bot);
@@ -219,7 +235,7 @@ private:
         if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args))return Start::decoder_failed;
         auto& slot=*slots_[bot.id];
         slot.decoder_start.emplace(DecoderStart{slot.media,std::string(executable),
-            std::move(args),std::move(input),deadline,{}});
+            std::move(args),std::move(input),std::move(local),deadline,{}});
         const auto result=owner->request_media_start(queue_,now,&DecoderStart::run,&*slot.decoder_start);
         if(result!=Start::pending)slot.decoder_start.reset();
         return result;
@@ -304,15 +320,32 @@ private:
         return !bot||!plan||plan->epoch!=epoch||accepted(disconnect(*bot,now));
     }
 
-    [[nodiscard]] typename Queue::CommandDrain drain(Owner& owner,const ConnectionPollItem& item)
+    struct Observation {
+        CommandObserver receive;
+        void* context;
+        BotRegistration bot;
+        const ConnectionPollItem& item;
+
+        static void deliver(void* opaque,Type lane,std::uint16_t self,const CommandSessionMessage& message,
+            std::string_view wire) noexcept
+        {
+            auto& observation=*static_cast<Observation*>(opaque);
+            observation.receive(observation.context,observation.bot,observation.item,lane,self,message,wire);
+        }
+    };
+
+    [[nodiscard]] typename Queue::CommandDrain drain(Owner& owner,const ConnectionPollItem& item,
+        CommandObserver observer,void* context,BotRegistration bot)
     {
         // Allocated once for the owner, only when a command arrives.
         if(!commands_)commands_=std::make_unique<CommandBuffers>();
-        return owner.drain(queue_,item,8,commands_->assembled,commands_->text);
+        Observation observation{observer,context,bot,item};
+        return owner.drain(queue_,item,8,commands_->assembled,commands_->text,
+            observer?&Observation::deliver:nullptr,&observation);
     }
 
     [[nodiscard]] bool dispatch(const ConnectionPollItem& item,const typename Queue::Dispatch& event,
-        RetryLaunch prepare_retry,void* context)
+        RetryLaunch prepare_retry,void* context,CommandObserver observer,void* observer_context)
     {
         using K=ConnectionDispatchKind;
         using H=OwnedHandshakeStep;
@@ -332,7 +365,7 @@ private:
         case K::report_failure:return abort_attempt();
         case K::confirm:return !connections_.current(item,now)||owner.confirm(item,now)||abort_attempt();
         case K::command:{
-            const auto result=drain(owner,item);
+            const auto result=drain(owner,item,observer,observer_context,*bot);
             // A refused application message can revoke channel proof.
             if(result.status==D::stopped||result.status==D::invalid||result.status==D::failed)
                 return retire(item.handle,item.plan.epoch,Time::clock::now());
@@ -366,6 +399,7 @@ private:
         std::string executable;
         audio::FfmpegArgs args;
         audio::FfmpegDescriptor input;
+        std::optional<audio::LocalMediaInput> local;
         Time deadline;
         std::stop_source stop;
 
@@ -374,6 +408,12 @@ private:
             auto& job=*static_cast<DecoderStart*>(context);
             if(pool_stop.stop_requested()||job.stop.stop_requested()||Time::clock::now()>=job.deadline)
                 return ECANCELED;
+            if(job.local){
+                job.input=job.local->root->open_file(job.local->file);
+                if(!job.input)return EACCES;
+                if(pool_stop.stop_requested()||job.stop.stop_requested()||Time::clock::now()>=job.deadline)
+                    return ECANCELED;
+            }
             std::array<const char*,256> argv{};
             for(std::size_t i=0;i<job.args.size();++i)argv[i]=job.args[i].c_str();
             const auto count=static_cast<std::uint32_t>(job.args.size());

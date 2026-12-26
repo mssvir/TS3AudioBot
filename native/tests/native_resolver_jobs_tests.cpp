@@ -1,7 +1,7 @@
 // Source fixtures for real bounded shared workers and owner-side commands.
 #include "mssv/native_media_service.h"
 #include "mssv/native_service_poll.h"
-#include "mssv/native_transport_playback.h"
+#include "mssv/native_local_playback_commands.h"
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
@@ -134,6 +134,9 @@ struct PlaybackPortFixture{
         struct Token {std::uint64_t generation;};
         std::optional<Token> attached;
         std::uint64_t request=0;
+        struct Guard {bool permits(std::uint64_t epoch)const{return epoch==1;}};
+        Guard guard()const{return {};}
+        bool media_can_start(Time)const{return !request;}
         Start publish_media(Time){attached=Token{7};return Start::started;}
         std::optional<Token> token()const{return attached;}
         std::uint64_t media_request_id()const{return request;}
@@ -143,6 +146,41 @@ struct PlaybackPortFixture{
         audio::FfmpegDescriptor input,audio::FfmpegFileFormat){assert(input);owner.request=++queued;return Owner::Start::pending;}
     Owner* playback(ts::BotRegistration){return &owner;}
     Stop stop_media(ts::BotRegistration,Time){++stopped;owner.attached.reset();owner.request=0;return Stop::pending;}
+};
+
+struct LocalCommandPortFixture : PlaybackPortFixture {
+    struct Registry {
+        std::optional<ts::ConnectionPollHandle> transport(ts::BotRegistration)const
+        {return ts::ConnectionPollHandle{0,1};}
+    } registry_port;
+    struct Connections {
+        ts::OwnedReconnectPlan plan;
+        std::optional<ts::CommandRequest> tracking;
+        std::uint32_t serial=0;
+        std::optional<ts::OwnedReconnectPlan> snapshot(ts::ConnectionPollHandle,Time)const{return plan;}
+        ts::TrackedSendResult request(ts::ConnectionPollHandle,std::uint64_t,std::uint64_t,Time,
+            std::string_view command,std::span<const ts::CommandField> fields,std::uint64_t token,
+            std::uint64_t timeout,std::span<char>)
+        {
+            assert(command=="clientinfo"&&fields.size()==1&&fields.front().value=="8");
+            tracking=ts::CommandRequest{++serial,token,timeout};
+            return {ts::TrackedSendStatus::staged,tracking};
+        }
+    } connection_port;
+    struct TransportReactor {
+        enum class State {active,idle,failed,completed};
+        struct Outcome {State state;};
+        std::optional<Outcome> outcome(Owner::Token)const{return Outcome{State::active};}
+    } audio_port;
+    Registry& registry(){return registry_port;}
+    Connections& connections(){return connection_port;}
+    TransportReactor& reactor(){return audio_port;}
+    Owner::Start start_local_media(ts::BotRegistration,Time,Time,std::string_view,audio::LocalMediaInput input)
+    {
+        assert(input.root&&input.file.path()=="dir/song one.wav");
+        owner.request=++queued;
+        return Owner::Start::pending;
+    }
 };
 
 void routing(){
@@ -217,5 +255,70 @@ void routing(){
     service.retire_all();jobs.shutdown();
 }
 
+void local_command_admission(){
+    using audio::LocalMediaFile;
+    using audio::LocalMediaRoot;
+    constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    constexpr std::string_view play=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!play\sdir/song\sone.wav)";
+    constexpr std::string_view stop=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!stop)";
+    auto req=ts::parse_local_playback_request(play,uid,7);
+    assert(req&&req->client==8&&req->file&&req->file->path()=="dir/song one.wav");
+    req=ts::parse_local_playback_request(stop,uid,7);
+    assert(req&&!req->file);
+    assert(!ts::parse_local_playback_request(play,uid,8));
+    assert(!ts::parse_local_playback_request(play,"BBBBBBBBBBBBBBBBBBBBBBBBBBA=",7));
+    for(auto raw:{"/song.wav","../song.wav","music/../song.wav","music//song.wav","http://example.invalid/a.wav",
+        "song.m3u8","music\\song.wav","song.wav\n"})assert(!LocalMediaFile::parse(raw));
+
+    Directory root_dir,other;
+    auto root=LocalMediaRoot::adopt(root_dir.fd);assert(root);
+    assert(native_config_io_detail::write_file(root_dir.fd,"song.wav","inside",false)==NativeConfigIo::ok);
+    assert(native_config_io_detail::write_file(other.fd,"other.wav","outside",false)==NativeConfigIo::ok);
+    assert(symlinkat((other.path+"/other.wav").c_str(),root_dir.fd,"link.wav")==0);
+    assert(linkat(other.fd,"other.wav",root_dir.fd,"hard.wav",0)==0);
+    assert(mkfifoat(root_dir.fd,"fifo.wav",0600)==0);
+    assert(mkdirat(root_dir.fd,"directory.wav",0700)==0);
+    for(auto path:{"hard.wav","link.wav","fifo.wav","directory.wav","missing.wav"})
+        assert(!root->open_file(*LocalMediaFile::parse(path)));
+    assert(unlinkat(root_dir.fd,"directory.wav",AT_REMOVEDIR)==0);
+    auto input=root->open_file(*LocalMediaFile::parse("song.wav"));
+    assert(input&&unlinkat(root_dir.fd,"song.wav",0)==0);
+    std::array<char,8> bytes{};
+    assert(read(input.get(),bytes.data(),bytes.size())==6&&std::string_view(bytes.data(),6)=="inside");
+
+    LocalCommandPortFixture port;
+    auto& plan=port.connection_port.plan;
+    plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();
+    plan.transport->attempt=1;plan.transport->phase=ts::OwnedConnectionPhase::connected;
+    const ts::ConnectionPollItem session{{0,1},plan};
+    ts::NativeLocalPlaybackCommands controller(port,ts::BotRegistration{0,1},std::string(uid),42,root,"/trusted/ffmpeg");
+    const ts::CommandSessionMessage notification{ts::SessionGateOutput::application,0,{}};
+    const auto submit=[&](std::string_view wire){
+        controller.observe(session,ts::Type::command,7,notification,wire);
+        assert(controller.service(session,Jobs::Clock::now()));
+    };
+    const auto confirm=[&](std::string_view body,std::uint32_t code){
+        auto request=*port.connection_port.tracking;
+        request.code=code;
+        const ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},body};
+        const ts::CommandSessionMessage message{ts::SessionGateOutput::application,0,response};
+        controller.observe(session,ts::Type::command,7,message,"error id=0 msg=ok");
+    };
+    constexpr std::string_view in_channel="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    submit(play);
+    assert(port.connection_port.serial==1&&!port.queued);
+    confirm(in_channel,2);
+    assert(controller.service(session,Jobs::Clock::now())&&!port.queued);
+    confirm("clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=",1);
+    assert(controller.service(session,Jobs::Clock::now())&&!port.queued);
+    submit(play);confirm(in_channel,2);
+    submit("notifyclientleftview clid=8");
+    assert(!port.queued);
+    submit(play);confirm(in_channel,3);
+    assert(controller.service(session,Jobs::Clock::now())&&port.queued==1&&port.owner.attached);
+    submit(stop);confirm(in_channel,4);
+    assert(controller.service(session,Jobs::Clock::now())&&port.stopped==1&&!port.owner.attached);
 }
-int main(){fixture();routing();}
+
+}
+int main(){fixture();routing();local_command_admission();}

@@ -40,6 +40,7 @@ public:
         std::uint64_t attempt) const noexcept
     {return active_&&handle==handle_&&epoch==epoch_&&attempt==attempt_;}
     [[nodiscard]] std::uint64_t epoch() const noexcept {return epoch_;}
+    [[nodiscard]] std::uint16_t confirmed_client() const noexcept {return confirmed_?client_:0;}
     [[nodiscard]] bool pending() const noexcept {return pending_.has_value();}
     [[nodiscard]] const ChannelPlaybackGuard& guard() const noexcept {return guard_;}
     [[nodiscard]] bool confirm(const ConnectionPollItem& item) noexcept

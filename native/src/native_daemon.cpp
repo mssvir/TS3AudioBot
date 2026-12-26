@@ -5,6 +5,7 @@
 #include "mssv/native_token_store.h"
 #include "mssv/native_utc_ticks.h"
 #include "mssv/native_bot_lifecycle.h"
+#include "mssv/native_local_playback_commands.h"
 #include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
 #include <algorithm>
@@ -209,7 +210,9 @@ struct PreparedAutoplay {
 
 struct Autoplay {
     using Time=Http::Time;
+    using Commands=NativeLocalPlaybackCommands<Lifecycle>;
     std::optional<BotRegistration> bot;
+    std::unique_ptr<Commands> commands;
     // The same public identity may be used on separate servers, but never
     // start two profiles with that identity on the same numeric endpoint.
     ClientUid public_uid{};
@@ -289,7 +292,8 @@ struct Autoplay {
     }
 
     bool prepare(int fd,Lifecycle& bots,const char* decoder,
-        std::span<const Autoplay> previous,PreparedAutoplay& prepared)
+        std::span<const Autoplay> previous,PreparedAutoplay& prepared,
+        const std::shared_ptr<const mssv::audio::LocalMediaRoot>& media_root)
     {
         if(!decoder)return false;
         ffmpeg=decoder;
@@ -329,11 +333,17 @@ struct Autoplay {
         std::uint64_t channel_id=0;
         PublicPoint pin{};
         const bool modern=profile=="modern";
+        constexpr std::string_view command_prefix="commands ";
+        const bool command_mode=source.starts_with(command_prefix);
+        const auto controller=command_mode?source.substr(command_prefix.size()):std::string_view{};
         if((!modern&&profile!="legacy")||!positive_number(port,port_number)||
             !positive_number(channel,channel_id)||!decode_server_pin(pin_text,pin)||
-            address.size()>=INET_ADDRSTRLEN||
-            !configure_media(source,remaining.empty()?std::string_view{}:"radio"))
+            address.size()>=INET_ADDRSTRLEN)
             return false;
+        if(command_mode){
+            if(!modern||!media_root||!remaining.empty()||controller.size()!=28||
+                !catalog::Uid{std::string(controller)}.valid())return false;
+        }else if(!configure_media(source,remaining.empty()?std::string_view{}:"radio"))return false;
         std::array<char,INET_ADDRSTRLEN> host{};
         std::copy(address.begin(),address.end(),host.begin());
         if(inet_pton(AF_INET,host.data(),&remote.sin_addr)!=1)return false;
@@ -376,6 +386,8 @@ struct Autoplay {
         const auto now=Time::clock::now();
         bot=bots.create(std::move(identity),pin,ReconnectConfig{},channel_id,name,
             std::string_view(display.data(),static_cast<std::size_t>(display_size)),now,modern);
+        if(bot&&command_mode)
+            commands=std::make_unique<Commands>(bots,*bot,std::string(controller),channel_id,media_root,ffmpeg);
         return bot.has_value();
     }
 
@@ -402,7 +414,8 @@ struct Autoplay {
         const auto stopped=bots.erase(*bot,now);
         if(stopped==Lifecycle::Stop::pending||stopped==Lifecycle::Stop::busy)return true;
         if(stopped!=Lifecycle::Stop::stopped)return false;
-        event(completed?"MSSV_NATIVE_AUTOPLAY_COMPLETED":"MSSV_NATIVE_AUTOPLAY_FAILED");
+        if(commands)event("MSSV_NATIVE_COMMAND_DISCONNECTED");
+        else event(completed?"MSSV_NATIVE_AUTOPLAY_COMPLETED":"MSSV_NATIVE_AUTOPLAY_FAILED");
         bot.reset();
         return true;
     }
@@ -418,14 +431,19 @@ struct Autoplay {
         if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport)return true;
         if(!connected){
             connected=true;
-            event("MSSV_NATIVE_AUTOPLAY_CONNECTED");
+            if(!commands)event("MSSV_NATIVE_AUTOPLAY_CONNECTED");
         }
         auto& owner=*bots.playback(*bot);
         if(!owner.guard().permits(plan->epoch))return true;
         if(!channel_verified){
             channel_verified=true;
             next_probe=now+std::chrono::seconds{12};
-            event("MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED");
+            if(commands){deadline.reset();event("MSSV_NATIVE_COMMAND_READY");}
+            else event("MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED");
+        }
+        if(commands){
+            if(!commands->service({*handle,*plan},now))return false;
+            return refresh_channel(owner,*plan,now)||finish(bots,now);
         }
         const auto token=owner.token();
         if(!token){
@@ -457,23 +475,43 @@ struct Autoplay {
             completed=produced;
             return finish(bots,now);
         }
-        if(now>=next_probe&&!owner.pending()&&!plan->transport->write_interest){
+        return refresh_channel(owner,*plan,now)||finish(bots,now);
+    }
+
+    bool refresh_channel(Lifecycle::Owner& owner,const OwnedReconnectPlan& plan,Time now)
+    {
+        if(now>=next_probe&&!owner.pending()&&!plan.transport->write_interest){
             std::array<char,normal_outgoing_limit> command{};
             switch(owner.request(now,command)){
             case TrackedSendStatus::staged:next_probe=now+std::chrono::seconds{12};break;
             case TrackedSendStatus::busy:break;
-            default:return finish(bots,now);
+            default:return false;
             }
         }
         return true;
     }
 };
 
-int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::span<const int> autoplay_fds,bool persistent_store)
+using CommandRoutes=std::array<Autoplay*,bot_capacity>;
+void observe_local_command(void* context,BotRegistration bot,const ConnectionPollItem& item,
+    Type lane,std::uint16_t self,const CommandSessionMessage& message,std::string_view wire) noexcept
 {
-    Fd listener{listen_fd},secret{credential_fd},grant{read_uid_fd},configuration{templates_fd};
+    const auto* profile=(*static_cast<CommandRoutes*>(context))[bot.id];
+    if(profile&&profile->bot==bot)profile->commands->observe(item,lane,self,message,wire);
+}
+
+int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int media_dir_fd,
+    std::span<const int> autoplay_fds,bool persistent_store)
+{
+    Fd listener{listen_fd},secret{credential_fd},grant{read_uid_fd},configuration{templates_fd},media_dir{media_dir_fd};
     std::array<Fd,bot_capacity> playback{};
     for(std::size_t i=0;i<autoplay_fds.size();++i)playback[i].value=autoplay_fds[i];
+    std::shared_ptr<const mssv::audio::LocalMediaRoot> media_root;
+    if(media_dir.value>=0){
+        media_root=mssv::audio::LocalMediaRoot::adopt(media_dir.value);
+        if(!media_root){std::fputs("Invalid local daemon media directory\n",stderr);return 2;}
+        (void)::close(media_dir.value);media_dir.value=-1;
+    }
     Credential credentials;
     if(grant.value>=0){
         const bool loaded=persistent_store?credentials.load_store(secret.value,grant.value):
@@ -516,17 +554,19 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::sp
     // Large capacity-dependent startup storage stays off the thread stack.
     auto autoplay=std::make_unique<std::array<Autoplay,bot_capacity>>();
     auto active=std::span{*autoplay}.first(autoplay_fds.size());
+    CommandRoutes command_routes{};
     {
         auto prepared=std::make_unique<std::array<PreparedAutoplay,bot_capacity>>();
         // Admit every profile before opening any voice transport.
         for(std::size_t i=0;i<active.size();++i){
-            if(!active[i].prepare(playback[i].value,runtime->bots,decoder,active.first(i),(*prepared)[i])){
+            if(!active[i].prepare(playback[i].value,runtime->bots,decoder,active.first(i),(*prepared)[i],media_root)){
                 std::fputs("Invalid local daemon autoplay configuration\n",stderr);
                 return runtime->bots.shutdown()?2:3;
             }
             (void)::close(playback[i].value);playback[i].value=-1;
             credentials.read_bots[i]=active[i].bot;
             active[i].tagged_events=active.size()>1;
+            if(active[i].commands)command_routes[active[i].bot->id]=&active[i];
         }
         for(std::size_t i=0;i<active.size();++i){
             if(!active[i].start(runtime->bots,(*prepared)[i])){
@@ -536,7 +576,7 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::sp
         }
     }
     report("MSSV_NATIVE_DAEMON_LOCAL_READY");
-    for(const auto& bot:active)bot.event("MSSV_NATIVE_AUTOPLAY_CONNECTING");
+    for(const auto& bot:active)if(!bot.commands)bot.event("MSSV_NATIVE_AUTOPLAY_CONNECTING");
     int status=0;
     for(;;){
         const auto now=Http::Time::clock::now();
@@ -550,9 +590,11 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::sp
             if(read(control.value,&signal,sizeof(signal))!=static_cast<ssize_t>(sizeof(signal)))status=3;
             break;
         }
-        if(!runtime->bots.drive_transport(round)||!runtime->bots.run_audio(Http::Time::clock::now())||
+        if(!runtime->bots.drive_transport(round,nullptr,nullptr,media_root?&observe_local_command:nullptr,&command_routes)||
             !std::ranges::all_of(active,[&](auto& bot){
-            return bot.service(runtime->bots,Http::Time::clock::now());
+                return !bot.commands||bot.service(runtime->bots,Http::Time::clock::now());
+        })||!runtime->bots.run_audio(Http::Time::clock::now())||!std::ranges::all_of(active,[&](auto& bot){
+                return bot.commands||bot.service(runtime->bots,Http::Time::clock::now());
         })){
             status=3;break;
         }
@@ -567,7 +609,7 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::sp
     runtime->http.shutdown();
     if(!runtime->bots.shutdown())status=3;
     if(!status)
-        for(const auto& bot:active)if(bot.bot)bot.event("MSSV_NATIVE_AUTOPLAY_CANCELLED");
+        for(const auto& bot:active)if(bot.bot&&!bot.commands)bot.event("MSSV_NATIVE_AUTOPLAY_CANCELLED");
     if(!status)std::puts("MSSV_NATIVE_DAEMON_LOCAL_STOPPED");
     return status;
 }
@@ -575,15 +617,16 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,std::sp
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
-        std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--autoplay-fd FD]...");
+        std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--media-dir-fd FD] [--autoplay-fd FD]...");
+        std::puts("Use 'commands CONTROLLER_UID' as the media source in a modern profile with --media-dir-fd to receive private !play FILE and !stop commands.");
         return 0;
     }
-    int listener=-1,credential=-1,grant=-1,templates=-1;
+    int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1;
     std::array<int,bot_capacity> autoplay{};
     std::size_t count=0;
     const bool store_mode=argc>=5&&std::string_view(argv[3])=="--token-store-dir-fd";
     const bool snapshot_mode=store_mode||(argc>=5&&std::string_view(argv[3])=="--token-snapshot-fd");
-    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+1+(snapshot_mode?1:0))||
+    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+2+(snapshot_mode?1:0))||
         std::string_view(argv[1])!="--listener-fd"||
         (!snapshot_mode&&std::string_view(argv[3])!="--credential-fd")||
         !parse_fd(argv[2],listener)||!parse_fd(argv[4],credential)||listener==credential){
@@ -593,12 +636,13 @@ int main(int argc,char** argv)
         const std::string_view option=argv[i];
         int fd=-1;
         const auto configured=std::span{autoplay}.first(count);
-        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==grant||fd==templates||
+        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==grant||fd==templates||fd==media_dir||
             std::ranges::find(configured,fd)!=configured.end()){
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
         }
         if(option=="--read-uid-fd"&&snapshot_mode&&grant<0)grant=fd;
         else if(option=="--templates-fd"&&templates<0)templates=fd;
+        else if(option=="--media-dir-fd"&&media_dir<0)media_dir=fd;
         else if(option=="--autoplay-fd"&&count<autoplay.size())autoplay[count++]=fd;
         else {
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
@@ -607,6 +651,6 @@ int main(int argc,char** argv)
     if(snapshot_mode&&grant<0){
         std::fputs("Invalid local daemon arguments\n",stderr);return 2;
     }
-    try{return run(listener,credential,grant,templates,std::span{autoplay}.first(count),store_mode);}
+    try{return run(listener,credential,grant,templates,media_dir,std::span{autoplay}.first(count),store_mode);}
     catch(...){std::fputs("Local daemon initialization failed\n",stderr);return 3;}
 }

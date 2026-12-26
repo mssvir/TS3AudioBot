@@ -25,26 +25,21 @@ public:
     [[nodiscard]] Result begin(Ticket ticket,Time now,Time deadline,audio::FfmpegDescriptor input,
         audio::FfmpegFileFormat format,Revalidate revalidate)
     {
-        using Phase=NativePlayManager::Phase;
-        using Start=typename Lifecycle::Owner::Start;
-        const auto* candidate=play_.candidate();
-        if(ticket!=play_.ticket()||play_.phase()!=Phase::before_start||!candidate)return Result::stale;
-        if(pending_||play_.playing())return Result::busy;
-        if(!revalidate||!revalidate())return Result::denied;
-        const auto& resource=candidate->play_resource;
-        if(!input||resource.temporary_file||resource.temporary_file_path||resource.icy_stream||
-            (resource.play_info&&resource.play_info->start_offset.value_or(ResourceTicks{}).count()!=0))
-            return Result::input_rejected;
-        if(deadline<=now)return Result::failed;
-        const auto result=bots_.start_file_media(bot_,now,deadline,executable_,std::move(input),format);
-        if(result==Start::not_ready)return Result::busy;
-        if(result!=Start::pending)return Result::failed;
-        const auto* owner=bots_.playback(bot_);
-        if(!owner||!owner->media_request_id())return retire(now)?Result::failed:Result::cleanup_failed;
-        if(play_.before_completed(ticket)!=NativePlayManager::Outcome::accepted)
-            return retire(now)?Result::stale:Result::cleanup_failed;
-        pending_.emplace(Pending{ticket,owner->media_request_id(),deadline,std::move(revalidate)});
-        return Result::pending;
+        return begin_with(ticket,now,deadline,std::move(revalidate),static_cast<bool>(input),[&](const NativePlayResource&){
+            return bots_.start_file_media(bot_,now,deadline,executable_,std::move(input),format);
+        });
+    }
+
+    [[nodiscard]] Result begin_local(Ticket ticket,Time now,Time deadline,audio::LocalMediaInput input,
+        Revalidate revalidate)
+    {
+        const bool available=static_cast<bool>(input.root);
+        return begin_with(ticket,now,deadline,std::move(revalidate),available,[&](const NativePlayResource& resource){
+            using Start=typename Lifecycle::Owner::Start;
+            const auto admitted=native_utf16_to_utf8(resource.play_uri);
+            if(!admitted||*admitted!=input.file.path())return Start::decoder_failed;
+            return bots_.start_local_media(bot_,now,deadline,executable_,std::move(input));
+        });
     }
 
     // Call after transport policy and before ticking audio. The caller
@@ -82,6 +77,31 @@ public:
     }
 private:
     struct Pending {Ticket ticket;std::uint64_t request;Time deadline;Revalidate revalidate;};
+
+    template<class Submit>
+    [[nodiscard]] Result begin_with(Ticket ticket,Time now,Time deadline,Revalidate revalidate,bool input_available,Submit submit)
+    {
+        using Phase=NativePlayManager::Phase;
+        using Start=typename Lifecycle::Owner::Start;
+        const auto* candidate=play_.candidate();
+        if(ticket!=play_.ticket()||play_.phase()!=Phase::before_start||!candidate)return Result::stale;
+        if(pending_||play_.playing())return Result::busy;
+        if(!revalidate||!revalidate())return Result::denied;
+        const auto& resource=candidate->play_resource;
+        if(!input_available||resource.temporary_file||resource.temporary_file_path||resource.icy_stream||
+            (resource.play_info&&resource.play_info->start_offset.value_or(ResourceTicks{}).count()!=0))
+            return Result::input_rejected;
+        if(deadline<=now)return Result::failed;
+        const auto result=submit(resource);
+        if(result==Start::not_ready)return Result::busy;
+        if(result!=Start::pending)return Result::failed;
+        const auto* owner=bots_.playback(bot_);
+        if(!owner||!owner->media_request_id())return retire(now)?Result::failed:Result::cleanup_failed;
+        if(play_.before_completed(ticket)!=NativePlayManager::Outcome::accepted)
+            return retire(now)?Result::stale:Result::cleanup_failed;
+        pending_.emplace(Pending{ticket,owner->media_request_id(),deadline,std::move(revalidate)});
+        return Result::pending;
+    }
 
     [[nodiscard]] bool retire(Time now)
     {

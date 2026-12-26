@@ -1,12 +1,13 @@
 // Source fixture for native graph/manager/history publication.
 #include "mssv/native_playback_coordinator.h"
-#include "mssv/native_transport_playback.h"
+#include "mssv/native_local_playback_commands.h"
 #include <cassert>
 #include <cstdlib>
 using namespace mssv;
 using PlaybackQueue=ts::ConnectionWorkQueue<1,1,1,2,2>;
 using PlaybackLifecycle=ts::NativeBotLifecycle<PlaybackQueue,PlaybackReactor<NativePlaybackSession,1>,1>;
 template class mssv::ts::NativeTransportPlayback<PlaybackLifecycle>;
+template class mssv::ts::NativeLocalPlaybackCommands<PlaybackLifecycle>;
 
 namespace {
 using M=NativePlayManager;
