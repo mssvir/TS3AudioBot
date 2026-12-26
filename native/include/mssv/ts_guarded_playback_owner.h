@@ -104,14 +104,14 @@ public:
     // last poll round may have held a completion that was never dispatched.
     void discard_media_start_after_join() noexcept
     {if(media_starting())start_state_=StartState::failed;}
-    [[nodiscard]] Start publish_media(Time now) noexcept
+    [[nodiscard]] Start publish_media(Time now,std::uint64_t position_ns=0) noexcept
     {
         if(retiring_media_)return Start::not_ready;
         if(token_)return Start::started;
         if(!cleanup_pending_)return Start::not_ready;
         if(start_state_==StartState::failed)return Start::decoder_failed;
         if(start_state_!=StartState::ready||!media_plan(now))return Start::pending;
-        token_=bindings_.attach(handle_,epoch_,attempt_,now,media_,VoiceCodec::opus_music,guard());
+        token_=bindings_.attach(handle_,epoch_,attempt_,now,media_,VoiceCodec::opus_music,guard(),position_ns);
         if(token_)start_state_=StartState::idle;
         return token_?Start::started:Start::attach_failed;
     }

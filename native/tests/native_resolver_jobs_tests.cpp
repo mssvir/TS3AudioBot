@@ -139,7 +139,8 @@ struct PlaybackPortFixture{
         Guard guard()const{return {};}
         bool media_can_start(Time)const{return !request&&!cleaning;}
         std::uint64_t generation=6;
-        Start publish_media(Time){attached=Token{++generation};return Start::started;}
+        std::uint64_t position_ns=0;
+        Start publish_media(Time,std::uint64_t position=0){position_ns=position;attached=Token{++generation};return Start::started;}
         std::optional<Token> token()const{return attached;}
         std::uint64_t media_request_id()const{return request;}
     } owner;
@@ -197,11 +198,13 @@ struct LocalCommandPortFixture : PlaybackPortFixture {
     Connections& connections(){return connection_port;}
     TransportReactor& reactor(){return audio_port;}
     std::vector<std::string> files_started;
+    std::vector<std::int64_t> offsets;
     bool hold_cleanup=false;
     Owner::Start start_local_media(ts::BotRegistration,Time,Time,std::string_view,audio::LocalMediaInput input)
     {
         assert(input.root&&owner.media_can_start(Time{}));
         files_started.push_back(input.file.path());
+        offsets.push_back(input.offset_ms);
         owner.request=++queued;
         return Owner::Start::pending;
     }
@@ -760,5 +763,69 @@ void local_queue_navigation(){
     assert(!port.owner.attached&&port.files_started.size()==5);
 }
 
+void local_seek(){
+    using audio::FfmpegFileFormat;
+    auto argv=audio::ffmpeg_file_pipe_args(FfmpegFileFormat::mp3,42000);
+    assert(argv);
+    const auto input=std::ranges::find(*argv,"-i");
+    const auto seek=std::ranges::find(*argv,"-ss");
+    assert(input!=argv->end()&&seek!=argv->end()&&input<seek&&*(seek+1)=="00:00:42.000"&&argv->back()=="pipe:1");
+    assert(!audio::ffmpeg_file_pipe_args(FfmpegFileFormat::wav,-1));
+    assert(!audio::ffmpeg_file_pipe_args(FfmpegFileFormat::wav,600001));
+    Directory dir;
+    auto root=audio::LocalMediaRoot::adopt(dir.fd);assert(root);
+    LocalCommandPortFixture port;
+    auto& plan=port.connection_port.plan;
+    plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();
+    plan.transport->attempt=1;plan.transport->phase=ts::OwnedConnectionPhase::connected;
+    constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    constexpr std::string_view row="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const ts::ConnectionPollHandle handle{0,1};
+    ts::NativeLocalPlaybackCommands controller(port,ts::BotRegistration{0,1},std::string(uid),42,root,"/trusted/ffmpeg");
+    const auto service=[&]{assert(controller.service({handle,plan},Jobs::Clock::now()));};
+    const auto send=[&](std::string_view command){
+        std::string wire="notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=";
+        wire+=uid;wire+=" msg=";wire+=command;
+        const ts::CommandSessionMessage message{ts::SessionGateOutput::application,wire.size(),{}};
+        controller.observe({handle,plan},ts::Type::command,7,message,wire);service();
+    };
+    const auto respond=[&](std::uint64_t token,std::string_view body={}){
+        assert(port.connection_port.tracking&&port.connection_port.tracking->token==token);
+        const auto request=*port.connection_port.tracking;
+        port.connection_port.tracking.reset();
+        const ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},body.empty()?row:body};
+        const ts::CommandSessionMessage message{ts::SessionGateOutput::application,0,response};
+        controller.observe({handle,plan},ts::Type::command,7,message,"error id=0 msg=ok");service();
+    };
+    const auto flush=[&]{respond(3);respond(4);};
+    using State=LocalCommandPortFixture::TransportReactor::State;
+    send(R"(!play\sone.wav)");respond(2);
+    port.audio_port.packets=1;service();flush();
+    send(R"(!add\stwo.ogg)");respond(2);flush();
+    for(auto invalid:{R"(!seek\s601)",R"(!seek\s-1)",R"(!seek\s42\sanything)"}){
+        send(invalid);respond(2);flush();assert(port.stopped==0);
+    }
+    send(R"(!seek\s42)");respond(2,"clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    assert(port.stopped==0&&!port.connection_port.tracking);
+    send("!pause");respond(2);flush();
+    send(R"(!seek\s42)");respond(2);flush();assert(port.stopped==0);
+    send("!resume");respond(2);flush();
+    port.hold_cleanup=true;
+    send(R"(!seek\s42)");respond(2);
+    assert(port.stopped==1&&port.owner.cleaning&&port.files_started.size()==1);
+    service();assert(port.files_started.size()==1);
+    port.hold_cleanup=false;port.owner.cleaning=false;port.audio_port.packets=0;service();
+    respond(5);
+    assert(port.files_started.size()==2&&port.files_started.back()=="one.wav"&&port.offsets.back()==42000);
+    service();assert(port.owner.position_ns==42'000'000'000ull);
+    port.audio_port.packets=1;service();flush();
+    port.audio_port.state=State::completed;service();
+    port.audio_port.state=State::active;port.audio_port.packets=0;respond(5);
+    assert(port.files_started.size()==3&&port.files_started.back()=="two.ogg"&&port.offsets.back()==0);
+    service();assert(port.owner.position_ns==0);
+    port.audio_port.packets=1;service();flush();
+    send("!stop");respond(2);flush();
 }
-int main(){fixture();routing();local_command_admission();local_queue_continuation();local_queue_navigation();}
+
+}
+int main(){fixture();routing();local_command_admission();local_queue_continuation();local_queue_navigation();local_seek();}

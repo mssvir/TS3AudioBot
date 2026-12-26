@@ -85,5 +85,6 @@ private:
 struct LocalMediaInput {
     std::shared_ptr<const LocalMediaRoot> root;
     LocalMediaFile file;
+    std::int64_t offset_ms=0;
 };
 }

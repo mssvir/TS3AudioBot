@@ -39,7 +39,9 @@ inline void ffmpeg_pcm_suffix(FfmpegArgs& args){
 enum class FfmpegFileFormat { wav,mp3,flac,ogg };
 // For a single admitted file descriptor, not a path or a playlist. Force
 // an audio demuxer and restrict FFmpeg to pipe input and output.
-inline std::optional<FfmpegArgs> ffmpeg_file_pipe_args(FfmpegFileFormat format){
+inline constexpr std::int64_t local_seek_max_ms=600'000;
+inline std::optional<FfmpegArgs> ffmpeg_file_pipe_args(FfmpegFileFormat format,std::int64_t offset_ms=0){
+    if(offset_ms<0||offset_ms>local_seek_max_ms)return {};
     const char* demuxer=nullptr;
     switch(format){
     case FfmpegFileFormat::wav:demuxer="wav";break;
@@ -51,6 +53,9 @@ inline std::optional<FfmpegArgs> ffmpeg_file_pipe_args(FfmpegFileFormat format){
     FfmpegArgs args={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
         "-protocol_whitelist","pipe","-f",demuxer,"-i","pipe:0","-map","0:a:0",
         "-vn","-sn","-dn","-threads","1"};
+    // stdin is nonseekable. Decode/discard to the requested output time;
+    // never permit a path, extra protocol or input-side seek.
+    if(offset_ms)args.insert(args.end(),{"-ss",ffmpeg_seek(offset_ms)});
     ffmpeg_pcm_suffix(args);
     return args;
 }

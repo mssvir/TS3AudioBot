@@ -25,7 +25,7 @@ public:
     [[nodiscard]] Result begin(Ticket ticket,Time now,Time deadline,audio::FfmpegDescriptor input,
         audio::FfmpegFileFormat format,Revalidate revalidate)
     {
-        return begin_with(ticket,now,deadline,std::move(revalidate),static_cast<bool>(input),[&](const NativePlayResource&){
+        return begin_with(ticket,now,deadline,std::move(revalidate),static_cast<bool>(input),0,[&](const NativePlayResource&){
             return bots_.start_file_media(bot_,now,deadline,executable_,std::move(input),format);
         });
     }
@@ -34,7 +34,9 @@ public:
         Revalidate revalidate)
     {
         const bool available=static_cast<bool>(input.root);
-        return begin_with(ticket,now,deadline,std::move(revalidate),available,[&](const NativePlayResource& resource){
+        const auto offset=input.offset_ms;
+        if(offset<0||offset>audio::local_seek_max_ms)return Result::input_rejected;
+        return begin_with(ticket,now,deadline,std::move(revalidate),available,offset,[&](const NativePlayResource& resource){
             using Start=typename Lifecycle::Owner::Start;
             const auto admitted=native_utf16_to_utf8(resource.play_uri);
             if(!admitted||*admitted!=input.file.path())return Start::decoder_failed;
@@ -60,7 +62,7 @@ public:
         if(!current)return reject(now,Result::stale,false);
         if(now>=pending_->deadline)return reject(now,Result::failed,true);
         if(!pending_->revalidate())return reject(now,Result::denied,true);
-        const auto result=owner->publish_media(now);
+        const auto result=owner->publish_media(now,pending_->position_ns);
         if(result==Start::pending)return Result::pending;
         if(result!=Start::started||!owner->token())return reject(now,Result::failed,true);
         if(play_.start_completed(ticket,owner->token()->generation)!=NativePlayManager::Outcome::accepted)
@@ -93,10 +95,10 @@ public:
         return result==Outcome::accepted||result==Outcome::empty?Result::ended:Result::failed;
     }
 private:
-    struct Pending {Ticket ticket;std::uint64_t request;Time deadline;Revalidate revalidate;};
+    struct Pending {Ticket ticket;std::uint64_t request;Time deadline;Revalidate revalidate;std::uint64_t position_ns;};
 
     template<class Submit>
-    [[nodiscard]] Result begin_with(Ticket ticket,Time now,Time deadline,Revalidate revalidate,bool input_available,Submit submit)
+    [[nodiscard]] Result begin_with(Ticket ticket,Time now,Time deadline,Revalidate revalidate,bool input_available,std::int64_t offset_ms,Submit submit)
     {
         using Phase=NativePlayManager::Phase;
         using Start=typename Lifecycle::Owner::Start;
@@ -105,9 +107,9 @@ private:
         if(pending_||play_.playing())return Result::busy;
         if(!revalidate||!revalidate())return Result::denied;
         const auto& resource=candidate->play_resource;
+        const auto ticks=resource.play_info?resource.play_info->start_offset.value_or(ResourceTicks{}):ResourceTicks{};
         if(!input_available||resource.temporary_file||resource.temporary_file_path||resource.icy_stream||
-            (resource.play_info&&resource.play_info->start_offset.value_or(ResourceTicks{}).count()!=0))
-            return Result::input_rejected;
+            ticks!=ResourceTicks{offset_ms*10'000})return Result::input_rejected;
         if(deadline<=now)return Result::failed;
         const auto result=submit(resource);
         if(result==Start::not_ready)return Result::busy;
@@ -116,7 +118,8 @@ private:
         if(!owner||!owner->media_request_id())return retire(now)?Result::failed:Result::cleanup_failed;
         if(play_.before_completed(ticket)!=NativePlayManager::Outcome::accepted)
             return retire(now)?Result::stale:Result::cleanup_failed;
-        pending_.emplace(Pending{ticket,owner->media_request_id(),deadline,std::move(revalidate)});
+        pending_.emplace(Pending{ticket,owner->media_request_id(),deadline,std::move(revalidate),
+            static_cast<std::uint64_t>(offset_ms)*1'000'000});
         return Result::pending;
     }
 

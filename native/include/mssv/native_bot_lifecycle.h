@@ -76,7 +76,7 @@ public:
     [[nodiscard]] typename Owner::Start start_local_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,audio::LocalMediaInput input)
     {
-        auto args=audio::ffmpeg_file_pipe_args(input.file.format());
+        auto args=audio::ffmpeg_file_pipe_args(input.file.format(),input.offset_ms);
         if(!input.root||!args)return Owner::Start::decoder_failed;
         return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},std::move(input));
     }

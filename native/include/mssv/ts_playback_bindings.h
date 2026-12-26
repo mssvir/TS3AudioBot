@@ -28,10 +28,10 @@ public:
     template<class Player>
     [[nodiscard]] std::optional<Token> attach(ConnectionPollHandle handle,std::uint64_t epoch,
         std::uint64_t attempt,Time now,Player& player,VoiceCodec codec,
-        const ChannelPlaybackGuard& guard) noexcept
+        const ChannelPlaybackGuard& guard,std::uint64_t position_ns=0) noexcept
     {
         if(!guard.permits(epoch))return std::nullopt;
-        return attach_impl(handle,epoch,attempt,now,player,codec,&guard);
+        return attach_impl(handle,epoch,attempt,now,player,codec,&guard,position_ns);
     }
     // Existing ungated CLI behavior, explicitly distinct from dedicated
     // channel testing. Never use as a fallback for failed authorization.
@@ -103,7 +103,7 @@ private:
     template<class Player>
     [[nodiscard]] std::optional<Token> attach_impl(ConnectionPollHandle handle,std::uint64_t epoch,
         std::uint64_t attempt,Time now,Player& player,VoiceCodec codec,
-        const ChannelPlaybackGuard* guard) noexcept
+        const ChannelPlaybackGuard* guard,std::uint64_t position_ns=0) noexcept
     {
         if(handle.slot>=Capacity||!handle.generation||!epoch||!attempt)return std::nullopt;
         auto& slot=slots_[handle.slot];
@@ -115,7 +115,10 @@ private:
             (guard&&(plan->transport->normal_command||plan->transport->low_command)))return std::nullopt;
         if(guard)slot.sink.emplace(set_,handle,epoch,attempt,codec,*guard);
         else slot.sink.emplace(set_,handle,epoch,attempt,codec);
-        const auto token=reactor_.attach(player,*slot.sink);
+        std::optional<Token> token;
+        if(!position_ns)token=reactor_.attach(player,*slot.sink);
+        else if constexpr(requires{reactor_.attach(player,*slot.sink,position_ns);})
+            token=reactor_.attach(player,*slot.sink,position_ns);
         if(!token){slot.sink.reset();return std::nullopt;}
         slot.handle=handle;slot.epoch=epoch;slot.attempt=attempt;slot.guard=guard;
         slot.token=token;return token;
