@@ -5,6 +5,8 @@
 #include "mssv/native_bot_registry.h"
 #include "mssv/native_local_media.h"
 #include "mssv/ts_guarded_playback_owner.h"
+#include <functional>
+#include <stop_token>
 
 namespace mssv::ts {
 
@@ -79,6 +81,18 @@ public:
         auto args=audio::ffmpeg_file_pipe_args(input.file.format(),input.offset_ms);
         if(!input.root||!args)return Owner::Start::decoder_failed;
         return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},std::move(input));
+    }
+
+    // Trusted application callback, invoked once on the existing media
+    // startup worker. Return an exclusively owned, read-only regular fd;
+    // the existing process ABI validates it before FFmpeg receives stdin.
+    using PrepareFile=std::function<audio::FfmpegDescriptor(std::stop_token,Time)>;
+    [[nodiscard]] typename Owner::Start start_prepared_media(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,audio::FfmpegFileFormat format,PrepareFile prepare)
+    {
+        auto args=audio::ffmpeg_file_pipe_args(format);
+        if(!args||!prepare)return Owner::Start::decoder_failed;
+        return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},std::move(prepare));
     }
 
     [[nodiscard]] bool connect(BotRegistration bot,Time now,const ReconnectLaunch& launch) noexcept
@@ -227,7 +241,7 @@ public:
 private:
     [[nodiscard]] typename Owner::Start queue_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,audio::FfmpegArgs args,audio::FfmpegDescriptor input,
-        std::optional<audio::LocalMediaInput> local={})
+        std::optional<audio::LocalMediaInput> local={},PrepareFile prepare={})
     {
         using Start=typename Owner::Start;
         auto* owner=playback(bot);
@@ -235,7 +249,7 @@ private:
         if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args))return Start::decoder_failed;
         auto& slot=*slots_[bot.id];
         slot.decoder_start.emplace(DecoderStart{slot.media,std::string(executable),
-            std::move(args),std::move(input),std::move(local),deadline,{}});
+            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare)});
         const auto result=owner->request_media_start(queue_,now,&DecoderStart::run,&*slot.decoder_start);
         if(result!=Start::pending)slot.decoder_start.reset();
         return result;
@@ -402,6 +416,7 @@ private:
         std::optional<audio::LocalMediaInput> local;
         Time deadline;
         std::stop_source stop;
+        PrepareFile prepare;
 
         static int run(void* context,std::stop_token pool_stop) noexcept
         {
@@ -414,6 +429,18 @@ private:
                 if(pool_stop.stop_requested()||job.stop.stop_requested()||Time::clock::now()>=job.deadline)
                     return ECANCELED;
             }
+            if(job.prepare){
+                // Bridge both cancellation domains for the entire fetch.
+                std::stop_source combined;
+                const std::stop_callback pool_cancel(pool_stop,[&]{combined.request_stop();});
+                const std::stop_callback job_cancel(job.stop.get_token(),[&]{combined.request_stop();});
+                try{job.input=job.prepare(combined.get_token(),job.deadline);}
+                catch(...){return EIO;}
+                if(combined.stop_requested()||Time::clock::now()>=job.deadline)return ECANCELED;
+                if(!job.input)return EACCES; // Never fall back to URL or empty stdin.
+            }
+            if(pool_stop.stop_requested()||job.stop.stop_requested()||Time::clock::now()>=job.deadline)
+                return ECANCELED;
             std::array<const char*,256> argv{};
             for(std::size_t i=0;i<job.args.size();++i)argv[i]=job.args[i].c_str();
             const auto count=static_cast<std::uint32_t>(job.args.size());

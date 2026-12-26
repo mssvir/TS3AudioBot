@@ -6,6 +6,9 @@
 #include "mssv/native_utc_ticks.h"
 #include "mssv/native_bot_lifecycle.h"
 #include "mssv/native_local_playback_commands.h"
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#include "mssv/native_remote_media.h"
+#endif
 #include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
 #include <algorithm>
@@ -213,6 +216,9 @@ struct Autoplay {
     using Commands=NativeLocalPlaybackCommands<Lifecycle>;
     std::optional<BotRegistration> bot;
     std::unique_ptr<Commands> commands;
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+    std::shared_ptr<const mssv::audio::NativeRemoteMedia> remote_media;
+#endif
     // The same public identity may be used on separate servers, but never
     // start two profiles with that identity on the same numeric endpoint.
     ClientUid public_uid{};
@@ -268,6 +274,16 @@ struct Autoplay {
 
     Lifecycle::Owner::Start start_media(Lifecycle& bots,Time now,Time launch_deadline)
     {
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+        if(remote_media){
+            const auto admitted=remote_media;
+            return bots.start_prepared_media(*bot,now,launch_deadline,ffmpeg,admitted->format(),
+                [admitted](std::stop_token stop,Time deadline){
+                    auto prepared=admitted->prepare(stop,deadline);
+                    return prepared.ok()?std::move(prepared.input):mssv::audio::FfmpegDescriptor{};
+                });
+        }
+#endif
         mssv::audio::FfmpegArgs args;
         args.reserve(48);
         const auto append=[&](std::initializer_list<const char*> options){
@@ -343,6 +359,18 @@ struct Autoplay {
         if(command_mode){
             if(!modern||!media_root||!remaining.empty()||controller.size()!=28||
                 !catalog::Uid{std::string(controller)}.valid())return false;
+        }else if(source.starts_with("remote ")){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+            // Bound retained anonymous audio to one remote profile per
+            // daemon lifetime, not just one simultaneous download.
+            if(!modern||!remaining.empty()||std::ranges::any_of(previous,
+                [](const auto& other){return static_cast<bool>(other.remote_media);}))return false;
+            auto admitted=mssv::audio::NativeRemoteMedia::admit_profile(source);
+            if(!admitted)return false;
+            remote_media=std::make_shared<const mssv::audio::NativeRemoteMedia>(std::move(*admitted));
+#else
+            return false;
+#endif
         }else if(!configure_media(source,remaining.empty()?std::string_view{}:"radio"))return false;
         std::array<char,INET_ADDRSTRLEN> host{};
         std::copy(address.begin(),address.end(),host.begin());
@@ -569,6 +597,15 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
     // creation and no automatic fallback to an Internet address.
     const int flags=fcntl(listener.value,F_GETFD);
     if(flags<0||fcntl(listener.value,F_SETFD,flags|FD_CLOEXEC)!=0)return 2;
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+    // Global init before worker creation. Lifetime encloses all workers
+    // even on startup failure or exception; destruction joins them first.
+    struct CurlRuntime {
+        bool ready=curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK;
+        ~CurlRuntime(){if(ready)curl_global_cleanup();}
+    } curl_runtime;
+    if(!curl_runtime.ready){std::fputs("Remote media initialization failed\n",stderr);return 2;}
+#endif
     std::unique_ptr<LocalPlaylistJobs> playlists;
     if(playlist_store){
         playlists=std::make_unique<LocalPlaylistJobs>(std::move(playlist_store),playlist_writable);
@@ -655,6 +692,11 @@ int main(int argc,char** argv)
         std::puts("Add --playlist-dir-fd to load local lists with !list queue NAME or !list play NAME [INDEX]. INDEX is zero-based.");
         std::puts("Use --playlist-write-dir-fd to edit named lists: !list create NAME [TITLE], !list add NAME FILE, !list name NAME TITLE, !list item move NAME FROM TO, !list item name NAME INDEX TITLE, !list item delete NAME INDEX, !list clear NAME and !list merge DESTINATION SOURCE. Indices are zero-based.");
         std::puts("!list delete NAME requests permanent deletion; follow its private confirmation prompt.");
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+        std::puts("One modern autoplay profile may use 'remote HTTPS_URL HOST IPV4' for pinned finite audio (4 MiB, 15 seconds, no redirects).");
+#else
+        std::puts("Pinned remote media startup profiles are disabled in this build.");
+#endif
         return 0;
     }
     int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1,playlist_dir=-1;

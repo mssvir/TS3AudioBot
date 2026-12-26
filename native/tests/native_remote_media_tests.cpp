@@ -11,6 +11,16 @@ int main(){
     constexpr std::string_view url="https://audio.example/music/test.wav";
     constexpr std::string_view host="audio.example",ip="93.184.216.34";
     auto media=Media::admit(url,host,ip);assert(media);
+    auto profile=Media::admit_profile("remote https://audio.example/music/test.wav audio.example 93.184.216.34");
+    assert(profile&&profile->format()==FfmpegFileFormat::wav);
+    for(auto invalid:{"remote", "remote https://audio.example/test.wav audio.example",
+        "remote https://audio.example/test.wav audio.example 93.184.216.34 extra",
+        "remote https://audio.example/test.wav  audio.example 93.184.216.34",
+        "remote https://audio.example/test.wav audio.example 127.0.0.1",
+        "remote https://audio.example/test.wav audio.example 93.184.216.34 ",
+        "remote https://audio.example/test.wav audio.example 93.184.216.34\n",
+        "https://audio.example/test.wav"})
+        assert(!Media::admit_profile(invalid));
     for(auto invalid:{"http://audio.example/music/test.wav","https://audio.example.evil/test.wav",
         "https://audio.example@evil.example/test.wav","https://audio.example:443/test.wav",
         "https://audio.example/../test.wav","https://audio.example/%2e%2e/test.wav",
@@ -37,7 +47,7 @@ int main(){
     const auto deadline=[](){return Media::Clock::now()+3s;};
     assert(media->prepare("https://audio.example/other.wav",stop.get_token(),deadline(),fetch).error==E::denied&&calls==0);
     assert(media->prepare(url,stop.get_token(),Media::Clock::now(),fetch).error==E::timeout&&calls==0);
-    auto result=media->prepare(url,stop.get_token(),deadline(),fetch);
+    auto result=profile->prepare(stop.get_token(),deadline(),fetch);
     assert(result.ok()&&result.format==FfmpegFileFormat::wav&&calls==1);
     struct stat status{};
     assert(fstat(result.input.get(),&status)==0&&S_ISREG(status.st_mode));

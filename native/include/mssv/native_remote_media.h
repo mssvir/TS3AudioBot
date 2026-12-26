@@ -1,5 +1,5 @@
 // Licensed under OSL-3.0. Explicitly pinned finite HTTPS audio admission.
-// Worker-only adapter; no daemon route, automatic DNS or FFmpeg network I/O.
+// Worker-only adapter; no automatic DNS or FFmpeg network I/O.
 #pragma once
 #include "mssv/native_ffmpeg_process.h"
 #include "mssv/native_web_wrapper.h"
@@ -49,6 +49,28 @@ public:
         if(!format)return {};
         return NativeRemoteMedia(std::string(url),std::string(host),std::string(ip),*format);
     }
+
+    // Exact private startup field: remote URL HOST IPV4. No quoting,
+    // shell expansion, optional fields or fallback to other transports.
+    [[nodiscard]] static std::optional<NativeRemoteMedia> admit_profile(std::string_view source)
+    {
+        constexpr std::string_view prefix="remote ";
+        if(!source.starts_with(prefix))return {};
+        source.remove_prefix(prefix.size());
+        const auto first=source.find(' ');
+        if(first==source.npos)return {};
+        const auto url=source.substr(0,first);
+        source.remove_prefix(first+1);
+        const auto second=source.find(' ');
+        if(second==source.npos)return {};
+        const auto host=source.substr(0,second);
+        const auto ip=source.substr(second+1);
+        return admit(url,host,ip);
+    }
+    [[nodiscard]] FfmpegFileFormat format()const noexcept{return format_;}
+    [[nodiscard]] Prepared prepare(std::stop_token stop,Clock::time_point deadline,
+        const Fetch& fetch=NativeWebWrapper::send)const
+    {return prepare(url_,stop,deadline,fetch);}
 
     // Invoke on a bounded existing worker after curl_global_init; the
     // injected fetch is a trusted test/adapter seam, not a user callback.
