@@ -8,6 +8,7 @@
 #include "mssv/native_local_playback_commands.h"
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
 #include "mssv/native_remote_media.h"
+#include "mssv/native_icy_transport.h"
 #endif
 #include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
@@ -218,6 +219,12 @@ struct Autoplay {
     std::unique_ptr<Commands> commands;
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
     std::shared_ptr<const mssv::audio::NativeRemoteMedia> remote_media;
+    std::shared_ptr<const mssv::audio::NativeRemoteMedia> icy_media;
+    std::unique_ptr<mssv::NativeIcyTransport> icy;
+    mssv::NativeIcyTransport::Round icy_round{};
+    std::optional<Time> icy_launch_deadline;
+    Time icy_retry_at{};
+    unsigned icy_attempt=0;
 #endif
     // The same public identity may be used on separate servers, but never
     // start two profiles with that identity on the same numeric endpoint.
@@ -359,12 +366,22 @@ struct Autoplay {
         if(command_mode){
             if(!modern||!media_root||!remaining.empty()||controller.size()!=28||
                 !catalog::Uid{std::string(controller)}.valid())return false;
+        }else if(source.starts_with("icy ")){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+            if(!modern||!remaining.empty()||std::ranges::any_of(previous,
+                [](const auto& other){return static_cast<bool>(other.icy_media)||static_cast<bool>(other.remote_media);}))return false;
+            auto admitted=mssv::NativeIcyTransport::admit_profile(source);
+            if(!admitted)return false;
+            icy_media=std::make_shared<const mssv::audio::NativeRemoteMedia>(std::move(*admitted));
+#else
+            return false;
+#endif
         }else if(source.starts_with("remote ")){
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
             // Bound retained anonymous audio to one remote profile per
             // daemon lifetime, not just one simultaneous download.
             if(!modern||!remaining.empty()||std::ranges::any_of(previous,
-                [](const auto& other){return static_cast<bool>(other.remote_media);}))return false;
+                [](const auto& other){return static_cast<bool>(other.remote_media)||static_cast<bool>(other.icy_media);}))return false;
             auto admitted=mssv::audio::NativeRemoteMedia::admit_profile(source);
             if(!admitted)return false;
             remote_media=std::make_shared<const mssv::audio::NativeRemoteMedia>(std::move(*admitted));
@@ -439,6 +456,9 @@ struct Autoplay {
     bool finish(Lifecycle& bots,Time now)
     {
         finishing=true;
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+        icy.reset();
+#endif
         if(commands)commands->cancel_playlist();
         const auto stopped=bots.erase(*bot,now);
         if(stopped==Lifecycle::Stop::pending||stopped==Lifecycle::Stop::busy)return true;
@@ -449,6 +469,79 @@ struct Autoplay {
         return true;
     }
 
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+    std::span<pollfd> prepare_icy_poll(Time now,int& wait_ms)
+    {
+        icy_round={};
+        if(!bot||!icy_media||finishing)return {};
+        if(icy){
+            // Decoder stdin backpressure is serviced at most every 20 ms
+            // when no other fd wakes the existing common poll.
+            wait_ms=std::min(wait_ms,20);
+            icy_round=icy->prepare(now,wait_ms);
+        }else if(icy_attempt)wait_ms=std::min(wait_ms,20);
+        return icy_round.poll_fds();
+    }
+
+    bool retry_icy(Lifecycle& bots,Time now,bool retry)
+    {
+        icy.reset();icy_launch_deadline.reset();produced=false;
+        if(!retry||icy_attempt>=3)return finish(bots,now);
+        const auto stopped=bots.stop_media(*bot,now);
+        if(stopped!=Lifecycle::Stop::stopped&&stopped!=Lifecycle::Stop::pending)return false;
+        icy_retry_at=now+std::chrono::seconds{icy_attempt};
+        event("MSSV_NATIVE_ICY_RETRY");
+        return true;
+    }
+
+    bool service_icy(Lifecycle& bots,Lifecycle::Owner& owner,const OwnedReconnectPlan& plan,Time now)
+    {
+        using Transport=mssv::NativeIcyTransport;
+        using Ingress=mssv::NativeIcyIngress;
+        using Start=Lifecycle::Owner::Start;
+        if(!icy){
+            if(now<icy_retry_at||!owner.media_can_start(now))return refresh_channel(owner,plan,now)||finish(bots,now);
+            ++icy_attempt;
+            icy=std::make_unique<Transport>(icy_attempt,now);
+            if(!icy->start(*icy_media))return retry_icy(bots,now,false);
+            icy_launch_deadline=now+std::chrono::seconds{30};
+            return true;
+        }
+        icy->dispatch(icy_round,now);
+        now=Time::clock::now();
+        if(icy->result()==Transport::Result::failed||icy->result()==Transport::Result::retry)
+            return retry_icy(bots,now,icy->result()==Transport::Result::retry);
+        if(icy_launch_deadline&&now>=*icy_launch_deadline)return retry_icy(bots,now,true);
+        const auto token=owner.token();
+        if(!token){
+            if(!owner.media_requested()){
+                const auto interval=icy->ingress().interval();
+                if(interval&&owner.media_can_start(now)){
+                    const auto started=bots.start_icy_media(*bot,now,*icy_launch_deadline,ffmpeg,*interval);
+                    if(started!=Start::pending&&started!=Start::not_ready)return retry_icy(bots,now,false);
+                }
+            }else{
+                const auto started=owner.publish_media(now);
+                if(started!=Start::pending&&started!=Start::started)return retry_icy(bots,now,false);
+                if(started==Start::started)event("MSSV_NATIVE_ICY_PLAYING");
+            }
+            return refresh_channel(owner,plan,now)||finish(bots,now);
+        }
+        const auto outcome=bots.reactor().outcome(*token);
+        if(!outcome||outcome->state==Reactor::State::failed||outcome->state==Reactor::State::idle||
+            outcome->state==Reactor::State::completed)return retry_icy(bots,now,true);
+        auto* player=owner.icy_player(*token);
+        if(!player)return finish(bots,now);
+        const auto drained=icy->ingress().drain(icy_attempt,*player,now);
+        if(drained==Ingress::Drain::failed||drained==Ingress::Drain::stale)return retry_icy(bots,now,true);
+        icy->resume(Time::clock::now());
+        if(!produced&&outcome->player_step.action==mssv::NativePlaybackSession::Action::packet){
+            produced=true;icy_launch_deadline.reset();
+        }
+        return refresh_channel(owner,plan,now)||finish(bots,now);
+    }
+#endif
+
     bool service(Lifecycle& bots,Time now)
     {
         if(!bot)return true;
@@ -457,13 +550,23 @@ struct Autoplay {
         const auto plan=handle?bots.connections().snapshot(*handle,now):std::nullopt;
         if((deadline&&now>=*deadline)||(plan&&plan->phase==ReconnectPhase::stopped))
             return finish(bots,now);
-        if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport)return true;
+        if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+            if(icy)return finish(bots,now);
+#endif
+            return true;
+        }
         if(!connected){
             connected=true;
             if(!commands)event("MSSV_NATIVE_AUTOPLAY_CONNECTED");
         }
         auto& owner=*bots.playback(*bot);
-        if(!owner.guard().permits(plan->epoch))return true;
+        if(!owner.guard().permits(plan->epoch)){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+            if(icy)return finish(bots,now);
+#endif
+            return true;
+        }
         if(!channel_verified){
             channel_verified=true;
             next_probe=now+std::chrono::seconds{12};
@@ -474,6 +577,9 @@ struct Autoplay {
             if(!commands->service({*handle,*plan},now))return false;
             return refresh_channel(owner,*plan,now)||finish(bots,now);
         }
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+        if(icy_media){deadline.reset();return service_icy(bots,owner,*plan,now);}
+#endif
         const auto token=owner.token();
         if(!token){
             using Start=Lifecycle::Owner::Start;
@@ -647,8 +753,15 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
         const auto now=Http::Time::clock::now();
         const auto ns=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
             now.time_since_epoch()).count());
-        const auto round=runtime->poll.wait(runtime->bots.queue(),runtime->bots.reactor(),now,ns,1000,3,
-            runtime->raw,runtime->scratch,control.value,playlists?playlists->fd():-1);
+        int wait_ms=1000;
+        std::span<pollfd> external;
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+        for(auto& profile:active)if(profile.icy_media){
+            external=profile.prepare_icy_poll(now,wait_ms);break;
+        }
+#endif
+        const auto round=runtime->poll.wait(runtime->bots.queue(),runtime->bots.reactor(),now,ns,wait_ms,3,
+            runtime->raw,runtime->scratch,control.value,playlists?playlists->fd():-1,external);
         if(round.error){status=3;break;}
         if(round.polled.control_events){
             signalfd_siginfo signal{};
@@ -673,6 +786,9 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
     }
     runtime->poll.discard_http();
     runtime->http.shutdown();
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+    for(auto& profile:active)profile.icy.reset();
+#endif
     if(!runtime->bots.shutdown())status=3;
     if(!status)
         for(const auto& bot:active)if(bot.bot&&!bot.commands)bot.event("MSSV_NATIVE_AUTOPLAY_CANCELLED");
@@ -694,6 +810,7 @@ int main(int argc,char** argv)
         std::puts("!list delete NAME requests permanent deletion; follow its private confirmation prompt.");
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
         std::puts("One modern autoplay profile may use 'remote HTTPS_URL HOST IPV4' for pinned finite audio (4 MiB, 15 seconds, no redirects).");
+        std::puts("Alternatively use 'icy HTTPS_MP3_URL HOST IPV4' for pinned live ICY with at most three connection attempts.");
 #else
         std::puts("Pinned remote media startup profiles are disabled in this build.");
 #endif

@@ -62,6 +62,13 @@ public:
         human_volume_=level;
         return true;
     }
+    // Borrow only for the current published attachment, on the serialized
+    // owner thread. Never access media during worker startup or cleanup.
+    [[nodiscard]] NativePlaybackSession* icy_player(Token token) noexcept
+    {
+        if(!active_||retiring_media_||!token_||*token_!=token||!guard().permits(epoch_))return nullptr;
+        return &media_;
+    }
     [[nodiscard]] const ChannelPlaybackGuard& guard() const noexcept {return probe_.guard();}
     [[nodiscard]] bool pending() const noexcept {return probe_.pending();}
     [[nodiscard]] PlaybackProbe::Context context(const ConnectionPollItem& item) noexcept

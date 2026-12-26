@@ -68,6 +68,9 @@ public:
         return admit(url,host,ip);
     }
     [[nodiscard]] FfmpegFileFormat format()const noexcept{return format_;}
+    [[nodiscard]] const std::string& url()const noexcept{return url_;}
+    [[nodiscard]] const std::string& host()const noexcept{return host_;}
+    [[nodiscard]] const std::string& ip()const noexcept{return ip_;}
     [[nodiscard]] Prepared prepare(std::stop_token stop,Clock::time_point deadline,
         const Fetch& fetch=NativeWebWrapper::send)const
     {return prepare(url_,stop,deadline,fetch);}

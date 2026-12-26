@@ -1,5 +1,6 @@
 // Licensed under OSL-3.0. Offline ICY ingress and real nonblocking pipe.
 #include "mssv/native_icy_ingress.h"
+#include "mssv/native_icy_transport.h"
 #include <cassert>
 #include <string>
 #include <vector>
@@ -112,4 +113,15 @@ void truncated(){
     close(fds[0]);
 }
 }
-int main(){fragmented();limits();backpressure();truncated();}
+int main(){
+    using Transport=NativeIcyTransport;
+    assert(Transport::admit_profile("icy https://audio.example/live.mp3 audio.example 93.184.216.34"));
+    assert(!Transport::admit_profile("icy https://audio.example/live.ogg audio.example 93.184.216.34"));
+    assert(!Transport::admit_profile("icy https://audio.example/live.mp3 audio.example 127.0.0.1"));
+    const auto now=Transport::Clock::now();
+    Transport inactive(1,now);
+    int wait=1000;auto round=inactive.prepare(now,wait);
+    assert(round.count==0&&round.generation==1&&wait==1000);
+    inactive.dispatch(round,now); // No easy handle; no network access.
+    fragmented();limits();backpressure();truncated();
+}

@@ -95,6 +95,16 @@ public:
         return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},std::move(prepare));
     }
 
+    // The ICY producer owns networking; the decoder worker owns startup.
+    [[nodiscard]] typename Owner::Start start_icy_media(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,unsigned interval)
+    {
+        if(!interval||interval>1024*1024)return Owner::Start::decoder_failed;
+        auto args=audio::ffmpeg_file_pipe_args(audio::FfmpegFileFormat::mp3);
+        if(!args)return Owner::Start::decoder_failed;
+        return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},{},interval);
+    }
+
     [[nodiscard]] bool connect(BotRegistration bot,Time now,const ReconnectLaunch& launch) noexcept
     {
         auto* owner=playback(bot);
@@ -241,7 +251,7 @@ public:
 private:
     [[nodiscard]] typename Owner::Start queue_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,audio::FfmpegArgs args,audio::FfmpegDescriptor input,
-        std::optional<audio::LocalMediaInput> local={},PrepareFile prepare={})
+        std::optional<audio::LocalMediaInput> local={},PrepareFile prepare={},unsigned icy_interval=0)
     {
         using Start=typename Owner::Start;
         auto* owner=playback(bot);
@@ -249,7 +259,7 @@ private:
         if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args))return Start::decoder_failed;
         auto& slot=*slots_[bot.id];
         slot.decoder_start.emplace(DecoderStart{slot.media,std::string(executable),
-            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare)});
+            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare),icy_interval});
         const auto result=owner->request_media_start(queue_,now,&DecoderStart::run,&*slot.decoder_start);
         if(result!=Start::pending)slot.decoder_start.reset();
         return result;
@@ -417,6 +427,7 @@ private:
         Time deadline;
         std::stop_source stop;
         PrepareFile prepare;
+        unsigned icy_interval=0;
 
         static int run(void* context,std::stop_token pool_stop) noexcept
         {
@@ -445,6 +456,7 @@ private:
             for(std::size_t i=0;i<job.args.size();++i)argv[i]=job.args[i].c_str();
             const auto count=static_cast<std::uint32_t>(job.args.size());
             const auto outcome=job.input?job.media.start_file(job.executable.c_str(),argv.data(),count,job.input.get()):
+                job.icy_interval?job.media.start_icy(job.executable.c_str(),argv.data(),count,job.icy_interval):
                 job.media.start(job.executable.c_str(),argv.data(),count);
             if(outcome.status==MSSV_SESSION_STARTED)return 0;
             return outcome.error?outcome.error:EIO;
