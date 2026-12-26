@@ -7,7 +7,7 @@
 
 namespace mssv::ts {
 struct LocalPlaybackRequest {
-    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume};
+    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous};
     struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
     std::uint16_t client;
     Action action;
@@ -34,6 +34,8 @@ struct LocalPlaybackRequest {
     using Action=LocalPlaybackRequest::Action;
     if(value=="!stop")return LocalPlaybackRequest{text->invoker_id,Action::stop,{}};
     if(value=="!pause")return LocalPlaybackRequest{text->invoker_id,Action::pause,{}};
+    if(value=="!next")return LocalPlaybackRequest{text->invoker_id,Action::next,{}};
+    if(value=="!previous")return LocalPlaybackRequest{text->invoker_id,Action::previous,{}};
     if(value=="!play"||value=="!resume")return LocalPlaybackRequest{text->invoker_id,Action::resume,{}};
     if(value=="!add")return LocalPlaybackRequest{text->invoker_id,Action::invalid_file,{}};
     constexpr std::string_view add="!add ";
@@ -175,7 +177,7 @@ public:
             item.plan.phase!=ReconnectPhase::connected)return;
         command_detail::skip_spaces(wire);
         const auto kind=notification_kind(wire.substr(0,wire.find(' ')));
-        if(intent_||launch_||replies_[0]||!queued_.empty()||load_||deletion_){
+        if(intent_||launch_||replies_[0]||!grants_.empty()||load_||deletion_){
             if(client_event_detail::kind(kind))invalidate_clients(wire);
             if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request){
                 const auto& result=*message.response;
@@ -183,10 +185,11 @@ public:
                 if(token==intent_token&&intent_&&!accept_proof(intent_->proof,item,result,intent_token))intent_.reset();
                 if(token==reply_token&&replies_[0]&&!accept_proof(replies_[0]->proof,item,result,reply_token))pop_reply();
                 if(token==playlist_token&&load_&&!accept_proof(load_->proof,item,result,playlist_token))load_->valid=false;
-                if(token==advance_token&&advance_&&!queued_.empty()&&!accept_proof(*advance_,item,result,advance_token)){
-                    // Keep the selected playlist item until owner-side service
-                    // can account for the denial and move its cursor.
-                    queued_.front().valid=false;
+                if(token==advance_token&&advance_&&play_.request()&&
+                    !accept_proof(*advance_,item,result,advance_token)){
+                    // The grant belongs to the selected index, including on
+                    // backwards navigation; never revoke a different item.
+                    if(auto* grant=selected_grant())grant->valid=false;
                 }
             }
         }
@@ -194,7 +197,8 @@ public:
         try{
             if(auto request=parse_local_playback_request(wire,controller_,self)){
                 std::optional<std::uint64_t> attachment;
-                if((request->action==Action::pause||request->action==Action::resume)&&play_.playing()&&!launch_){
+                if((request->action==Action::pause||request->action==Action::resume||
+                    request->action==Action::next||request->action==Action::previous)&&play_.playing()&&!launch_){
                     if(auto* owner=bots_.playback(bot_);owner){
                         if(const auto token=owner->token())attachment=token->generation;
                     }
@@ -281,9 +285,17 @@ private:
         std::string_view text;
         std::uint64_t deletion_token=0;
     };
-    // The NativePlayManager owns playlist items and cursor. This FIFO is
-    // only the matching session grant for each item not yet launched.
+    // One session grant per playlist index, retained until the queue is
+    // cleared. Previous never manufactures authority for a played item.
     struct QueuedGrant {Session session;bool valid=true;};
+
+    [[nodiscard]] QueuedGrant* selected_grant() noexcept
+    {
+        const auto index=queue_.index();
+        if(index<0||grants_.size()!=queue_.current_list().size()||
+            static_cast<std::size_t>(index)>=grants_.size())return nullptr;
+        return &grants_[static_cast<std::size_t>(index)];
+    }
 
     [[nodiscard]] bool service_playback(typename Lifecycle::Owner& owner,const ConnectionPollItem& item,Time now)
     {
@@ -333,7 +345,7 @@ private:
             if(!load_->result)(void)playlists_->cancel(load_->token,playlist_route());
         }
         if(launch_&&invalidated(launch_->session.client))launch_->valid=false;
-        for(auto& grant:queued_)if(grant.valid&&invalidated(grant.session.client))grant.valid=false;
+        for(auto& grant:grants_)if(grant.valid&&invalidated(grant.session.client))grant.valid=false;
         if(replies_[1]&&invalidated(replies_[1]->proof.session.client))replies_[1].reset();
         if(replies_[0]&&invalidated(replies_[0]->proof.session.client))pop_reply();
     }
@@ -447,13 +459,13 @@ private:
 
     void clear_queue() noexcept
     {
-        advance_.reset();queued_.clear();queue_.clear();
+        advance_.reset();grants_.clear();queue_.clear();
     }
 
     [[nodiscard]] bool select_after_failure()
     {
         advance_.reset();
-        if(!queued_.empty()){
+        if(selected_grant()&&static_cast<std::size_t>(queue_.index())+1<grants_.size()){
             const NativeInvokerData actor{catalog::Uid{controller_}};
             if(play_.move(actor,PlaylistMove::next,false)==NativePlayManager::Outcome::accepted)return true;
         }
@@ -586,13 +598,56 @@ private:
         }
     }
 
+    [[nodiscard]] bool navigate(const Intent& intent,Time now)
+    {
+        using State=typename Lifecycle::TransportReactor::State;
+        const auto& session=intent.proof.session;
+        auto* owner=bots_.playback(bot_);
+        const auto token=owner?owner->token():std::nullopt;
+        if(!intent.attachment||!token||token->generation!=*intent.attachment||
+            !play_.playing()||play_.phase()!=NativePlayManager::Phase::idle||launch_||!selected_grant()){
+            enqueue_reply(session,now,"No confirmed track is available for playback control.");
+            return true;
+        }
+        const auto outcome=bots_.reactor().outcome(*token);
+        if(!outcome||(outcome->state!=State::active&&outcome->state!=State::blocked&&outcome->state!=State::paused)){
+            enqueue_reply(session,now,"No confirmed track is available for playback control.");
+            return true;
+        }
+        const bool forward=intent.action==Action::next;
+        const auto index=static_cast<std::size_t>(queue_.index());
+        if((forward&&index+1>=grants_.size())||(!forward&&index==0)){
+            enqueue_reply(session,now,forward?"No next track.":"No previous track.");
+            return true;
+        }
+        const auto target=forward?index+1:index-1;
+        const auto& grant=grants_[target];
+        if(!grant.valid||!current(grant.session,now)){
+            enqueue_reply(session,now,"The selected track is no longer authorized.");
+            return true;
+        }
+        // Stop clears the manager attachment, not the queue. The shared
+        // cleanup worker owns the old decoder and the binding discards
+        // its staged voice. service_queue waits for cleanup and a fresh
+        // proof of the original target grant before starting a new file.
+        advance_.reset();
+        if(!playback_.stop(now))return false;
+        const NativeInvokerData actor{catalog::Uid{controller_}};
+        if(play_.jump(actor,static_cast<std::int32_t>(target))!=NativePlayManager::Outcome::accepted){
+            clear_queue();
+            enqueue_reply(session,now,"Could not select the track.");
+            return play_.stop(true)==NativePlayManager::Outcome::accepted;
+        }
+        return true;
+    }
+
     [[nodiscard]] bool apply(Time now)
     {
         auto intent=std::move(*intent_);intent_.reset();
         const auto& session=intent.proof.session;
         if(intent.action==Action::stop){
             const bool loading=load_&&!load_->editing;
-            const bool playing=play_.playing()||launch_||!queued_.empty()||loading;
+            const bool playing=play_.playing()||launch_||!grants_.empty()||loading;
             if(loading)cancel_playlist();
             if(!playback_.stop(now))return false;
             finish_launch(now,"Playback cancelled.");
@@ -602,6 +657,7 @@ private:
         }
         if(intent.action==Action::pause||intent.action==Action::resume){control_pause(intent,now);return true;}
         if(load_){enqueue_reply(session,now,"A playlist request is pending.");return true;}
+        if(intent.action==Action::next||intent.action==Action::previous)return navigate(intent,now);
         if(intent.action==Action::invalid_list){
             enqueue_reply(session,now,"Invalid playlist name, file, title or index.");
             return true;
@@ -630,12 +686,12 @@ private:
             enqueue_reply(session,now,"The playback queue is full.");return;
         }
         const bool idle=!play_.playing()&&play_.phase()==NativePlayManager::Phase::idle;
-        const auto previous=queued_.size();
-        queued_.insert(queued_.end(),items.size(),QueuedGrant{session,true});
+        const auto previous=grants_.size();
+        grants_.insert(grants_.end(),items.size(),QueuedGrant{session,true});
         const NativeInvokerData actor{catalog::Uid{controller_}};
         const auto result=play_.enqueue(actor,items);
         if(result!=NativePlayManager::Outcome::accepted){
-            queued_.resize(previous);
+            grants_.resize(previous);
             if(idle)clear_queue();
             enqueue_reply(session,now,result==NativePlayManager::Outcome::full?
                 "The playback queue is full.":"Could not queue playback.");
@@ -649,23 +705,24 @@ private:
     {
         const auto* request=play_.request();
         if(!request||!owner.media_can_start(now)||(intent_&&intent_->action==Action::stop))return true;
-        if(queued_.empty()){clear_queue();return playback_.stop(now);}
-        const auto grant=queued_.front();
-        if(!advance_)advance_=Proof{grant.session,now+std::chrono::seconds{15},{},false};
-        if(!grant.valid||!live(*advance_,now)||(!advance_->verified&&!request_proof(*advance_,item,now,advance_token))){
-            queued_.pop_front();
+        auto* grant=selected_grant();
+        if(!grant){clear_queue();return playback_.stop(now);}
+        if(!advance_)advance_=Proof{grant->session,now+std::chrono::seconds{15},{},false};
+        if(!grant->valid||advance_->session!=grant->session||!live(*advance_,now)||
+            (!advance_->verified&&!request_proof(*advance_,item,now,advance_token))){
+            grant->valid=false;
             return select_after_failure();
         }
         if(!advance_->verified)return true;
 
         const auto deadline=advance_->deadline;
-        const auto session=grant.session;
+        const auto session=grant->session;
         const auto ticket=request->ticket;
         auto path=native_utf16_to_utf8(request->item.resource.resource_id);
         auto input=path?audio::LocalMediaFile::parse(*path):std::nullopt;
         NativePlayResource file{};
         file.resource=request->item.resource;file.play_uri=file.resource.resource_id;
-        queued_.pop_front();advance_.reset();
+        advance_.reset();
         launch_=Launch{session,deadline,true};
         if(!input||play_.resolved(ticket,file)!=NativePlayManager::Outcome::accepted)return fail_playback(now);
         using Result=typename NativeTransportPlayback<Lifecycle>::Result;
@@ -690,7 +747,7 @@ private:
     std::optional<PlaylistLoad> load_;
     std::optional<DeleteConfirmation> deletion_;
     std::optional<Launch> launch_;
-    std::deque<QueuedGrant> queued_;
+    std::deque<QueuedGrant> grants_;
     std::optional<Proof> advance_;
     std::array<std::optional<Reply>,2> replies_{};
 };

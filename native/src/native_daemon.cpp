@@ -649,6 +649,7 @@ int main(int argc,char** argv)
         std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--media-dir-fd FD] [--playlist-dir-fd FD | --playlist-write-dir-fd FD] [--autoplay-fd FD]...");
         std::puts("Use 'commands CONTROLLER_UID' as the media source in a modern profile with --media-dir-fd to receive private !play FILE, !add FILE and !stop commands.");
         std::puts("Use !pause to toggle a confirmed track, or !resume / !play to resume without opening another file.");
+        std::puts("Use !next or !previous to select the adjacent authorized track in the current queue; no wrap at its ends.");
         std::puts("Add --playlist-dir-fd to load local lists with !list queue NAME or !list play NAME [INDEX]. INDEX is zero-based.");
         std::puts("Use --playlist-write-dir-fd to edit named lists: !list create NAME [TITLE], !list add NAME FILE, !list name NAME TITLE, !list item move NAME FROM TO, !list item name NAME INDEX TITLE, !list item delete NAME INDEX, !list clear NAME and !list merge DESTINATION SOURCE. Indices are zero-based.");
         std::puts("!list delete NAME requests permanent deletion; follow its private confirmation prompt.");
