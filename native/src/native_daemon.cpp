@@ -651,6 +651,7 @@ int main(int argc,char** argv)
         std::puts("Use !pause to toggle a confirmed track, or !resume / !play to resume without opening another file.");
         std::puts("Use !next or !previous to select the adjacent authorized track in the current queue; no wrap at its ends.");
         std::puts("Use !seek SECONDS (0-600) on a running local track. Decoder restarts on the same connection.");
+        std::puts("Use !volume to query, !volume LEVEL (0-100) to set or !volume +N / !volume -N to adjust a confirmed track. Changes affect newly encoded audio.");
         std::puts("Add --playlist-dir-fd to load local lists with !list queue NAME or !list play NAME [INDEX]. INDEX is zero-based.");
         std::puts("Use --playlist-write-dir-fd to edit named lists: !list create NAME [TITLE], !list add NAME FILE, !list name NAME TITLE, !list item move NAME FROM TO, !list item name NAME INDEX TITLE, !list item delete NAME INDEX, !list clear NAME and !list merge DESTINATION SOURCE. Indices are zero-based.");
         std::puts("!list delete NAME requests permanent deletion; follow its private confirmation prompt.");

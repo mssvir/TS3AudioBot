@@ -49,6 +49,19 @@ public:
         epoch_=p->epoch;attempt_=p->transport->attempt;active_=true;return true;
     }
     [[nodiscard]] std::optional<Token> token() const noexcept {return token_;}
+    // Only the published attachment owns the PCM pipeline on this thread.
+    // The decoder startup/cleanup worker must never race a gain change.
+    [[nodiscard]] std::optional<unsigned> human_volume(Token token) const noexcept
+    {
+        if(!active_||retiring_media_||!token_||*token_!=token||!guard().permits(epoch_))return {};
+        return human_volume_;
+    }
+    [[nodiscard]] bool set_human_volume(Token token,unsigned level) noexcept
+    {
+        if(level>100||!human_volume(token)||!media_.set_human_volume(static_cast<float>(level)))return false;
+        human_volume_=level;
+        return true;
+    }
     [[nodiscard]] const ChannelPlaybackGuard& guard() const noexcept {return probe_.guard();}
     [[nodiscard]] bool pending() const noexcept {return probe_.pending();}
     [[nodiscard]] PlaybackProbe::Context context(const ConnectionPollItem& item) noexcept
@@ -209,6 +222,8 @@ private:
     std::optional<Token> token_;
     std::uint64_t epoch_=0,attempt_=0,media_serial_=0;
     StartState start_state_=StartState::idle;
+    // The underlying pipeline preserves gain across stop/discontinuity.
+    unsigned human_volume_=100;
     bool active_=false,cleanup_pending_=false,retiring_media_=false;
 };
 } // namespace mssv::ts

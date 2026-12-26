@@ -140,6 +140,15 @@ struct PlaybackPortFixture{
         bool media_can_start(Time)const{return !request&&!cleaning;}
         std::uint64_t generation=6;
         std::uint64_t position_ns=0;
+        unsigned level=100,volume_changes=0;
+        bool reject_volume=false;
+        std::optional<unsigned> human_volume(Token token)const{
+            return attached&&attached->generation==token.generation?std::optional(level):std::nullopt;
+        }
+        bool set_human_volume(Token token,unsigned value){
+            if(!human_volume(token)||value>100||reject_volume)return false;
+            level=value;++volume_changes;return true;
+        }
         Start publish_media(Time,std::uint64_t position=0){position_ns=position;attached=Token{++generation};return Start::started;}
         std::optional<Token> token()const{return attached;}
         std::uint64_t media_request_id()const{return request;}
@@ -799,8 +808,29 @@ void local_seek(){
     };
     const auto flush=[&]{respond(3);respond(4);};
     using State=LocalCommandPortFixture::TransportReactor::State;
+    send("!volume");respond(2);flush();
+    assert(port.owner.volume_changes==0&&port.connection_port.replies.back()=="No confirmed track is available for playback control.");
     send(R"(!play\sone.wav)");respond(2);
     port.audio_port.packets=1;service();flush();
+    send("!volume");respond(2);flush();
+    assert(port.connection_port.replies.back()=="Current volume: 100%.");
+    send(R"(!volume\s50)");respond(2);flush();
+    assert(port.owner.level==50&&port.owner.volume_changes==1&&port.connection_port.replies.back()=="Volume set to 50%.");
+    send(R"(!volume\s+20)");respond(2);flush();
+    send(R"(!volume\s-10)");respond(2);flush();
+    assert(port.owner.level==60&&port.owner.volume_changes==3);
+    for(auto invalid:{R"(!volume\s101)",R"(!volume\s1.5)",R"(!volume\s+)",R"(!volume\s60\s0)",R"(!volume\s+50)",R"(!volume\s-61)"}){
+        send(invalid);respond(2);flush();assert(port.owner.level==60&&port.owner.volume_changes==3);
+    }
+    send(R"(!volume\s0)");respond(2,"clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    assert(port.owner.level==60&&!port.connection_port.tracking);
+    send(R"(!volume\s0)");port.owner.attached->generation=99;
+    respond(2);flush();assert(port.owner.level==60);
+    port.owner.attached->generation=7;
+    port.owner.reject_volume=true;
+    send(R"(!volume\s0)");respond(2);flush();
+    assert(port.owner.level==60&&port.connection_port.replies.back()=="Could not change volume.");
+    port.owner.reject_volume=false;
     send(R"(!add\stwo.ogg)");respond(2);flush();
     for(auto invalid:{R"(!seek\s601)",R"(!seek\s-1)",R"(!seek\s42\sanything)"}){
         send(invalid);respond(2);flush();assert(port.stopped==0);
@@ -808,6 +838,11 @@ void local_seek(){
     send(R"(!seek\s42)");respond(2,"clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
     assert(port.stopped==0&&!port.connection_port.tracking);
     send("!pause");respond(2);flush();
+    send(R"(!volume\s0)");respond(2);flush();
+    assert(port.owner.level==0&&port.audio_port.state==State::paused&&port.files_started.size()==1);
+    send("!volume");respond(2);flush();assert(port.connection_port.replies.back()=="Current volume: 0%.");
+    send(R"(!volume\s+40)");respond(2);flush();
+    assert(port.owner.level==40&&port.audio_port.state==State::paused&&port.stopped==0);
     send(R"(!seek\s42)");respond(2);flush();assert(port.stopped==0);
     send("!resume");respond(2);flush();
     port.hold_cleanup=true;
@@ -817,14 +852,16 @@ void local_seek(){
     port.hold_cleanup=false;port.owner.cleaning=false;port.audio_port.packets=0;service();
     respond(5);
     assert(port.files_started.size()==2&&port.files_started.back()=="one.wav"&&port.offsets.back()==42000);
-    service();assert(port.owner.position_ns==42'000'000'000ull);
+    service();assert(port.owner.position_ns==42'000'000'000ull&&port.owner.level==40);
     port.audio_port.packets=1;service();flush();
     port.audio_port.state=State::completed;service();
     port.audio_port.state=State::active;port.audio_port.packets=0;respond(5);
     assert(port.files_started.size()==3&&port.files_started.back()=="two.ogg"&&port.offsets.back()==0);
-    service();assert(port.owner.position_ns==0);
+    service();assert(port.owner.position_ns==0&&port.owner.level==40);
     port.audio_port.packets=1;service();flush();
+    send("!volume");respond(2);flush();assert(port.connection_port.replies.back()=="Current volume: 40%.");
     send("!stop");respond(2);flush();
+    send(R"(!volume\s70)");respond(2);flush();assert(port.owner.level==40);
 }
 
 }

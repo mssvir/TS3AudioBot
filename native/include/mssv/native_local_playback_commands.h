@@ -7,13 +7,15 @@
 
 namespace mssv::ts {
 struct LocalPlaybackRequest {
-    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek};
+    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek,volume,invalid_volume};
     struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
     std::uint16_t client;
     Action action;
     std::optional<audio::LocalMediaFile> file;
     std::optional<Selection> playlist{};
     std::int64_t offset_ms=0;
+    std::optional<int> volume{};
+    bool relative_volume=false;
 };
 
 // The caller passes only authenticated application messages. This checks
@@ -45,6 +47,21 @@ struct LocalPlaybackRequest {
         if(!seconds||*seconds>static_cast<std::uint64_t>(audio::local_seek_max_ms/1000))
             return LocalPlaybackRequest{text->invoker_id,Action::invalid_seek,{}};
         return LocalPlaybackRequest{text->invoker_id,Action::seek,{},{},static_cast<std::int64_t>(*seconds)*1000};
+    }
+    if(value=="!volume")return LocalPlaybackRequest{text->invoker_id,Action::volume,{}};
+    if(value.starts_with("!volume ")){
+        auto number=value.substr(8);
+        const bool relative=!number.empty()&&(number.front()=='+'||number.front()=='-');
+        const bool negative=relative&&number.front()=='-';
+        if(relative)number.remove_prefix(1);
+        const auto level=client_event_detail::decimal<unsigned>(number);
+        if(!level||*level>100||number.empty()||
+            !std::ranges::all_of(number,[](char c){return c>='0'&&c<='9';}))
+            return LocalPlaybackRequest{text->invoker_id,Action::invalid_volume,{}};
+        LocalPlaybackRequest request{text->invoker_id,Action::volume,{}};
+        request.volume=negative?-static_cast<int>(*level):static_cast<int>(*level);
+        request.relative_volume=relative;
+        return request;
     }
     constexpr std::string_view add="!add ";
     const auto prefix=value.starts_with(play)?play:value.starts_with(add)?add:std::string_view{};
@@ -207,14 +224,15 @@ public:
                 std::optional<std::uint64_t> attachment;
                 if((request->action==Action::pause||request->action==Action::resume||
                     request->action==Action::next||request->action==Action::previous||
-                    request->action==Action::seek)&&play_.playing()&&!launch_){
+                    request->action==Action::seek||request->action==Action::volume)&&play_.playing()&&!launch_){
                     if(auto* owner=bots_.playback(bot_);owner){
                         if(const auto token=owner->token())attachment=token->generation;
                     }
                 }
                 intent_.emplace(Intent{request->action,std::move(request->file),std::move(request->playlist),
                     {{item.handle,item.plan.epoch,item.plan.transport->attempt,request->client},
-                    Time::clock::now()+std::chrono::seconds{15},{},false},attachment,request->offset_ms});
+                    Time::clock::now()+std::chrono::seconds{15},{},false},attachment,request->offset_ms,
+                    request->volume,request->relative_volume});
             }
         }catch(...){intent_.reset();}
     }
@@ -266,6 +284,8 @@ private:
         Proof proof;
         std::optional<std::uint64_t> attachment{};
         std::int64_t offset_ms=0;
+        std::optional<int> volume{};
+        bool relative_volume=false;
     };
     struct Seek {
         NativePlayManager::Ticket ticket;
@@ -301,6 +321,7 @@ private:
         Proof proof;
         std::string_view text;
         std::uint64_t deletion_token=0;
+        std::optional<unsigned> volume{};
     };
     // One session grant per playlist index, retained until the queue is
     // cleared. Previous never manufactures authority for a played item.
@@ -420,11 +441,12 @@ private:
         return response.status==TrackedSendStatus::busy||response.status==TrackedSendStatus::not_ready;
     }
 
-    void enqueue_reply(const Session& session,Time now,std::string_view text,std::uint64_t deletion_token=0) noexcept
+    void enqueue_reply(const Session& session,Time now,std::string_view text,std::uint64_t deletion_token=0,
+        std::optional<unsigned> volume={}) noexcept
     {
         if(!current(session,now))return;
         for(auto& slot:replies_)if(!slot){
-            slot.emplace(Reply{{session,now+std::chrono::seconds{8},{},false},text,deletion_token});
+            slot.emplace(Reply{{session,now+std::chrono::seconds{8},{},false},text,deletion_token,volume});
             return;
         }
     }
@@ -451,6 +473,9 @@ private:
         if(reply.deletion_token){
             prompt="Confirm permanent playlist deletion: !list delete "+deletion_->id+
                 " confirm "+std::to_string(deletion_->token);
+            text=prompt;
+        }else if(reply.volume){
+            prompt=std::string(reply.text)+std::to_string(*reply.volume)+"%.";
             text=prompt;
         }
         std::array<char,5> digits{};
@@ -616,6 +641,32 @@ private:
         }
     }
 
+    void control_volume(const Intent& intent,Time now)
+    {
+        using State=typename Lifecycle::TransportReactor::State;
+        const auto& session=intent.proof.session;
+        auto* owner=bots_.playback(bot_);
+        const auto token=owner?owner->token():std::nullopt;
+        if(!intent.attachment||!token||token->generation!=*intent.attachment||
+            !play_.playing()||play_.phase()!=NativePlayManager::Phase::idle||launch_){
+            enqueue_reply(session,now,"No confirmed track is available for playback control.");
+            return;
+        }
+        const auto outcome=bots_.reactor().outcome(*token);
+        const auto current_level=owner->human_volume(*token);
+        if(!current_level||!outcome||(outcome->state!=State::active&&outcome->state!=State::blocked&&outcome->state!=State::paused)){
+            enqueue_reply(session,now,"No confirmed track is available for playback control.");
+            return;
+        }
+        if(!intent.volume){enqueue_reply(session,now,"Current volume: ",0,*current_level);return;}
+        const auto next=intent.relative_volume?static_cast<int>(*current_level)+*intent.volume:*intent.volume;
+        if(next<0||next>100){enqueue_reply(session,now,"Volume must be between 0 and 100.");return;}
+        if(next!=static_cast<int>(*current_level)&&!owner->set_human_volume(*token,static_cast<unsigned>(next))){
+            enqueue_reply(session,now,"Could not change volume.");return;
+        }
+        enqueue_reply(session,now,"Volume set to ",0,static_cast<unsigned>(next));
+    }
+
     [[nodiscard]] bool navigate(const Intent& intent,Time now)
     {
         using State=typename Lifecycle::TransportReactor::State;
@@ -680,6 +731,8 @@ private:
             return true;
         }
         if(intent.action==Action::pause||intent.action==Action::resume){control_pause(intent,now);return true;}
+        if(intent.action==Action::invalid_volume){enqueue_reply(session,now,"Choose a whole volume level or +/- change from 0 to 100.");return true;}
+        if(intent.action==Action::volume){control_volume(intent,now);return true;}
         if(load_){enqueue_reply(session,now,"A playlist request is pending.");return true;}
         if(intent.action==Action::invalid_seek){
             enqueue_reply(session,now,"Choose a seek position from 0 to 600 whole seconds.");return true;
