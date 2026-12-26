@@ -52,9 +52,9 @@ std::shared_ptr<const NativeResourceResolver> resolver(Fixture& f){
     };
     assert(r->add(std::move(p)));r->seal();return r;
 }
-Jobs::Result take(Jobs& jobs){
-    auto end=Jobs::Clock::now()+3s;
-    while(Jobs::Clock::now()<end){
+template<class Worker>typename Worker::Result take(Worker& jobs){
+    auto end=Worker::Clock::now()+3s;
+    while(Worker::Clock::now()<end){
         assert(jobs.drain_wake());
         if(auto r=jobs.take())return std::move(*r);
         pollfd fd{jobs.fd(),POLLIN,0};(void)poll(&fd,1,20);
@@ -378,6 +378,22 @@ void local_command_admission(){
 void local_queue_continuation(){
     Directory dir;
     auto root=audio::LocalMediaRoot::adopt(dir.fd);assert(root);
+    auto store=std::make_shared<NativePlaylistStore>(dir.fd);assert(store->ready());
+    NativePlaylist preset;
+    assert(preset.add({{u"named-first.wav",{},u"local",{}},{}})==PlaylistEdit::ok);
+    NativeAudioResource second{u"named-second.ogg",u"Second",u"media",{}};
+    assert(second.add(u"aux",u"ignored"));
+    assert(preset.add({std::move(second),{}})==PlaylistEdit::ok);
+    assert(store->import(*store->revision(),"preset",preset)==NativeConfigIo::ok);
+    NativePlaylist alternate;
+    assert(alternate.add({{u"skipped.wav",{},u"local",{}},{}})==PlaylistEdit::ok);
+    assert(alternate.add({{u"replacement.ogg",{},u"local",{}},{}})==PlaylistEdit::ok);
+    assert(store->import(*store->revision(),"alternate",alternate)==NativeConfigIo::ok);
+    auto unsafe=preset;
+    assert(unsafe.add({{u"https://example.invalid/remote.ogg",{},u"media",{}},{}})==PlaylistEdit::ok);
+    assert(store->import(*store->revision(),"unsafe",unsafe)==NativeConfigIo::ok);
+    const auto reader=ts::make_local_playlist_resolver(store);assert(reader);
+    ts::LocalPlaylistJobs lists(reader,[](void*,NativePlayResource&&) noexcept {return false;});
     LocalCommandPortFixture port;
     auto& plan=port.connection_port.plan;
     plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();
@@ -385,7 +401,7 @@ void local_queue_continuation(){
     constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     constexpr std::string_view row="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     const ts::ConnectionPollHandle handle{0,1};
-    ts::NativeLocalPlaybackCommands controller(port,ts::BotRegistration{0,1},std::string(uid),42,root,"/trusted/ffmpeg");
+    ts::NativeLocalPlaybackCommands controller(port,ts::BotRegistration{0,1},std::string(uid),42,root,"/trusted/ffmpeg",&lists);
     const auto service=[&]{assert(controller.service({handle,plan},Jobs::Clock::now()));};
     const auto observe=[&](std::string_view wire){
         const ts::CommandSessionMessage message{ts::SessionGateOutput::application,wire.size(),{}};
@@ -396,17 +412,20 @@ void local_queue_continuation(){
         wire+=uid;wire+=" msg=";wire+=command;
         observe(wire);service();
     };
-    const auto respond=[&](std::uint64_t token){
+    const auto respond=[&](std::uint64_t token,std::string_view body={}){
         assert(port.connection_port.tracking&&port.connection_port.tracking->token==token);
         const auto request=*port.connection_port.tracking;
         port.connection_port.tracking.reset();
-        const ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},row};
+        const ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},body.empty()?row:body};
         const ts::CommandSessionMessage message{ts::SessionGateOutput::application,0,response};
         controller.observe({handle,plan},ts::Type::command,7,message,"error id=0 msg=ok");
         service();
     };
     const auto flush_reply=[&]{respond(3);respond(4);};
     using State=LocalCommandPortFixture::TransportReactor::State;
+
+    send(R"(!list\squeue\s../preset)");respond(2);flush_reply();
+    assert(port.files_started.empty()&&!lists.take());
 
     send(R"(!play\sone.wav)");respond(2);
     assert(port.files_started==std::vector<std::string>{"one.wav"});
@@ -444,6 +463,48 @@ void local_queue_continuation(){
     send("!stop");respond(2);flush_reply();
     service();
     assert(port.stopped==3&&port.files_started.size()==3&&!port.connection_port.tracking);
+
+    send(R"(!play\sintro.wav)");respond(2);
+    port.audio_port.packets=1;service();flush_reply();
+    send(R"(!list\squeue\spreset)");respond(2);
+    auto loaded=take(lists);
+    assert(loaded.ok()&&loaded.playlist->size()==2&&loaded.playlist->at(1).resource.audio_type==u"local"&&
+        !loaded.playlist->at(1).resource.additional);
+    controller.accept_playlist(std::move(loaded));service();
+    assert(port.files_started.size()==4&&port.files_started.back()=="intro.wav");
+    respond(6);flush_reply();
+    assert(port.stopped==3&&port.connection_port.replies.back()=="Playlist queued.");
+
+    port.audio_port.state=State::completed;service();
+    port.audio_port.state=State::active;port.audio_port.packets=0;respond(5);
+    assert(port.files_started.size()==5&&port.files_started.back()=="named-first.wav");
+    port.audio_port.packets=1;service();flush_reply();
+
+    send(R"(!list\splay\sunsafe)");respond(2);
+    loaded=take(lists);assert(!loaded.ok()&&loaded.error==NativeResolveError::rejected&&!loaded.playlist);
+    controller.accept_playlist(std::move(loaded));service();flush_reply();
+    assert(port.files_started.size()==5&&port.stopped==4&&port.owner.attached);
+
+    send(R"(!list\splay\salternate\s1)");respond(2);
+    controller.accept_playlist(take(lists));service();
+    assert(port.files_started.size()==5&&port.owner.attached);
+    port.hold_cleanup=true;
+    respond(6);
+    assert(port.stopped==5&&port.owner.cleaning&&!port.owner.attached&&port.files_started.size()==5);
+    port.owner.cleaning=false;port.hold_cleanup=false;port.audio_port.packets=0;service();
+    assert(port.files_started.size()==6&&port.files_started.back()=="replacement.ogg");
+    port.audio_port.packets=1;service();flush_reply();
+
+    send(R"(!list\squeue\spreset)");respond(2);
+    controller.accept_playlist(take(lists));service();
+    respond(6,"clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    assert(port.files_started.size()==6&&!port.connection_port.tracking);
+
+    send(R"(!list\squeue\spreset)");respond(2);
+    auto late=take(lists);assert(late.ok());
+    send("!stop");respond(2);flush_reply();
+    controller.accept_playlist(std::move(late));service();
+    assert(port.stopped==6&&port.files_started.size()==6&&!port.connection_port.tracking);
 }
 
 }
