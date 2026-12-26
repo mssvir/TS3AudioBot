@@ -7,8 +7,8 @@
 
 namespace mssv::ts {
 struct LocalPlaybackRequest {
-    enum class Action {play,add,stop,invalid_file,list_play,list_queue,invalid_list};
-    struct Selection {std::string id;std::size_t index=0;};
+    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list};
+    struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
     std::uint16_t client;
     Action action;
     std::optional<audio::LocalMediaFile> file;
@@ -27,7 +27,7 @@ struct LocalPlaybackRequest {
     const auto uid_size=unescape_command_value(*text->invoker_uid,uid);
     if(uid_size!=uid.size()||std::string_view(uid.data(),uid.size())!=controller)return {};
     constexpr std::string_view play="!play ";
-    std::array<char,play.size()+audio::LocalMediaFile::max_path> command{};
+    std::array<char,16+64+1+audio::LocalMediaFile::max_path> command{};
     const auto size=unescape_command_value(text->message,command);
     if(!size)return {};
     const std::string_view value(command.data(),*size);
@@ -41,30 +41,69 @@ struct LocalPlaybackRequest {
         const auto action=prefix==play?Action::play:Action::add;
         return LocalPlaybackRequest{text->invoker_id,file?action:Action::invalid_file,std::move(file)};
     }
-    constexpr std::string_view list_play="!list play ",list_queue="!list queue ";
     const LocalPlaybackRequest invalid{text->invoker_id,Action::invalid_list,{}};
-    if(value=="!list play"||value=="!list queue")return invalid;
-    const bool replacing=value.starts_with(list_play);
-    if(!replacing&&!value.starts_with(list_queue))return {};
-    const auto args=value.substr(replacing?list_play.size():list_queue.size());
+    using Storage=LocalPlaylistJobs::Action;
+    struct Syntax {std::string_view prefix;Action action;Storage storage;};
+    constexpr Syntax syntax[]{
+        {"!list play",Action::list_play,Storage::read},{"!list queue",Action::list_queue,Storage::read},
+        {"!list create",Action::list_edit,Storage::create},{"!list add",Action::list_edit,Storage::append},
+        {"!list name",Action::list_edit,Storage::title},{"!list item move",Action::list_edit,Storage::move}};
+    const auto* matched=std::ranges::find_if(syntax,[value](const Syntax& entry){
+        return value.starts_with(entry.prefix)&&(value.size()==entry.prefix.size()||value[entry.prefix.size()]==' ');
+    });
+    if(matched==std::end(syntax))return {};
+    if(value.size()==matched->prefix.size())return invalid;
+    const auto args=value.substr(matched->prefix.size()+1);
     const auto space=args.find(' ');
     const auto id=args.substr(0,space);
-    if(!native_config_io_detail::name_ok(id)||(!replacing&&space!=args.npos))return invalid;
+    const auto tail=space==args.npos?std::string_view{}:args.substr(space+1);
+    if(!native_config_io_detail::name_ok(id)||(space!=args.npos&&tail.empty()))return invalid;
+
+    LocalPlaylistJobs::Operation operation{matched->storage,std::string(id)};
     std::size_t index=0;
-    if(space!=args.npos){
-        const auto parsed=client_event_detail::decimal<std::size_t>(args.substr(space+1));
-        if(!parsed||*parsed>=NativePlaylist::max_songs)return invalid;
-        index=*parsed;
+    const auto position=[](std::string_view token)->std::optional<std::size_t>{
+        const auto parsed=client_event_detail::decimal<std::size_t>(token);
+        return parsed&&*parsed<NativePlaylist::max_songs?parsed:std::nullopt;
+    };
+    switch(operation.action){
+    case Storage::read:
+        if(!tail.empty()){
+            const auto parsed=position(tail);
+            if(matched->action!=Action::list_play||!parsed)return invalid;
+            index=*parsed;
+        }
+        break;
+    case Storage::create:
+    case Storage::title:{
+        if(operation.action==Storage::title&&tail.empty())return invalid;
+        const auto title=native_utf8_to_utf16(tail.empty()?id:tail);
+        if(!title||title->size()>NativePlaylist::max_title||
+            std::ranges::any_of(*title,[](char16_t c){return c<32||c==127;}))return invalid;
+        operation.title=*title;
+        break;
     }
-    return LocalPlaybackRequest{text->invoker_id,replacing?Action::list_play:Action::list_queue,{},
-        LocalPlaybackRequest::Selection{std::string(id),index}};
+    case Storage::append:
+        operation.file=audio::LocalMediaFile::parse(tail);
+        if(!operation.file)return invalid;
+        break;
+    case Storage::move:{
+        const auto split=tail.find(' ');
+        if(split==tail.npos)return invalid;
+        const auto from=position(tail.substr(0,split)),to=position(tail.substr(split+1));
+        if(!from||!to)return invalid;
+        operation.from=*from;operation.to=*to;
+        break;
+    }
+    }
+    return LocalPlaybackRequest{text->invoker_id,matched->action,{},
+        LocalPlaybackRequest::Selection{std::move(operation),index}};
 }
 
 template<class Lifecycle>
 class NativeLocalPlaybackCommands {
 public:
     using Time=typename Lifecycle::Time;
-    // The optional service-wide reader outlives its registered controllers.
+    // The optional service-wide playlist worker outlives its controllers.
     NativeLocalPlaybackCommands(Lifecycle& bots,BotRegistration bot,std::string controller,std::uint64_t channel,
         std::shared_ptr<const audio::LocalMediaRoot> root,std::string executable,LocalPlaylistJobs* playlists=nullptr)
         :bots_(bots),bot_(bot),controller_(std::move(controller)),channel_(channel),root_(std::move(root)),
@@ -166,6 +205,7 @@ private:
         Proof proof;
         std::size_t index;
         bool replace;
+        bool editing;
         bool valid=true;
         std::optional<LocalPlaylistJobs::Result> result{};
     };
@@ -224,7 +264,10 @@ private:
                 [client](const auto& event){return event.client_id==client;});
         };
         if(intent_&&invalidated(intent_->proof.session.client))intent_.reset();
-        if(load_&&invalidated(load_->proof.session.client))load_->valid=false;
+        if(load_&&invalidated(load_->proof.session.client)){
+            load_->valid=false;
+            if(!load_->result)(void)playlists_->cancel(load_->token,playlist_route());
+        }
         if(launch_&&invalidated(launch_->session.client))launch_->valid=false;
         for(auto& grant:queued_)if(grant.valid&&invalidated(grant.session.client))grant.valid=false;
         if(replies_[1]&&invalidated(replies_[1]->proof.session.client))replies_[1].reset();
@@ -347,30 +390,46 @@ private:
 
     [[nodiscard]] std::uint64_t playlist_route() const noexcept {return static_cast<std::uint64_t>(bot_.id)+1;}
 
-    void begin_playlist(const Intent& intent,Time now)
+    void begin_playlist(Intent& intent,Time now)
     {
         const auto& session=intent.proof.session;
         if(!playlists_){enqueue_reply(session,now,"Named playlists are not configured.");return;}
-        const auto id=native_utf8_to_utf16(intent.playlist->id);
-        if(!id)return;
-        LocalPlaylistJobs::Request job;
-        job.route=playlist_route();
-        job.kind=LocalPlaylistJobs::Kind::playlist;
-        job.link=*id;
-        job.type.emplace(local_playlist_resolver);
-        job.admit=[name=*id](std::u16string_view candidate){return candidate==name;};
-        job.deadline=intent.proof.deadline;
-        const auto token=playlists_->submit(std::move(job));
-        if(!token){enqueue_reply(session,now,"Could not schedule playlist loading.");return;}
+        const bool editing=intent.action==Action::list_edit;
+        if(editing&&!playlists_->writable()){enqueue_reply(session,now,"Named playlist editing is disabled.");return;}
+        const auto token=playlists_->submit({playlist_route(),std::move(intent.playlist->operation),intent.proof.deadline});
+        if(!token){enqueue_reply(session,now,"Could not schedule the playlist request.");return;}
         load_.emplace(PlaylistLoad{*token,{session,intent.proof.deadline,{},false},
-            intent.playlist->index,intent.action==Action::list_play});
+            intent.playlist->index,intent.action==Action::list_play,editing});
+    }
+
+    [[nodiscard]] static std::string_view edit_reply(const LocalPlaylistJobs::Result& result) noexcept
+    {
+        switch(result.status){
+        case NativeConfigIo::ok:return "Playlist saved.";
+        case NativeConfigIo::exists:return "Playlist already exists.";
+        case NativeConfigIo::missing:return "Playlist not found.";
+        case NativeConfigIo::uncertain:return "Playlist save could not be confirmed. Check it before retrying.";
+        default:return "Could not save the playlist.";
+        }
     }
 
     [[nodiscard]] bool service_playlist(const ConnectionPollItem& item,Time now)
     {
         if(!load_)return true;
-        if(!load_->valid||!live(load_->proof,now)){cancel_playlist();return true;}
-        if(!load_->result||(intent_&&intent_->action==Action::stop))return true;
+        if(!load_->valid||!current(load_->proof.session,now)){cancel_playlist();return true;}
+        if(load_->editing&&load_->result){
+            if(!load_->result->cancelled)enqueue_reply(load_->proof.session,now,edit_reply(*load_->result));
+            load_.reset();return true;
+        }
+        if(now>=load_->proof.deadline){
+            // A write that claimed publication must report the storage
+            // result even when the final directory sync crosses the deadline.
+            if(!load_->editing)cancel_playlist();
+            else if(playlists_->cancel(load_->token,playlist_route()))load_.reset();
+            return true;
+        }
+        if(!load_->result)return true;
+        if(intent_&&intent_->action==Action::stop)return true;
         if(!load_->result->ok()||!load_->result->playlist){
             enqueue_reply(load_->proof.session,now,"Could not load a local playlist.");
             load_.reset();return true;
@@ -399,17 +458,18 @@ private:
         auto intent=std::move(*intent_);intent_.reset();
         const auto& session=intent.proof.session;
         if(intent.action==Action::stop){
-            const bool playing=play_.playing()||launch_||!queued_.empty()||load_;
-            cancel_playlist();
+            const bool loading=load_&&!load_->editing;
+            const bool playing=play_.playing()||launch_||!queued_.empty()||loading;
+            if(loading)cancel_playlist();
             if(!playback_.stop(now))return false;
             finish_launch(now,"Playback cancelled.");
             clear_queue();
             enqueue_reply(session,now,playing?"Playback stopped.":"No playback is active.");
             return true;
         }
-        if(load_){enqueue_reply(session,now,"A playlist is loading.");return true;}
+        if(load_){enqueue_reply(session,now,"A playlist request is pending.");return true;}
         if(intent.action==Action::invalid_list){
-            enqueue_reply(session,now,"Use !list queue NAME or !list play NAME with an optional zero-based index.");
+            enqueue_reply(session,now,"Invalid playlist name, file, title or index.");
             return true;
         }
         if(intent.playlist){begin_playlist(intent,now);return true;}

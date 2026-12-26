@@ -392,8 +392,7 @@ void local_queue_continuation(){
     auto unsafe=preset;
     assert(unsafe.add({{u"https://example.invalid/remote.ogg",{},u"media",{}},{}})==PlaylistEdit::ok);
     assert(store->import(*store->revision(),"unsafe",unsafe)==NativeConfigIo::ok);
-    const auto reader=ts::make_local_playlist_resolver(store);assert(reader);
-    ts::LocalPlaylistJobs lists(reader,[](void*,NativePlayResource&&) noexcept {return false;});
+    ts::LocalPlaylistJobs lists(store,true);assert(lists.ready());
     LocalCommandPortFixture port;
     auto& plan=port.connection_port.plan;
     plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();
@@ -481,7 +480,7 @@ void local_queue_continuation(){
     port.audio_port.packets=1;service();flush_reply();
 
     send(R"(!list\splay\sunsafe)");respond(2);
-    loaded=take(lists);assert(!loaded.ok()&&loaded.error==NativeResolveError::rejected&&!loaded.playlist);
+    loaded=take(lists);assert(!loaded.ok()&&loaded.status==NativeConfigIo::invalid&&!loaded.playlist);
     controller.accept_playlist(std::move(loaded));service();flush_reply();
     assert(port.files_started.size()==5&&port.stopped==4&&port.owner.attached);
 
@@ -505,6 +504,53 @@ void local_queue_continuation(){
     send("!stop");respond(2);flush_reply();
     controller.accept_playlist(std::move(late));service();
     assert(port.stopped==6&&port.files_started.size()==6&&!port.connection_port.tracking);
+
+    const auto mutate=[&](std::string_view command,NativeConfigIo expected=NativeConfigIo::ok){
+        send(command);respond(2);
+        auto result=take(lists);
+        assert(result.status==expected&&!result.cancelled&&!result.playlist);
+        controller.accept_playlist(std::move(result));service();flush_reply();
+    };
+    mutate(R"(!list\screate\sworking\sFirst\sTitle)");
+    mutate(R"(!list\sadd\sworking\sone.wav)");
+    mutate(R"(!list\sadd\sworking\stwo.ogg)");
+    mutate(R"(!list\sname\sworking\sFinal\sTitle)");
+    mutate(R"(!list\sitem\smove\sworking\s1\s0)");
+    assert(port.connection_port.replies.back()=="Playlist saved.");
+    mutate(R"(!list\screate\sworking)",NativeConfigIo::exists);
+    assert(port.connection_port.replies.back()=="Playlist already exists.");
+    send(R"(!list\sadd\sworking\s../outside.wav)");respond(2);flush_reply();
+    assert(!lists.take()&&port.files_started.size()==6);
+
+    lists.shutdown();
+    const auto saved=store->read("working");
+    assert(saved.list&&saved.list->title()==u"Final Title"&&saved.list->size()==2&&
+        saved.list->at(0).resource.resource_id==u"two.ogg"&&saved.list->at(1).resource.resource_id==u"one.wav");
+    const auto revision=store->revision();
+    bool publication_checked=false;
+    assert(store->edit("working",[](auto& list){list.set_title(u"Unpublished");return NativeConfigIo::ok;},[&]{
+        publication_checked=true;return false;
+    })==NativeConfigIo::invalid);
+    const auto unchanged=store->read("working");
+    assert(publication_checked&&store->revision()==revision&&unchanged.list&&unchanged.list->title()==u"Final Title");
+    struct stat staged{};
+    assert(fstatat(dir.fd,".working.native-next",&staged,AT_SYMLINK_NOFOLLOW)!=0&&errno==ENOENT);
+
+    using Storage=ts::LocalPlaylistJobs::Action;
+    ts::LocalPlaylistJobs read_only(store);assert(read_only.ready()&&!read_only.writable());
+    assert(!read_only.submit({1,{Storage::create,"blocked"},Jobs::Clock::now()+3s}));
+    assert(read_only.submit({1,{Storage::read,"working"},Jobs::Clock::now()+3s}));
+    assert(take(read_only).ok());
+    read_only.shutdown();
+
+    ts::LocalPlaylistJobs publishing(store,true);
+    const auto committed=publishing.submit({1,{Storage::create,"committed",u"Committed"},Jobs::Clock::now()+3s});
+    assert(committed);
+    pollfd done{publishing.fd(),POLLIN,0};
+    assert(poll(&done,1,3000)==1&&(done.revents&POLLIN));
+    assert(!publishing.cancel(*committed,1));
+    const auto publication=take(publishing);
+    assert(publication.token==*committed&&publication.ok()&&!publication.cancelled);
 }
 
 }

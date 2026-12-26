@@ -16,10 +16,11 @@ class NativePlaylistStore {
         if(status==I::uncertain)ready_=false;
         return status;
     }
-    I save(std::string_view id,const NativePlaylist& list,bool replace){
+    I save(std::string_view id,const NativePlaylist& list,bool replace,
+        const native_config_io_detail::PublishCheck& publish={}){
         if(!ready_||!valid(id)||revision_==UINT64_MAX)return I::invalid;
         auto raw=NativePlaylistCodec::encode(list);if(!raw)return I::invalid;
-        return settle(native_config_io_detail::write_file(dir_.value,std::string(id).c_str(),*raw,replace));
+        return settle(native_config_io_detail::write_file(dir_.value,std::string(id).c_str(),*raw,replace,publish));
     }
 public:
     explicit NativePlaylistStore(int directory):dir_(native_config_io_detail::open_dir(directory,".")){
@@ -41,13 +42,15 @@ public:
         if(!decoded||decoded->skipped||decoded->version<0)return {I::invalid,{}};
         return {I::ok,std::move(decoded->playlist)};
     }
-    [[nodiscard]] I create(std::string_view id,std::u16string_view title){
-        NativePlaylist list;list.set_title(title);return save(id,list,false);
+    [[nodiscard]] I create(std::string_view id,std::u16string_view title,
+        const native_config_io_detail::PublishCheck& publish={}){
+        NativePlaylist list;list.set_title(title);return save(id,list,false,publish);
     }
-    template<class Edit>[[nodiscard]] I edit(std::string_view id,Edit&& edit){
+    template<class Edit>[[nodiscard]] I edit(std::string_view id,Edit&& edit,
+        const native_config_io_detail::PublishCheck& publish={}){
         auto old=read(id);if(!old.list)return old.status;
         auto status=edit(*old.list);if(status!=I::ok)return status;
-        return save(id,*old.list,true);
+        return save(id,*old.list,true,publish);
     }
     [[nodiscard]] I import(std::uint64_t expected,std::string_view id,const NativePlaylist& incoming){
         if(!revision()||expected!=*revision()||!valid(id)||!incoming.size())return I::invalid;

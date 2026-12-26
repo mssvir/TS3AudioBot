@@ -510,11 +510,11 @@ bool collect_local_playlists(LocalPlaylistJobs* jobs,short events,const CommandR
         const auto* profile=routes[result->route-1];
         if(profile&&profile->bot)profile->commands->accept_playlist(std::move(*result));
     }
-    return !jobs->cleanup_failed();
+    return true;
 }
 
 int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int media_dir_fd,int playlist_dir_fd,
-    std::span<const int> autoplay_fds,bool persistent_store)
+    std::span<const int> autoplay_fds,bool persistent_store,bool playlist_writable)
 {
     Fd listener{listen_fd},secret{credential_fd},grant{read_uid_fd},configuration{templates_fd},media_dir{media_dir_fd};
     Fd playlist_dir{playlist_dir_fd};
@@ -526,11 +526,12 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
         if(!media_root){std::fputs("Invalid local daemon media directory\n",stderr);return 2;}
         (void)::close(media_dir.value);media_dir.value=-1;
     }
-    std::shared_ptr<const mssv::NativeResourceResolver> playlist_resolver;
+    std::shared_ptr<mssv::NativePlaylistStore> playlist_store;
     if(playlist_dir.value>=0){
-        if(media_root)playlist_resolver=make_local_playlist_resolver(
-            std::make_shared<const mssv::NativePlaylistStore>(playlist_dir.value));
-        if(!playlist_resolver){std::fputs("Invalid local daemon playlist directory\n",stderr);return 2;}
+        if(media_root)playlist_store=std::make_shared<mssv::NativePlaylistStore>(playlist_dir.value);
+        if(!playlist_store||!playlist_store->ready()){
+            std::fputs("Invalid local daemon playlist directory\n",stderr);return 2;
+        }
         (void)::close(playlist_dir.value);playlist_dir.value=-1;
     }
     Credential credentials;
@@ -569,10 +570,9 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
     const int flags=fcntl(listener.value,F_GETFD);
     if(flags<0||fcntl(listener.value,F_SETFD,flags|FD_CLOEXEC)!=0)return 2;
     std::unique_ptr<LocalPlaylistJobs> playlists;
-    if(playlist_resolver){
-        playlists=std::make_unique<LocalPlaylistJobs>(std::move(playlist_resolver),
-            [](void*,mssv::NativePlayResource&&) noexcept {return false;});
-        if(playlists->fd()<0)return 2;
+    if(playlist_store){
+        playlists=std::make_unique<LocalPlaylistJobs>(std::move(playlist_store),playlist_writable);
+        if(!playlists->ready())return 2;
     }
     auto runtime=std::make_unique<Runtime>();
     if(runtime->bots.queue().wake_error()||
@@ -646,12 +646,14 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
 int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
-        std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--media-dir-fd FD] [--playlist-dir-fd FD] [--autoplay-fd FD]...");
+        std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--media-dir-fd FD] [--playlist-dir-fd FD | --playlist-write-dir-fd FD] [--autoplay-fd FD]...");
         std::puts("Use 'commands CONTROLLER_UID' as the media source in a modern profile with --media-dir-fd to receive private !play FILE, !add FILE and !stop commands.");
         std::puts("Add --playlist-dir-fd to load local lists with !list queue NAME or !list play NAME [INDEX]. INDEX is zero-based.");
+        std::puts("Use --playlist-write-dir-fd to also enable !list create NAME [TITLE], !list add NAME FILE, !list name NAME TITLE and !list item move NAME FROM TO. Indices are zero-based.");
         return 0;
     }
     int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1,playlist_dir=-1;
+    bool playlist_writable=false;
     std::array<int,bot_capacity> autoplay{};
     std::size_t count=0;
     const bool store_mode=argc>=5&&std::string_view(argv[3])=="--token-store-dir-fd";
@@ -673,7 +675,9 @@ int main(int argc,char** argv)
         if(option=="--read-uid-fd"&&snapshot_mode&&grant<0)grant=fd;
         else if(option=="--templates-fd"&&templates<0)templates=fd;
         else if(option=="--media-dir-fd"&&media_dir<0)media_dir=fd;
-        else if(option=="--playlist-dir-fd"&&playlist_dir<0)playlist_dir=fd;
+        else if((option=="--playlist-dir-fd"||option=="--playlist-write-dir-fd")&&playlist_dir<0){
+            playlist_dir=fd;playlist_writable=option=="--playlist-write-dir-fd";
+        }
         else if(option=="--autoplay-fd"&&count<autoplay.size())autoplay[count++]=fd;
         else {
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
@@ -682,6 +686,7 @@ int main(int argc,char** argv)
     if(snapshot_mode&&grant<0){
         std::fputs("Invalid local daemon arguments\n",stderr);return 2;
     }
-    try{return run(listener,credential,grant,templates,media_dir,playlist_dir,std::span{autoplay}.first(count),store_mode);}
+    try{return run(listener,credential,grant,templates,media_dir,playlist_dir,
+        std::span{autoplay}.first(count),store_mode,playlist_writable);}
     catch(...){std::fputs("Local daemon initialization failed\n",stderr);return 3;}
 }

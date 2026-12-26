@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <dirent.h>
 #include <fcntl.h>
+#include <functional>
 #include <memory>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -70,7 +71,9 @@ inline int rename_new(int source,const char* old,int target,const char* name)noe
     return static_cast<int>(syscall(SYS_renameat2,source,old,target,name,1u)); // RENAME_NOREPLACE
 }
 // Serialized owner only. Never reuse an abandoned staging file.
-inline NativeConfigIo write_file(int parent,const char* name,std::string_view bytes,bool replace){
+using PublishCheck=std::function<bool()>;
+inline NativeConfigIo write_file(int parent,const char* name,std::string_view bytes,bool replace,
+    const PublishCheck& publish={}){
     if(!safe_dir(parent)||bytes.size()>limit)return NativeConfigIo::invalid;
     struct stat before{};
     if(fstatat(parent,name,&before,AT_SYMLINK_NOFOLLOW)==0){
@@ -90,8 +93,13 @@ inline NativeConfigIo write_file(int parent,const char* name,std::string_view by
     if(!sync(fd.value))return NativeConfigIo::io_error;
     if(replace){
         struct stat now{};if(fstatat(parent,name,&now,AT_SYMLINK_NOFOLLOW)!=0||!same(before,now))return NativeConfigIo::io_error;
+    }
+    if(publish&&!publish())return NativeConfigIo::invalid;
+    if(replace){
         if(renameat(parent,temp.c_str(),parent,name)!=0)return NativeConfigIo::io_error;
-    }else if(rename_new(parent,temp.c_str(),parent,name)!=0)return errno==EEXIST?NativeConfigIo::exists:NativeConfigIo::io_error;
+    }else if(rename_new(parent,temp.c_str(),parent,name)!=0){
+        return errno==EEXIST?NativeConfigIo::exists:NativeConfigIo::io_error;
+    }
     cleanup.active=false;return sync(parent)?NativeConfigIo::ok:NativeConfigIo::uncertain;
 }
 inline std::optional<std::vector<std::string>> entries(int parent){
