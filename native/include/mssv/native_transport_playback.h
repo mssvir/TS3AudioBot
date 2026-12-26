@@ -11,7 +11,7 @@ public:
     using Time=typename Lifecycle::Time;
     using Ticket=NativePlayManager::Ticket;
     using Revalidate=std::function<bool()>;
-    enum class Result {idle,pending,published,busy,stale,denied,input_rejected,failed,cleanup_failed};
+    enum class Result {idle,pending,published,ended,busy,stale,denied,input_rejected,failed,cleanup_failed};
 
     NativeTransportPlayback(Lifecycle& bots,BotRegistration bot,NativePlayManager& play,
         std::string executable):bots_(bots),bot_(bot),play_(play),executable_(std::move(executable)){}
@@ -74,6 +74,23 @@ public:
         pending_.reset();
         const bool clean=retire(now);
         return play_.stop(clean)==NativePlayManager::Outcome::accepted;
+    }
+
+    // Close only the completed attachment. The logical cursor can select
+    // its next item while the shared worker cleans the detached decoder.
+    [[nodiscard]] Result end(Ticket attachment,Time now)
+    {
+        using Phase=NativePlayManager::Phase;
+        using Outcome=NativePlayManager::Outcome;
+        if(pending_||play_.phase()!=Phase::idle||play_.natural_end(attachment)!=Outcome::accepted)
+            return Result::stale;
+        if(!play_.take_end())return Result::failed;
+        if(!retire(now)){
+            (void)play_.stop(false);
+            return Result::cleanup_failed;
+        }
+        const auto result=play_.end_hook_completed(play_.ticket());
+        return result==Outcome::accepted||result==Outcome::empty?Result::ended:Result::failed;
     }
 private:
     struct Pending {Ticket ticket;std::uint64_t request;Time deadline;Revalidate revalidate;};

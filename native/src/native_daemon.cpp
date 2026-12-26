@@ -618,7 +618,7 @@ int main(int argc,char** argv)
 {
     if(argc==2&&std::string_view(argv[1])=="--help"){
         std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--media-dir-fd FD] [--autoplay-fd FD]...");
-        std::puts("Use 'commands CONTROLLER_UID' as the media source in a modern profile with --media-dir-fd to receive private !play FILE and !stop commands.");
+        std::puts("Use 'commands CONTROLLER_UID' as the media source in a modern profile with --media-dir-fd to receive private !play FILE, !add FILE and !stop commands.");
         return 0;
     }
     int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1;

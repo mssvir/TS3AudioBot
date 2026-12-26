@@ -134,9 +134,10 @@ struct PlaybackPortFixture{
         struct Token {std::uint64_t generation;};
         std::optional<Token> attached;
         std::uint64_t request=0;
+        bool cleaning=false;
         struct Guard {bool permits(std::uint64_t epoch)const{return epoch==1;}};
         Guard guard()const{return {};}
-        bool media_can_start(Time)const{return !request;}
+        bool media_can_start(Time)const{return !request&&!cleaning;}
         Start publish_media(Time){attached=Token{7};return Start::started;}
         std::optional<Token> token()const{return attached;}
         std::uint64_t media_request_id()const{return request;}
@@ -185,11 +186,20 @@ struct LocalCommandPortFixture : PlaybackPortFixture {
     Registry& registry(){return registry_port;}
     Connections& connections(){return connection_port;}
     TransportReactor& reactor(){return audio_port;}
+    std::vector<std::string> files_started;
+    bool hold_cleanup=false;
     Owner::Start start_local_media(ts::BotRegistration,Time,Time,std::string_view,audio::LocalMediaInput input)
     {
-        assert(input.root&&input.file.path()=="dir/song one.wav");
+        assert(input.root&&owner.media_can_start(Time{}));
+        files_started.push_back(input.file.path());
         owner.request=++queued;
         return Owner::Start::pending;
+    }
+    Stop stop_media(ts::BotRegistration bot,Time now)
+    {
+        const auto result=PlaybackPortFixture::stop_media(bot,now);
+        owner.cleaning=hold_cleanup;
+        return result;
     }
 };
 
@@ -334,6 +344,7 @@ void local_command_admission(){
     submit("notifyclientleftview clid=8");
     assert(!port.queued);
     submit(play);confirm(in_channel,3);
+    assert(controller.service(session,Jobs::Clock::now())&&port.queued==1&&!port.owner.attached);
     assert(controller.service(session,Jobs::Clock::now())&&port.queued==1&&port.owner.attached);
     assert(port.connection_port.serial==3&&port.connection_port.replies.empty());
     port.audio_port.packets=1;
@@ -358,10 +369,82 @@ void local_command_admission(){
     port.audio_port.packets=0;
     port.audio_port.state=LocalCommandPortFixture::TransportReactor::State::failed;
     submit(play);next_proof(in_channel);
+    service();
     assert(port.queued==2&&port.stopped==2&&port.connection_port.replies.size()==1);
     next_proof(in_channel);
     assert(port.connection_port.replies.size()==2&&port.connection_port.replies.back()=="Could not start playback.");
 }
 
+void local_queue_continuation(){
+    Directory dir;
+    auto root=audio::LocalMediaRoot::adopt(dir.fd);assert(root);
+    LocalCommandPortFixture port;
+    auto& plan=port.connection_port.plan;
+    plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();
+    plan.transport->attempt=1;plan.transport->phase=ts::OwnedConnectionPhase::connected;
+    constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    constexpr std::string_view row="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const ts::ConnectionPollHandle handle{0,1};
+    ts::NativeLocalPlaybackCommands controller(port,ts::BotRegistration{0,1},std::string(uid),42,root,"/trusted/ffmpeg");
+    const auto service=[&]{assert(controller.service({handle,plan},Jobs::Clock::now()));};
+    const auto observe=[&](std::string_view wire){
+        const ts::CommandSessionMessage message{ts::SessionGateOutput::application,wire.size(),{}};
+        controller.observe({handle,plan},ts::Type::command,7,message,wire);
+    };
+    const auto send=[&](std::string_view command){
+        std::string wire="notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=";
+        wire+=uid;wire+=" msg=";wire+=command;
+        observe(wire);service();
+    };
+    const auto respond=[&](std::uint64_t token){
+        assert(port.connection_port.tracking&&port.connection_port.tracking->token==token);
+        const auto request=*port.connection_port.tracking;
+        port.connection_port.tracking.reset();
+        const ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},row};
+        const ts::CommandSessionMessage message{ts::SessionGateOutput::application,0,response};
+        controller.observe({handle,plan},ts::Type::command,7,message,"error id=0 msg=ok");
+        service();
+    };
+    const auto flush_reply=[&]{respond(3);respond(4);};
+    using State=LocalCommandPortFixture::TransportReactor::State;
+
+    send(R"(!play\sone.wav)");respond(2);
+    assert(port.files_started==std::vector<std::string>{"one.wav"});
+    port.audio_port.packets=1;service();flush_reply();
+    send(R"(!add\stwo.ogg)");respond(2);flush_reply();
+    send(R"(!add\sthree.flac)");respond(2);flush_reply();
+    assert(port.files_started.size()==1&&port.connection_port.replies.back()=="Queued for playback.");
+
+    port.hold_cleanup=true;
+    port.audio_port.state=State::completed;plan.transport->write_interest=true;
+    service();
+    assert(port.stopped==0&&port.files_started.size()==1);
+    plan.transport->write_interest=false;
+    service();service();
+    assert(port.stopped==1&&port.owner.cleaning&&port.files_started.size()==1&&!port.connection_port.tracking);
+
+    port.owner.cleaning=false;
+    port.audio_port.state=State::active;port.audio_port.packets=0;
+    service();
+    assert(port.files_started.size()==1);
+    respond(5);
+    assert(port.files_started.size()==2&&port.files_started.back()=="two.ogg");
+    port.audio_port.packets=1;service();flush_reply();
+
+    observe("notifyclientleftview clid=8");
+    port.hold_cleanup=false;port.audio_port.state=State::completed;
+    service();service();
+    assert(port.stopped==2&&port.files_started.size()==2&&!port.connection_port.tracking);
+
+    port.audio_port.state=State::active;port.audio_port.packets=0;
+    send(R"(!add\sfour.wav)");respond(2);
+    assert(port.files_started.size()==3&&port.files_started.back()=="four.wav");
+    port.audio_port.packets=1;service();flush_reply();
+    send(R"(!add\sfive.mp3)");respond(2);flush_reply();
+    send("!stop");respond(2);flush_reply();
+    service();
+    assert(port.stopped==3&&port.files_started.size()==3&&!port.connection_port.tracking);
 }
-int main(){fixture();routing();local_command_admission();}
+
+}
+int main(){fixture();routing();local_command_admission();local_queue_continuation();}
