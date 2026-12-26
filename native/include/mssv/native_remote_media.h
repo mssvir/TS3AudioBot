@@ -25,12 +25,12 @@ public:
 
     // All three values are supplied by the trusted launcher, never by a
     // chat command. Exact lowercase DNS host and explicit public IPv4 pin.
-    [[nodiscard]] static std::optional<NativeRemoteMedia> admit(
+    [[nodiscard]] static bool admitted_https_path(
         std::string_view url,std::string_view host,std::string_view ip)
     {
-        if(url.size()>2048||!valid_host(host)||!public_ipv4(ip))return {};
+        if(url.size()>2048||!valid_host(host)||!public_ipv4(ip))return false;
         const auto origin="https://"+std::string(host)+"/";
-        if(!url.starts_with(origin))return {};
+        if(!url.starts_with(origin))return false;
         auto path=url.substr(origin.size());
         for(;;){
             const auto slash=path.find('/');
@@ -38,14 +38,20 @@ public:
             if(part.empty()||part=="."||part==".."||
                 !std::ranges::all_of(part,[](char c){return
                     (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||
-                    c=='-'||c=='_'||c=='.'||c=='~';}))return {};
+                    c=='-'||c=='_'||c=='.'||c=='~';}))return false;
             if(slash==path.npos)break;
             path.remove_prefix(slash+1);
         }
-        auto format=path.ends_with(".wav")?std::optional{FfmpegFileFormat::wav}:
-            path.ends_with(".mp3")?std::optional{FfmpegFileFormat::mp3}:
-            path.ends_with(".flac")?std::optional{FfmpegFileFormat::flac}:
-            path.ends_with(".ogg")?std::optional{FfmpegFileFormat::ogg}:std::nullopt;
+        return true;
+    }
+    [[nodiscard]] static std::optional<NativeRemoteMedia> admit(
+        std::string_view url,std::string_view host,std::string_view ip)
+    {
+        if(!admitted_https_path(url,host,ip))return {};
+        auto format=url.ends_with(".wav")?std::optional{FfmpegFileFormat::wav}:
+            url.ends_with(".mp3")?std::optional{FfmpegFileFormat::mp3}:
+            url.ends_with(".flac")?std::optional{FfmpegFileFormat::flac}:
+            url.ends_with(".ogg")?std::optional{FfmpegFileFormat::ogg}:std::nullopt;
         if(!format)return {};
         return NativeRemoteMedia(std::string(url),std::string(host),std::string(ip),*format);
     }

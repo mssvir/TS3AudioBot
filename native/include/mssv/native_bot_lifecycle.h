@@ -95,6 +95,15 @@ public:
         return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},std::move(prepare));
     }
 
+    // Only the trusted prepared HLS adapter supplies MPEG-TS bytes.
+    [[nodiscard]] typename Owner::Start start_prepared_hls(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,PrepareFile prepare)
+    {
+        if(!prepare)return Owner::Start::decoder_failed;
+        return queue_media(bot,now,deadline,executable,audio::ffmpeg_hls_ts_pipe_args(),
+            audio::FfmpegDescriptor{},{},std::move(prepare));
+    }
+
     // The ICY producer owns networking; the decoder worker owns startup.
     [[nodiscard]] typename Owner::Start start_icy_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,unsigned interval)

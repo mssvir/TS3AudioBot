@@ -9,6 +9,7 @@
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
 #include "mssv/native_remote_media.h"
 #include "mssv/native_icy_transport.h"
+#include "mssv/native_hls_media.h"
 #endif
 #include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
@@ -220,6 +221,7 @@ struct Autoplay {
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
     std::shared_ptr<const mssv::audio::NativeRemoteMedia> remote_media;
     std::shared_ptr<const mssv::audio::NativeRemoteMedia> icy_media;
+    std::shared_ptr<const mssv::audio::NativeHlsMedia> hls_media;
     std::unique_ptr<mssv::NativeIcyTransport> icy;
     mssv::NativeIcyTransport::Round icy_round{};
     std::optional<Time> icy_launch_deadline;
@@ -282,6 +284,14 @@ struct Autoplay {
     Lifecycle::Owner::Start start_media(Lifecycle& bots,Time now,Time launch_deadline)
     {
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+        if(hls_media){
+            const auto admitted=hls_media;
+            return bots.start_prepared_hls(*bot,now,launch_deadline,ffmpeg,
+                [admitted](std::stop_token stop,Time deadline){
+                    auto prepared=admitted->prepare(stop,deadline);
+                    return prepared.ok()?std::move(prepared.input):mssv::audio::FfmpegDescriptor{};
+                });
+        }
         if(remote_media){
             const auto admitted=remote_media;
             return bots.start_prepared_media(*bot,now,launch_deadline,ffmpeg,admitted->format(),
@@ -366,10 +376,20 @@ struct Autoplay {
         if(command_mode){
             if(!modern||!media_root||!remaining.empty()||controller.size()!=28||
                 !catalog::Uid{std::string(controller)}.valid())return false;
+        }else if(source.starts_with("hls ")){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+            if(!modern||!remaining.empty()||std::ranges::any_of(previous,
+                [](const auto& other){return other.hls_media||other.icy_media||other.remote_media;}))return false;
+            auto admitted=mssv::audio::NativeHlsMedia::admit_profile(source);
+            if(!admitted)return false;
+            hls_media=std::make_shared<const mssv::audio::NativeHlsMedia>(std::move(*admitted));
+#else
+            return false;
+#endif
         }else if(source.starts_with("icy ")){
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
             if(!modern||!remaining.empty()||std::ranges::any_of(previous,
-                [](const auto& other){return static_cast<bool>(other.icy_media)||static_cast<bool>(other.remote_media);}))return false;
+                [](const auto& other){return other.hls_media||other.icy_media||other.remote_media;}))return false;
             auto admitted=mssv::NativeIcyTransport::admit_profile(source);
             if(!admitted)return false;
             icy_media=std::make_shared<const mssv::audio::NativeRemoteMedia>(std::move(*admitted));
@@ -381,7 +401,7 @@ struct Autoplay {
             // Bound retained anonymous audio to one remote profile per
             // daemon lifetime, not just one simultaneous download.
             if(!modern||!remaining.empty()||std::ranges::any_of(previous,
-                [](const auto& other){return static_cast<bool>(other.remote_media)||static_cast<bool>(other.icy_media);}))return false;
+                [](const auto& other){return other.hls_media||other.icy_media||other.remote_media;}))return false;
             auto admitted=mssv::audio::NativeRemoteMedia::admit_profile(source);
             if(!admitted)return false;
             remote_media=std::make_shared<const mssv::audio::NativeRemoteMedia>(std::move(*admitted));
@@ -817,6 +837,7 @@ int main(int argc,char** argv)
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
         std::puts("One modern autoplay profile may use 'remote HTTPS_URL HOST IPV4' for pinned finite audio (4 MiB, 15 seconds, no redirects).");
         std::puts("Alternatively use 'icy HTTPS_MP3_URL HOST IPV4' for pinned live ICY with at most three connection attempts.");
+        std::puts("Or 'hls HTTPS_M3U8_URL HOST IPV4' for finite unencrypted MPEG-TS HLS (4 MiB total, no redirects).");
 #else
         std::puts("Pinned remote media startup profiles are disabled in this build.");
 #endif

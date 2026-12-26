@@ -59,6 +59,14 @@ inline std::optional<FfmpegArgs> ffmpeg_file_pipe_args(FfmpegFileFormat format,s
     ffmpeg_pcm_suffix(args);
     return args;
 }
+// Finite admitted HLS MPEG-TS concatenation only. No HLS demuxer,
+// manifest, filesystem path, or network protocol in decoder argv.
+inline FfmpegArgs ffmpeg_hls_ts_pipe_args(){
+    FfmpegArgs args={"-hide_banner","-nostdin","-loglevel","error","-threads","1",
+        "-protocol_whitelist","pipe","-f","mpegts","-i","pipe:0","-map","0:a:0",
+        "-vn","-sn","-dn","-threads","1"};
+    ffmpeg_pcm_suffix(args);return args;
+}
 inline std::optional<FfmpegArgs> ffmpeg_url_args(std::string_view url,std::int64_t offset_ms){
     if(url.empty()||!ffmpeg_valid_arg(url))return {};
     FfmpegArgs args;
