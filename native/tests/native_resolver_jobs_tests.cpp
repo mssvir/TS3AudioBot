@@ -1,5 +1,6 @@
 // Source fixtures for real bounded shared workers and owner-side commands.
-#include "mssv/native_media_command_owner.h"
+#include "mssv/native_media_service.h"
+#include "mssv/native_service_poll.h"
 #include <atomic>
 #include <cassert>
 #include <cstdlib>
@@ -63,7 +64,7 @@ void fixture(){
     NativePlaylistStore store(dir.fd);assert(store.ready());
     NativePlaylistManager queue;NativePlayManager play(queue);
     bool authorized=true;
-    Owner owner(jobs,play,store,11,[](auto){return true;},[&](const auto&,auto){return authorized;});
+    Owner owner(jobs,play,store,11,[](auto){return true;},[&](const auto&,auto origin,auto){return authorized&&origin==NativeCommandContext::Origin::teamspeak;});
     NativeCommandDispatcher d;assert(native_register_media_commands(d,owner));d.seal();
     NativeCommandContext ctx;ctx.origin=NativeCommandContext::Origin::teamspeak;
     ctx.invoker_uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";ctx.authorize=[](auto){return true;};
@@ -89,9 +90,12 @@ void fixture(){
     assert(owner.apply(take(jobs))==Owner::Completion::denied);authorized=true;
     assert(call(u"!play old").ok());assert(play.stop(true)==NativePlayManager::Outcome::accepted);
     assert(owner.apply(take(jobs))==Owner::Completion::stale);
+    ctx.origin=NativeCommandContext::Origin::api;assert(!call(u"!play denied").ok());ctx.origin=NativeCommandContext::Origin::teamspeak;
     NativePlaylistItem queued{item(u"one"),{}};auto who=NativeInvokerData::anonymous_user();
     assert(play.play_items(who,std::span(&queued,1))==NativePlayManager::Outcome::accepted);
     assert(owner.pump()&&owner.apply(take(jobs))==Owner::Completion::applied&&play.candidate());
+    assert(play.stop(true)==NativePlayManager::Outcome::accepted);
+    assert(call(u"!play").ok()&&play.request());
     f.wait=true;
     Jobs::Request req;req.route=22;req.link=u"temporary";req.admit=[](auto){return true;};req.deadline=Jobs::Clock::now()+3s;
     auto before=f.entered.load();auto token=jobs.submit(std::move(req));assert(token);
@@ -101,5 +105,63 @@ void fixture(){
     r=take(jobs);assert(r.route==22&&r.error==NativeResolveError::cancelled&&f.retired==3);
     owner.retire();jobs.shutdown();assert(!jobs.cleanup_failed());
 }
+
+struct PollQueue{
+    struct PollSet {static constexpr std::size_t max_aux_fds=32;};
+    struct Iteration {int error=0;struct {short control_events=0;} polled;};
+    Iteration run_once(int timeout,std::size_t,std::span<std::uint8_t>,std::span<std::uint8_t>,int,std::span<pollfd> fds){
+        Iteration out;if(::poll(fds.data(),fds.size(),timeout)<0)out.error=errno;return out;
+    }
+};
+struct EmptyReactor{
+    static constexpr std::size_t capacity=1;
+    struct Token{std::size_t slot;};
+    struct Interest{bool immediate=false;int read_fd=-1,write_fd=-1;std::optional<std::uint64_t> deadline_ns;};
+    std::optional<Token> token_at(std::size_t)const{return {};}
+    std::optional<Interest> interest(Token)const{return {};}
+    bool notify_io_error(Token,int,int){return false;}
+    bool notify_writable(Token,int){return false;}
+    bool notify_readable(Token,int){return false;}
+};
+void routing(){
+    Directory dir1,dir2;Fixture f;Jobs jobs(resolver(f),Fixture::retire,&f);
+    NativePlaylistStore store1(dir1.fd),store2(dir2.fd);
+    NativePlaylistManager q1,q2;NativePlayManager p1(q1),p2(q2);
+    NativeMediaService<Jobs,2> service(jobs);
+    auto rights=[](const auto&,auto origin,auto){return origin==NativeCommandContext::Origin::teamspeak;};
+    auto admit=[](auto){return true;};
+    auto a=service.add(p1,store1,admit,rights),b=service.add(p2,store2,admit,rights);
+    assert(a&&b&&*a!=*b&&!service.add(p1,store1,admit,rights));
+    const auto actor=NativeInvokerData::anonymous_user();
+    auto old=service.find(*a)->submit(Owner::Action::play,actor,NativeCommandContext::Origin::teamspeak,u"cmd.play",u"old");
+    assert(old&&service.remove(*a));
+    auto c=service.add(p1,store1,admit,rights);assert(c&&*c!=*a);
+    auto current=service.find(*c)->submit(Owner::Action::play,actor,NativeCommandContext::Origin::teamspeak,u"cmd.play",u"new");
+    assert(current);
+    auto other=service.find(*b)->submit(Owner::Action::list_import,actor,NativeCommandContext::Origin::teamspeak,u"cmd.list.import",u"list","alpha");
+    assert(other);
+    using Http=mssv::ts::NativeHttpLocalPool<2>;
+    Http http;mssv::ts::NativeServicePoll<PollQueue,EmptyReactor,Http> poll(http);
+    PollQueue queue;EmptyReactor reactor;
+    std::array<std::uint8_t,16> raw{},scratch{};
+    unsigned seen=0;bool old_stale=false,new_applied=false,list_applied=false;
+    const auto end=Jobs::Clock::now()+3s;
+    while(seen<3&&Jobs::Clock::now()<end){
+        auto r=poll.wait(queue,reactor,Http::Time::clock::now(),0,50,1,raw,scratch,-1,service.fd());
+        assert(!r.error&&poll.pending()&&!(poll.resolver_events()&(POLLERR|POLLNVAL|POLLHUP)));
+        assert(service.drain([&](auto report){
+            ++seen;
+            if(report.token==*old)old_stale=report.route==*a&&report.status==Owner::Completion::stale&&!report.actor;
+            if(report.token==*current)new_applied=report.route==*c&&report.status==Owner::Completion::applied&&report.actor&&report.origin==NativeCommandContext::Origin::teamspeak;
+            if(report.token==*other)list_applied=report.route==*b&&report.status==Owner::Completion::applied;
+        }));
+        poll.discard_http();
+    }
+    assert(seen==3&&old_stale&&new_applied&&list_applied);
+    assert(p1.candidate()&&p1.candidate()->resource_data().resource_id==u"new"&&!p2.candidate());
+    assert(store2.read("alpha").list->size()==1&&!store1.read("alpha").list);
+    service.retire_all();jobs.shutdown();
 }
-int main(){fixture();}
+
+}
+int main(){fixture();routing();}

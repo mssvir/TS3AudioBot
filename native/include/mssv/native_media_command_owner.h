@@ -16,7 +16,8 @@ public:
     enum class Completion {applied,stale,denied,resolve_failed,storage_failed,cleanup_failed,invalid};
     // Revalidate the authenticated principal's current authority before
     // an asynchronous side effect. Route lifetime is checked separately.
-    using Reauthorize=std::function<bool(const NativeInvokerData&,std::u16string_view)>;
+    using Origin=NativeCommandContext::Origin;
+    using Reauthorize=std::function<bool(const NativeInvokerData&,Origin,std::u16string_view)>;
     using Admit=std::function<bool(std::u16string_view)>;
 private:
     struct Pending {
@@ -27,6 +28,7 @@ private:
         std::string list;
         std::optional<std::uint32_t> index;
         std::optional<NativePlayInfo> info;
+        Origin origin=Origin::unspecified;
     };
     Jobs& jobs_;
     NativePlayManager& play_;
@@ -34,6 +36,7 @@ private:
     const std::uint64_t route_;
     Admit admit_;
     Reauthorize authorize_;
+    std::function<bool()> resume_;
     std::optional<Pending> pending_;
     bool retired_=false;
     static bool list_action(Action a)noexcept{
@@ -41,8 +44,8 @@ private:
     }
 public:
     NativeMediaCommandOwner(Jobs& jobs,M& play,NativePlaylistStore& store,std::uint64_t route,
-        Admit admit,Reauthorize authorize):jobs_(jobs),play_(play),store_(store),route_(route),
-        admit_(std::move(admit)),authorize_(std::move(authorize)){}
+        Admit admit,Reauthorize authorize,std::function<bool()> resume={}):jobs_(jobs),play_(play),store_(store),route_(route),
+        admit_(std::move(admit)),authorize_(std::move(authorize)),resume_(std::move(resume)){}
     NativeMediaCommandOwner(const NativeMediaCommandOwner&)=delete;
     NativeMediaCommandOwner& operator=(const NativeMediaCommandOwner&)=delete;
     ~NativeMediaCommandOwner(){retire();}
@@ -52,11 +55,44 @@ public:
         pending_.reset();
     }
     [[nodiscard]] bool busy()const noexcept{return pending_.has_value();}
-    [[nodiscard]] std::optional<std::uint64_t> submit(Action action,const NativeInvokerData& actor,
+    // A stop/next/replacement invalidates queued playback jobs immediately,
+    // without waiting for a slow provider. The service still collects their
+    // old completion and any scratch retirement diagnostic.
+    void synchronize(){
+        if(pending_&&!list_action(pending_->action)&&play_.ticket()!=pending_->play_ticket){
+            (void)jobs_.cancel(pending_->token,route_);pending_.reset();
+        }
+    }
+    [[nodiscard]] bool resume_or_current(const NativeInvokerData& actor,Origin origin){
+        synchronize();
+        if(retired_||pending_||!authorize_||origin==Origin::unspecified||
+            !actor.client_uid.valid()||!authorize_(actor,origin,u"cmd.play"))return false;
+        if(play_.playing())return resume_&&resume_();
+        return play_.move(actor,PlaylistMove::current)==M::Outcome::accepted;
+    }
+    // Completion notification carries the original principal and command
+    // origin. The application must still validate its current transport
+    // session before delivering a reply; UID alone is not a session ID.
+    struct Report {
+        std::uint64_t token=0,route=0;
+        Completion status=Completion::stale;
+        std::optional<NativeInvokerData> actor;
+        Origin origin=Origin::unspecified;
+        ResourceText right;
+    };
+    [[nodiscard]] Report apply_report(Result result){
+        Report report;report.token=result.token;report.route=result.route;
+        if(pending_&&result.route==route_&&result.token==pending_->token){
+            report.actor=pending_->actor;report.origin=pending_->origin;report.right=pending_->right;
+        }
+        report.status=apply(std::move(result));return report;
+    }
+    [[nodiscard]] std::optional<std::uint64_t> submit(Action action,const NativeInvokerData& actor,Origin origin,
         ResourceText right,ResourceText link,std::string list={},std::optional<std::uint32_t> index={},
         std::optional<ResourceText> type={},std::optional<NativePlayInfo> info={}){
-        if(retired_||!route_||!admit_||!authorize_||pending_||action==Action::resolve_current||
-            !actor.client_uid.valid()||!authorize_(actor,right)||link.empty())return {};
+        synchronize();
+        if(retired_||!route_||!admit_||!authorize_||pending_||action==Action::resolve_current||origin==Origin::unspecified||
+            !actor.client_uid.valid()||!authorize_(actor,origin,right)||link.empty())return {};
         const bool durable=list_action(action);
         auto revision=store_.revision();
         if(durable&&(!revision||!native_config_io_detail::name_ok(list)))return {};
@@ -69,13 +105,14 @@ public:
         req.link=std::move(link);req.type=std::move(type);req.admit=admit_;
         req.deadline=Clock::now()+std::chrono::seconds(30);
         req.metadata_only=durable;
-        Pending next{0,play_.ticket(),revision.value_or(0),action,actor,std::move(right),std::move(list),index,std::move(info)};
+        Pending next{0,play_.ticket(),revision.value_or(0),action,actor,std::move(right),std::move(list),index,std::move(info),origin};
         auto token=jobs_.submit(std::move(req));if(!token)return {};
         next.token=*token;pending_=std::move(next);return token;
     }
     // Dispatch by-id work for a queued item without blocking the reactor.
     // Its authority is the current admitted manager ticket, not user text.
     [[nodiscard]] bool pump(){
+        synchronize();
         if(retired_||pending_||!admit_||!route_||!play_.request())return false;
         auto request=*play_.request();
         typename Jobs::Request req;req.route=route_;req.kind=Jobs::Kind::by_id;
@@ -86,11 +123,12 @@ public:
         return true;
     }
     [[nodiscard]] Completion apply(Result result){
+        if(result.cleanup_failed&&(!pending_||result.token!=pending_->token||result.route!=route_))return Completion::cleanup_failed;
         if(retired_||result.route!=route_||!pending_||result.token!=pending_->token)return Completion::stale;
         auto p=std::move(*pending_);pending_.reset();
         if(result.cleanup_failed)return Completion::cleanup_failed;
         if(!list_action(p.action)&&play_.ticket()!=p.play_ticket)return Completion::stale;
-        if(p.action!=Action::resolve_current&&(!authorize_||!authorize_(p.actor,p.right)))return Completion::denied;
+        if(p.action!=Action::resolve_current&&(!authorize_||!authorize_(p.actor,p.origin,p.right)))return Completion::denied;
         if(!result.ok()){
             if(p.action==Action::resolve_current)(void)play_.failed(p.play_ticket,false);
             return Completion::resolve_failed;
@@ -143,6 +181,7 @@ bool native_register_media_commands(NativeCommandDispatcher& d,NativeMediaComman
     for(auto path:{u"play",u"yt",u"add",u"list add",u"list insert",u"list import",u"list from"}){
         if(!d.register_handler(path,[&owner,path=std::u16string_view(path)](auto& ctx,Args a)->R{
             auto who=invoker(ctx);if(!who)return fail(E::missing_context);
+            if(path==u"play"&&a.empty())return owner.resume_or_current(*who,ctx.origin)?R{}:fail();
             A action=A::play;std::string list;std::optional<ResourceText> type;
             std::optional<std::uint32_t> index;std::optional<NativePlayInfo> info;
             std::size_t link_at=0;
@@ -167,7 +206,7 @@ bool native_register_media_commands(NativeCommandDispatcher& d,NativeMediaComman
             }
             auto link=str(a[link_at]);if(!link)return fail();
             ResourceText right=u"cmd.";for(auto c:path)right+=c==u' '?u'.':c;
-            auto token=owner.submit(action,*who,std::move(right),std::move(*link),std::move(list),index,std::move(type),std::move(info));
+            auto token=owner.submit(action,*who,ctx.origin,std::move(right),std::move(*link),std::move(list),index,std::move(type),std::move(info));
             if(!token)return fail();
             // The token is not a playback-success response. The runtime
             // owner must deliver the later completion to the same caller.

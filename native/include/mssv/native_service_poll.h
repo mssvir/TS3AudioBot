@@ -12,7 +12,7 @@ namespace mssv::ts {
 // No threads, config, listener creation or automatic reconnect policy.
 template<class Queue,class Reactor,class HttpPool>
 class NativeServicePoll final {
-    static_assert(Reactor::capacity*2+HttpPool::max_poll_fds<=Queue::PollSet::max_aux_fds);
+    static_assert(Reactor::capacity*2+HttpPool::max_poll_fds+1<=Queue::PollSet::max_aux_fds);
 public:
     using Iteration=typename Queue::Iteration;
     using Time=typename HttpPool::Time;
@@ -20,18 +20,28 @@ public:
     NativeServicePoll(const NativeServicePoll&)=delete;
     NativeServicePoll& operator=(const NativeServicePoll&)=delete;
     [[nodiscard]] bool pending() const noexcept {return pending_;}
+    [[nodiscard]] short resolver_events()const noexcept{return resolver_events_;}
     [[nodiscard]] Iteration wait(Queue& queue,Reactor& reactor,Time now,
         std::uint64_t now_ns,int max_wait_ms,std::size_t budget,
-        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1)
+        std::span<std::uint8_t> raw,std::span<std::uint8_t> scratch,int control_fd=-1,int resolver_fd=-1)
     {
-        if(pending_||max_wait_ms<0){
+        if(pending_||max_wait_ms<0||resolver_fd< -1){
             Iteration out{};out.error=pending_?EBUSY:EINVAL;return out;
         }
+        resolver_events_=0;
         round_=http_.prepare(now,max_wait_ms);
+        auto http_fds=round_.poll_fds();
+        std::array<pollfd,HttpPool::max_poll_fds+1> auxiliary{};
+        std::copy(http_fds.begin(),http_fds.end(),auxiliary.begin());
+        std::size_t count=http_fds.size();
+        if(resolver_fd>=0)auxiliary[count++]={resolver_fd,POLLIN,0};
         auto out=runtime_.run_once(queue,reactor,now_ns,round_.timeout_ms,
-            budget,raw,scratch,control_fd,round_.poll_fds());
+            budget,raw,scratch,control_fd,std::span(auxiliary).first(count));
         pending_=!out.error&&!out.polled.control_events;
-        if(!pending_)round_={};
+        if(pending_){
+            for(std::size_t i=0;i<http_fds.size();++i)http_fds[i].revents=auxiliary[i].revents;
+            if(resolver_fd>=0)resolver_events_=auxiliary[http_fds.size()].revents;
+        }else round_={};
         return out;
     }
     // Call after applying the returned UDP/worker policy, with freshly
@@ -50,12 +60,13 @@ public:
             token_context,right,rights_context,active,templates);
         round_={};return true;
     }
-    void discard_http() noexcept {pending_=false;round_={};}
+    void discard_http() noexcept {pending_=false;round_={};resolver_events_=0;}
 private:
     HttpPool& http_;
     RuntimePoll<Queue,Reactor> runtime_{};
     typename HttpPool::Round round_{};
     bool pending_=false;
+    short resolver_events_=0;
 };
 } // namespace mssv::ts
 #endif
