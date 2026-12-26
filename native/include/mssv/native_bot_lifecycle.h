@@ -3,6 +3,7 @@
 #define MSSV_NATIVE_BOT_LIFECYCLE_H
 
 #include "mssv/native_bot_registry.h"
+#include "mssv/native_ffmpeg_arguments.h"
 #include "mssv/ts_guarded_playback_owner.h"
 
 namespace mssv::ts {
@@ -50,6 +51,23 @@ public:
     {
         if(registry_.by_id(bot.id)!=bot)return nullptr;
         return &*slots_[bot.id]->playback;
+    }
+
+    // Arguments are already admitted by the caller's media policy. Own
+    // them until the worker returns; borrowed parser/command views expire.
+    [[nodiscard]] typename Owner::Start start_media(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,audio::FfmpegArgs args)
+    {
+        using Start=typename Owner::Start;
+        auto* owner=playback(bot);
+        if(!owner||registry_.closing()||!owner->media_can_start(now))return Start::not_ready;
+        if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args))return Start::decoder_failed;
+        auto& slot=*slots_[bot.id];
+        slot.decoder_start.emplace(DecoderStart{slot.media,std::string(executable),
+            std::move(args),deadline,{}});
+        const auto result=owner->request_media_start(queue_,now,&DecoderStart::run,&*slot.decoder_start);
+        if(result!=Start::pending)slot.decoder_start.reset();
+        return result;
     }
 
     [[nodiscard]] bool connect(BotRegistration bot,Time now,const ReconnectLaunch& launch) noexcept
@@ -106,11 +124,16 @@ public:
     {
         if(round.error||round.polled.control_events||!round.completed.wake_ok)return false;
         using H=OwnedHandshakeStep;
+        using Work=typename Queue::WorkKind;
         for(std::size_t i=0;i<round.completed.count;++i){
             const auto& completion=round.completed.items[i];
-            if(!completion.released||completion.state!=WorkerCompletionState::finished)
-                return false;
-            if(!completion.attempt){
+            if(!completion.released)return false;
+            if(completion.kind==Work::media_start){
+                if(!finish_start(completion,Time::clock::now()))return false;
+                continue;
+            }
+            if(completion.state!=WorkerCompletionState::finished)return false;
+            if(completion.kind==Work::media_cleanup){
                 if(!finish_cleanup(completion))return false;
                 continue;
             }
@@ -144,21 +167,25 @@ public:
     [[nodiscard]] bool shutdown()
     {
         registry_.close_admission();
+        for(auto& slot:slots_)if(slot&&slot->decoder_start)slot->decoder_start->stop.request_stop();
         queue_.shutdown();
         const auto completed=queue_.collect();
         bool clean=completed.wake_ok&&queue_.outstanding()==0;
+        using Work=typename Queue::WorkKind;
         for(std::size_t i=0;i<completed.count;++i){
             const auto& result=completed.items[i];
             clean=result.released&&clean;
-            if(result.released&&!result.attempt&&result.cleanup_result==0)
+            if(result.released&&result.kind==Work::media_cleanup&&result.cleanup_result==0)
                 clean=finish_cleanup(result)&&clean;
         }
         for(std::size_t id=0;id<Capacity;++id){
             const auto bot=registry_.by_id(id);
             if(!bot)continue;
+            auto& owner=*playback(*bot);
+            owner.discard_media_start_after_join();
+            slots_[id]->decoder_start.reset();
             const auto now=Time::clock::now();
             if(disconnect_transport(*bot,now)!=Stop::stopped){clean=false;continue;}
-            auto& owner=*playback(*bot);
             // The poll has stopped. Reap any unfinished or cancelled jobs
             // after joining workers and before releasing their storage.
             if(owner.media_cleanup_pending()&&stop_decoder(&slots_[id]->media)==0)
@@ -200,8 +227,29 @@ private:
         auto& owner=*playback(bot);
         if(owner.media_clean())return Stop::stopped;
         if(!owner.media_cleanup_pending())return Stop::cleanup_failed;
-        return queue_.submit_cleanup(*registry_.transport(bot),now,&stop_decoder,&slots_[bot.id]->media)
+        const auto handle=*registry_.transport(bot);
+        auto& slot=*slots_[bot.id];
+        if(owner.media_starting()){
+            slot.decoder_start->stop.request_stop();
+            return queue_.hold_retired_media_start(handle,now)?Stop::pending:Stop::cleanup_failed;
+        }
+        return queue_.submit_cleanup(handle,now,&stop_decoder,&slot.media)
             ?Stop::pending:Stop::cleanup_failed;
+    }
+
+    [[nodiscard]] bool finish_start(const typename Queue::Completion& result,Time now)
+    {
+        const auto bot=registration(result.handle);
+        if(!bot)return false;
+        auto& slot=*slots_[bot->id];
+        if(!slot.decoder_start)return false;
+        auto& owner=*slot.playback;
+        const auto& job=*slot.decoder_start;
+        const bool ok=result.state==WorkerCompletionState::finished&&result.start_result==0&&
+            !job.stop.stop_requested()&&now<job.deadline;
+        if(!owner.finish_media_start(result.epoch,result.attempt,ok))return false;
+        slot.decoder_start.reset();
+        return !owner.media_cleanup_pending()||accepted(submit_cleanup(*bot,now));
     }
 
     [[nodiscard]] bool finish_cleanup(const typename Queue::Completion& result) noexcept
@@ -282,6 +330,27 @@ private:
         std::array<std::uint8_t,command_text_limit> text{};
     };
 
+    struct DecoderStart {
+        NativePlaybackSession& media;
+        std::string executable;
+        audio::FfmpegArgs args;
+        Time deadline;
+        std::stop_source stop;
+
+        static int run(void* context,std::stop_token pool_stop) noexcept
+        {
+            auto& job=*static_cast<DecoderStart*>(context);
+            if(pool_stop.stop_requested()||job.stop.stop_requested()||Time::clock::now()>=job.deadline)
+                return ECANCELED;
+            std::array<const char*,256> argv{};
+            for(std::size_t i=0;i<job.args.size();++i)argv[i]=job.args[i].c_str();
+            const auto outcome=job.media.start(job.executable.c_str(),argv.data(),
+                static_cast<std::uint32_t>(job.args.size()));
+            if(outcome.status==MSSV_SESSION_STARTED)return 0;
+            return outcome.error?outcome.error:EIO;
+        }
+    };
+
     struct Slot {
         Slot(std::unique_ptr<Identity> key,const PublicPoint& pin,const ReconnectConfig& reconnect,
             bool keepalive)
@@ -291,8 +360,9 @@ private:
         std::array<char,normal_outgoing_limit> response{};
         typename Bot::Connection connection;
         Bot transport;
-        NativePlaybackSession media{2,64000};
+        NativePlaybackSession media{2,64000,NativePlaybackSession::Stderr::discard};
         std::optional<Owner> playback;
+        std::optional<DecoderStart> decoder_start;
     };
 
     PollSet connections_{};

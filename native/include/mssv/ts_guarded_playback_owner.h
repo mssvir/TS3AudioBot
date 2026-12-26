@@ -7,11 +7,11 @@
 
 namespace mssv::ts {
 // One guarded bot's owner state on the common poll set and reactor.
-// No implicit retry, endpoint resolution, credentials, worker or allocation
-// in this adapter. The caller owns the queue, dispatch loop, player and
+// No implicit retry, endpoint resolution, credentials or allocation here.
+// The caller owns the shared queue, dispatch loop, player and
 // trusted launch parameters, handles all errors before another poll, and
 // must explicitly retire before destruction. Borrowed objects outlive it.
-// Decoder spawn/stop may block for their existing bounded cleanup interval.
+// Detached decoder start and stop run on the caller's shared worker queue.
 template<class Queue,class Reactor>
 class GuardedPlaybackOwner final {
 public:
@@ -20,7 +20,7 @@ public:
     using Time=typename PollSet::Time;
     using Token=typename Reactor::Token;
     using Drain=typename Queue::CommandDrain;
-    enum class Start {started,not_ready,decoder_failed,attach_failed};
+    enum class Start {started,pending,not_ready,decoder_failed,attach_failed};
     enum class Retire {retired,stale,transport_failed,cleanup_failed};
 
     GuardedPlaybackOwner(PollSet& set,Bindings& bindings,NativePlaybackSession& media,
@@ -74,22 +74,39 @@ public:
             return TrackedSendStatus::busy;
         return probe_.request(set_,*p,now,scratch);
     }
-    // No decoder spawn before the matching verified channel proof. A failed
-    // spawn can retain a process handle, so retirement must clean it too.
-    [[nodiscard]] Start start_media(Time now,const char* executable,
-        const char* const* args,std::uint32_t count) noexcept
+    [[nodiscard]] bool media_can_start(Time now) const noexcept
+    {return !cleanup_pending_&&media_plan(now).has_value();}
+    [[nodiscard]] bool media_requested() const noexcept {return cleanup_pending_;}
+    // Admission and publication each require proof for the current transport.
+    [[nodiscard]] Start request_media_start(Queue& queue,Time now,
+        typename Queue::MediaStart start,void* context)
     {
-        const auto p=set_.snapshot(handle_,now);
-        if(token_||cleanup_pending_||!p||!p->transport||
-            !matches(ConnectionPollItem{handle_,*p})||
-            p->phase!=ReconnectPhase::connected||p->transport->phase!=OwnedConnectionPhase::connected||
-            p->recover||p->report_failure||p->confirm||p->transport->needs_work||
-            p->transport->normal_command||p->transport->low_command||p->transport->write_interest||
-            !guard().permits(epoch_))return Start::not_ready;
+        const auto plan=media_plan(now);
+        if(cleanup_pending_||!plan)return Start::not_ready;
+        if(!queue.submit_media_start({handle_,*plan},now,start,context))return Start::decoder_failed;
+        start_state_=StartState::starting;
         cleanup_pending_=true;
-        if(media_.start(executable,args,count).status!=MSSV_SESSION_STARTED)return Start::decoder_failed;
-        token_=bindings_.attach(handle_,epoch_,attempt_,InitState::Clock::now(),media_,
-            VoiceCodec::opus_music,guard());
+        return Start::pending;
+    }
+    [[nodiscard]] bool media_starting() const noexcept {return start_state_==StartState::starting;}
+    [[nodiscard]] bool finish_media_start(std::uint64_t epoch,std::uint64_t attempt,bool success) noexcept
+    {
+        if(!media_starting()||epoch!=epoch_||attempt!=attempt_)return false;
+        start_state_=success?StartState::ready:StartState::failed;
+        return true;
+    }
+    // Only during service shutdown, after joining the worker queue. The
+    // last poll round may have held a completion that was never dispatched.
+    void discard_media_start_after_join() noexcept
+    {if(media_starting())start_state_=StartState::failed;}
+    [[nodiscard]] Start publish_media(Time now) noexcept
+    {
+        if(token_)return Start::started;
+        if(!cleanup_pending_)return Start::not_ready;
+        if(start_state_==StartState::failed)return Start::decoder_failed;
+        if(start_state_!=StartState::ready||!media_plan(now))return Start::pending;
+        token_=bindings_.attach(handle_,epoch_,attempt_,now,media_,VoiceCodec::opus_music,guard());
+        if(token_)start_state_=StartState::idle;
         return token_?Start::started:Start::attach_failed;
     }
     // Explicit reason chosen by the caller; never infer timeout/kick/ban
@@ -99,7 +116,8 @@ public:
     [[nodiscard]] bool media_cleanup_pending() const noexcept {return !active_&&!token_&&cleanup_pending_;}
     [[nodiscard]] bool finish_media_cleanup() noexcept
     {
-        if(!media_cleanup_pending())return false;
+        if(!media_cleanup_pending()||media_starting())return false;
+        start_state_=StartState::idle;
         cleanup_pending_=false;return true;
     }
     [[nodiscard]] bool retry(std::uint64_t old_epoch,Time now,const ReconnectLaunch& launch) noexcept
@@ -135,6 +153,17 @@ public:
         return Retire::retired;
     }
 private:
+    enum class StartState {idle,starting,ready,failed};
+    [[nodiscard]] std::optional<OwnedReconnectPlan> media_plan(Time now) const noexcept
+    {
+        const auto plan=set_.snapshot(handle_,now);
+        if(!plan||!plan->transport||!matches({handle_,*plan})||plan->phase!=ReconnectPhase::connected||
+            plan->transport->phase!=OwnedConnectionPhase::connected||plan->recover||plan->report_failure||
+            plan->confirm||plan->transport->needs_work||plan->transport->normal_command||
+            plan->transport->low_command||plan->transport->write_interest||
+            (plan->transport->deadline&&now>=*plan->transport->deadline)||!guard().permits(epoch_))return {};
+        return plan;
+    }
     [[nodiscard]] bool matches(const ConnectionPollItem& item) const noexcept
     {return active_&&item.handle==handle_&&item.plan.epoch==epoch_&&item.plan.transport&&
         item.plan.transport->attempt==attempt_;}
@@ -148,6 +177,7 @@ private:
     PlaybackProbe probe_;
     std::optional<Token> token_;
     std::uint64_t epoch_=0,attempt_=0;
+    StartState start_state_=StartState::idle;
     bool active_=false,cleanup_pending_=false;
 };
 } // namespace mssv::ts

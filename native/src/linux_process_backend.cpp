@@ -575,7 +575,8 @@ SpawnAttempt LinuxProcessBackend::spawn()
 
     posix_spawn_file_actions_t file_actions{};
     bool file_actions_initialized{false};
-    if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout) {
+    if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout ||
+        spec_.discard_stderr) {
         native_error = posix_spawn_file_actions_init(&file_actions);
         file_actions_initialized = native_error == 0;
     }
@@ -596,6 +597,9 @@ SpawnAttempt LinuxProcessBackend::spawn()
                 &file_actions,
                 tracked_child->stderr_capture->write_fd());
         }
+    } else if (native_error == 0 && spec_.discard_stderr) {
+        native_error = posix_spawn_file_actions_addopen(&file_actions, STDERR_FILENO,
+            "/dev/null", O_WRONLY, 0);
     }
 
     if (native_error == 0 && spec_.redirect_stdin) {

@@ -11,6 +11,7 @@
 #include <poll.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 
@@ -150,6 +151,32 @@ void test_duration_at_eof()
     expect(mssv_session_duration_ms(raw, &value) == 1 && value == 250, "unterminated final duration parsed");
 }
 
+void test_quiet_session()
+{
+    mssv_process_session* raw = nullptr;
+    const char* args[] = {"-c",
+        "i=0; while [ $i -lt 2048 ]; do printf '%080d\\n' 0 >&2 || exit 9; i=$((i+1)); done; "
+        "printf 'Duration: 00:00:00.25\\n' >&2 || exit 9; printf 'pcm'; exit 7"};
+    expect(mssv_session_open_quiet("/bin/sh", args, 2, &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "quiet session starts");
+    Session session(raw, mssv_session_destroy);
+    Fd out(mssv_session_take_stdout(raw));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    int32_t kind = -1, code = -1;
+    int64_t duration = 0;
+    expect(mssv_session_poll_exit(raw) == 1 &&
+        mssv_session_exit_result(raw, &kind, &code) == 1 && kind == MSSV_SESSION_EXIT_CODE && code == 7,
+        "quiet stderr cannot stall exit or change its code");
+    std::array<char, 8> bytes{};
+    const auto count = read(out.get(), bytes.data(), bytes.size());
+    expect(count == 3 && std::string_view(bytes.data(), 3) == "pcm", "quiet session preserves stdout");
+    expect(mssv_session_duration_ms(raw, &duration) == 0 && duration == -1 &&
+        mssv_session_active_count() == 0, "quiet reap keeps quota and omits duration capture");
+}
+
 void test_exit_result()
 {
     int32_t kind = -1, value = -1;
@@ -266,6 +293,7 @@ int main(int argc, char** argv)
         test_pipe_and_lifetime();
         test_duration_metadata();
         test_duration_at_eof();
+        test_quiet_session();
         test_exit_result();
         test_stop();
         test_session_quota();

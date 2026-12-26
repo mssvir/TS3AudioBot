@@ -1015,8 +1015,17 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         "replacement staged and isolated from old track retirement");
     expect(new_sink.retire_track(tracks,*new_token),"replacement retires");
     std::cout<<"owned track retirement: stale generation rejected, replacement isolated\n";
-    queue.shutdown();
-    expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
+    const auto connected=poll_set.snapshot(*handle,sample.steady);
+    expect(connected.has_value(),"capture current transport for decoder startup");
+    const ConnectionPollItem start_item{*handle,*connected};
+    auto old_start=start_item;
+    ++old_start.plan.epoch;
+    const auto fake_start=[](void*,std::stop_token) noexcept {return 0;};
+    expect(!queue.submit_media_start(old_start,sample.steady,fake_start,nullptr)&&
+        queue.submit_media_start(start_item,sample.steady,fake_start,nullptr)&&
+        !queue.submit_media_start(start_item,sample.steady,fake_start,nullptr)&&
+        poll_set.current(start_item,sample.steady),
+        "decoder startup uses a bounded worker slot while leaving UDP available");
     const auto request=poll_set.request(*handle,1,1,sample.steady,"whoami",{},42,5000,command_buffer);
     expect(request.status==TrackedSendStatus::staged&&request.request,
         "owner stages tracked request");
@@ -1030,8 +1039,27 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     expect(!poll_set.recover(*handle,2),"stale recovery cannot drain old request");
     const auto abandoned=poll_set.recover(*handle,1);
     expect(abandoned&&abandoned->token==42&&abandoned->code==request.request->code&&
-        !poll_set.recover(*handle,1)&&poll_set.detach(*handle)&&
-        !poll_set.stop(*handle,1),"owner returns abandoned request exactly once");
+        !poll_set.recover(*handle,1),"owner returns abandoned request exactly once");
+    expect(queue.hold_retired_media_start(*handle,sample.steady)&&
+        !poll_set.detach(*handle)&&!poll_set.current(start_item,sample.steady),
+        "retired startup keeps the registration alive until collection");
+    readable(queue.fd());
+    const auto started=queue.collect();
+    expect(started.wake_ok&&started.count==1&&started.items[0].kind==Queue::WorkKind::media_start&&
+        started.items[0].released&&started.items[0].state==mssv::WorkerCompletionState::finished&&
+        started.items[0].start_result==0&&started.items[0].handle==*handle&&
+        started.items[0].epoch==1&&started.items[0].attempt==1&&queue.outstanding()==0,
+        "decoder completion returns the original transport identity and releases retirement lease");
+    const auto fake_cleanup=[](void*) noexcept {return 0;};
+    expect(queue.submit_cleanup(*handle,sample.steady,fake_cleanup,nullptr),
+        "retired decoder can reuse the same slot for cleanup");
+    readable(queue.fd());
+    const auto reaped=queue.collect();
+    expect(reaped.wake_ok&&reaped.count==1&&reaped.items[0].kind==Queue::WorkKind::media_cleanup&&
+        reaped.items[0].released&&reaped.items[0].cleanup_result==0&&
+        poll_set.detach(*handle)&&!poll_set.stop(*handle,1),"cleanup releases the transport slot");
+    queue.shutdown();
+    expect(!queue.can_submit()&&!queue.take(),"worker shutdown after drain");
     expect(audio_sink.send(audio)==AudioSink::Result::failed&&
         whisper_sink.send(audio)==AudioSink::Result::failed&&group_sink.send(audio)==AudioSink::Result::failed,
         "detached connection rejects old playback bindings for all destinations");

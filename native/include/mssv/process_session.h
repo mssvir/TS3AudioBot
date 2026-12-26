@@ -44,6 +44,13 @@ MSSV_SESSION_API int32_t mssv_session_open(
     const char* executable, const char* const* arguments, uint32_t count,
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
 
+/* Same process and quota ownership, with stderr redirected to /dev/null.
+ * No capture thread or duration diagnostics. Suitable for nonblocking EOF
+ * polling where destroying a stderr reader could otherwise join a thread. */
+MSSV_SESSION_API int32_t mssv_session_open_quiet(
+    const char* executable, const char* const* arguments, uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
 /* Transfer a blocking CLOEXEC descriptor once; -1 if unavailable.
  * The recipient closes it and handles SIGPIPE/EPIPE on writes.
  * Calls on one session must be externally serialized; fd I/O may be

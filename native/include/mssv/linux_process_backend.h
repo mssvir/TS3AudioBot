@@ -32,6 +32,7 @@ struct ProcessSpec {
     std::optional<StderrCaptureOptions> stderr_capture;
     bool redirect_stdin{false};
     bool redirect_stdout{false};
+    bool discard_stderr{false};
 };
 
 class LinuxProcessBackend final : public ProcessBackend {

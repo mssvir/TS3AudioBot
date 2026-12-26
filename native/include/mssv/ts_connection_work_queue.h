@@ -4,7 +4,6 @@
 #include "mssv/ts_connection_poll_set.h"
 #include "mssv/shared_worker_pool.h"
 #include "mssv/linux_worker_wake.h"
-#include <exception>
 
 namespace mssv::ts {
 // Serialized owner adapter. The poll set, registered bots, identity and
@@ -20,10 +19,12 @@ public:
     using Time=typename PollSet::Time;
     using Lease=typename PollSet::WorkLease;
     using CleanupWork=int(*)(void*) noexcept;
+    using MediaStart=int(*)(void*,std::stop_token) noexcept;
     static constexpr bool has_slot_per_connection=Jobs==Connections;
     struct ClockSample {Time steady;std::uint64_t unix_seconds;};
     using SampleClock=ClockSample(*)(void*) noexcept;
     enum class WorkAdmission { not_requested,submitted,not_admitted,invalid_budget };
+    enum class WorkKind { handshake,media_cleanup,media_start };
     struct Dispatch {
         ConnectionDispatch connection;
         WorkAdmission admission=WorkAdmission::not_requested;
@@ -35,6 +36,8 @@ public:
         std::optional<OwnedHandshakeStep> step;
         bool released;
         std::optional<int> cleanup_result{};
+        WorkKind kind=WorkKind::handshake;
+        std::optional<int> start_result{};
     };
     explicit ConnectionWorkQueue(PollSet& set,SampleClock clock=nullptr,void* context=nullptr)
         :set_(set),clock_(clock?clock:&sample_system),clock_context_(context),
@@ -62,8 +65,41 @@ public:
         const auto lease=set_.acquire_work(item,now);
         if(!lease)return false;
         auto& pending=slots_[lease->handle.slot];
-        pending={lease,budget,clock_,clock_context_,{}};
+        if(pending.start){(void)set_.release_work(*lease);return false;}
+        pending.lease=lease;
+        pending.budget=budget;
+        pending.clock=clock_;
+        pending.context=clock_context_;
         return submit_pending(pending);
+    }
+    // Decoder startup owns detached media only. Keep the confirmed UDP
+    // transport available to the poll thread while spawning the process.
+    [[nodiscard]] bool submit_media_start(const ConnectionPollItem& item,Time now,
+        MediaStart start,void* context)
+    {
+        if(!start||!can_submit()||!set_.current(item,now))return false;
+        const auto plan=set_.snapshot(item.handle,now);
+        if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport||
+            plan->transport->phase!=OwnedConnectionPhase::connected||plan->report_failure||
+            plan->recover||plan->confirm)return false;
+        auto& pending=slots_[item.handle.slot];
+        if(pending.start)return false;
+        pending.handle=item.handle;
+        pending.epoch=plan->epoch;
+        pending.attempt=plan->transport->attempt;
+        pending.start=start;
+        pending.context=context;
+        return submit_pending(pending);
+    }
+    // Once the owner has closed the transport, suppress any retry until
+    // the in-flight start returns and the same slot can reap its decoder.
+    [[nodiscard]] bool hold_retired_media_start(ConnectionPollHandle handle,Time now) noexcept
+    {
+        if(handle.slot>=slots_.size())return false;
+        auto& pending=slots_[handle.slot];
+        if(!pending.start||pending.handle!=handle)return false;
+        if(!pending.lease)pending.lease=set_.acquire_cleanup(handle,now);
+        return pending.lease.has_value();
     }
     // The target has been detached from the reactor. The owner must wait
     // for the completion before reusing or destroying its media storage.
@@ -74,6 +110,7 @@ public:
         const auto lease=set_.acquire_cleanup(handle,now);
         if(!lease)return false;
         auto& pending=slots_[handle.slot];
+        if(pending.start){(void)set_.release_work(*lease);return false;}
         pending.lease=lease;
         pending.cleanup=cleanup;
         pending.context=context;
@@ -101,16 +138,12 @@ public:
     {
         const auto done=pool_.take(); // synchronizes result and bot mutation
         if(!done)return std::nullopt;
-        for(auto& pending:slots_){
-            if(!pending.lease||pending.lease->ticket!=done->token)continue;
-            const auto lease=*pending.lease;
-            const bool released=set_.release_work(lease);
-            const Completion result{lease.handle,lease.epoch,lease.attempt,
-                done->state,pending.step,released,pending.cleanup_result};
-            pending={};--outstanding_;return result;
-        }
-        // Unreachable with sole ownership of the private pool.
-        std::terminate();
+        auto& pending=slots_[done->token-1];
+        const bool released=!pending.lease||set_.release_work(*pending.lease);
+        const Completion result{pending.handle,pending.epoch,pending.attempt,
+            done->state,pending.step,released,pending.cleanup_result,pending.start?WorkKind::media_start:
+            pending.cleanup?WorkKind::media_cleanup:WorkKind::handshake,pending.start_result};
+        pending={};--outstanding_;return result;
     }
     // Drain-before-collect in one bounded owner operation, even when
     // notification failed or a poll returned no worker readiness.
@@ -227,18 +260,28 @@ public:
 private:
     struct Pending {
         std::optional<Lease> lease;
+        ConnectionPollHandle handle{};
+        std::uint64_t epoch=0,attempt=0;
         std::size_t budget=0;
         SampleClock clock=nullptr;
         void* context=nullptr;
         std::optional<OwnedHandshakeStep> step;
         CleanupWork cleanup=nullptr;
         std::optional<int> cleanup_result{};
+        MediaStart start=nullptr;
+        std::optional<int> start_result{};
     };
     [[nodiscard]] bool submit_pending(Pending& pending)
     {
-        const auto lease=*pending.lease;
-        if(!pool_.submit({lease.ticket,&execute,&pending})){
-            (void)set_.release_work(lease);pending={};return false;
+        if(!pending.start){
+            pending.handle=pending.lease->handle;
+            pending.epoch=pending.lease->epoch;
+            pending.attempt=pending.lease->attempt;
+        }
+        // A slot cannot be reused until its completion has been collected.
+        if(!pool_.submit({pending.handle.slot+1,&execute,&pending})){
+            if(pending.lease)(void)set_.release_work(*pending.lease);
+            pending={};return false;
         }
         ++outstanding_;return true;
     }
@@ -251,6 +294,10 @@ private:
     static void execute(void* context,std::stop_token stop) noexcept
     {
         auto& pending=*static_cast<Pending*>(context);
+        if(pending.start){
+            pending.start_result=pending.start(pending.context,stop);
+            return;
+        }
         if(pending.cleanup){
             pending.cleanup_result=pending.cleanup(pending.context);
             return;

@@ -15,8 +15,9 @@
 
 namespace mssv {
 // One owner drives this decoder and audio pipeline. Start/stop are bounded
-// lifecycle operations; tick itself never waits for I/O or sleeps. A future
-// shared event loop watches the returned read fd and monotonic deadline.
+// lifecycle operations. The shared event loop watches the returned read fd
+// and monotonic deadline. Select discard for reactor-owned EOF so process
+// finalization never joins a diagnostic stderr reader on the poll thread.
 // The caller owns packet delivery and must not call tick again while a
 // previously returned packet is awaiting transport acceptance.
 class NativePlaybackSession final {
@@ -25,6 +26,7 @@ public:
     static constexpr std::uint64_t exit_wait_timeout_ns = 3'000'000'000;
     static constexpr std::uint64_t exit_check_interval_ns = 10'000'000;
     enum class Action { idle, paused, wait, packet, completed, failed, invalid_time };
+    enum class Stderr { capture_duration, discard };
     struct Step {
         Action action;
         bool immediate = false;
@@ -41,8 +43,9 @@ public:
         std::uint32_t retry_after_ms;
     };
 
-    explicit NativePlaybackSession(unsigned channels, int32_t bitrate) noexcept
-        : pipeline_(channels, bitrate) {}
+    explicit NativePlaybackSession(unsigned channels, int32_t bitrate,
+        Stderr stderr_mode = Stderr::capture_duration) noexcept
+        : pipeline_(channels, bitrate), stderr_mode_(stderr_mode) {}
 
     NativePlaybackSession(const NativePlaybackSession&) = delete;
     NativePlaybackSession& operator=(const NativePlaybackSession&) = delete;
@@ -97,7 +100,8 @@ private:
             return {MSSV_SESSION_SPAWN_FAILED, EIO, 0};
         mssv_process_session* raw = nullptr;
         Start result{MSSV_SESSION_SPAWN_FAILED, 0, 0};
-        result.status = mssv_session_open(executable, args, count, &raw,
+        const auto open = stderr_mode_ == Stderr::discard ? mssv_session_open_quiet : mssv_session_open;
+        result.status = open(executable, args, count, &raw,
             &result.error, &result.retry_after_ms);
         if (result.status != MSSV_SESSION_STARTED) return result;
         session_.reset(raw);
@@ -255,6 +259,7 @@ private:
 
     std::unique_ptr<mssv_process_session, decltype(&mssv_session_destroy)> session_{nullptr, mssv_session_destroy};
     NativeAudioPipeline pipeline_;
+    const Stderr stderr_mode_;
     std::unique_ptr<IcyDecoderInput> icy_;
     std::optional<PcmFdPump> pump_;
     std::optional<Step> terminal_;

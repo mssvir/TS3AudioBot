@@ -168,9 +168,10 @@ extern "C" int32_t mssv_session_configure_limit(const uint32_t limit)
     return EBUSY;
 }
 
-extern "C" int32_t mssv_session_open(
+namespace {
+int32_t open_session(
     const char* executable, const char* const* arguments, const uint32_t count,
-    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms, bool quiet)
 {
     if (out != nullptr) { *out = nullptr; }
     set_error(native_error, 0);
@@ -197,7 +198,8 @@ extern "C" int32_t mssv_session_open(
             spec.arguments.push_back(std::move(value));
         }
         // Only a structured duration can leave the stderr capture.
-        spec.stderr_capture = StderrCaptureOptions{4096, {}, true};
+        if (!quiet) { spec.stderr_capture = StderrCaptureOptions{4096, {}, true}; }
+        spec.discard_stderr = quiet;
         spec.redirect_stdin = true;
         spec.redirect_stdout = true;
         SessionSlot reservation;
@@ -224,6 +226,21 @@ extern "C" int32_t mssv_session_open(
         set_error(native_error, EIO);
         return MSSV_SESSION_SPAWN_FAILED;
     }
+}
+} // namespace
+
+extern "C" int32_t mssv_session_open(
+    const char* executable, const char* const* arguments, const uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, false);
+}
+
+extern "C" int32_t mssv_session_open_quiet(
+    const char* executable, const char* const* arguments, const uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, true);
 }
 
 extern "C" int32_t mssv_session_take_stdin(mssv_process_session* session)

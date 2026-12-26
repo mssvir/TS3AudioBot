@@ -263,12 +263,12 @@ struct Autoplay {
         return kind!=Input::file||(stat(input.data(),&st)==0&&S_ISREG(st.st_mode));
     }
 
-    Lifecycle::Owner::Start start_media(Lifecycle::Owner& owner,Time now)
+    Lifecycle::Owner::Start start_media(Lifecycle& bots,Time now,Time launch_deadline)
     {
-        std::array<const char*,48> args{};
-        std::size_t count=0;
+        mssv::audio::FfmpegArgs args;
+        args.reserve(48);
         const auto append=[&](std::initializer_list<const char*> options){
-            for(const auto* option:options)args[count++]=option;
+            args.insert(args.end(),options.begin(),options.end());
         };
         append({"-hide_banner","-nostdin","-loglevel","error","-threads","1"});
         if(kind==Input::file){
@@ -285,7 +285,7 @@ struct Autoplay {
         }
         append({"-i",input.data(),"-map","0:a:0","-vn","-sn","-dn","-ac","2","-ar","48000",
             "-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"});
-        return owner.start_media(now,ffmpeg,args.data(),static_cast<std::uint32_t>(count));
+        return bots.start_media(*bot,now,launch_deadline,ffmpeg,std::move(args));
     }
 
     bool prepare(int fd,Lifecycle& bots,const char* decoder,
@@ -429,9 +429,19 @@ struct Autoplay {
         }
         const auto token=owner.token();
         if(!token){
-            const auto result=start_media(owner,now);
-            if(result==Lifecycle::Owner::Start::not_ready)return true;
-            if(result!=Lifecycle::Owner::Start::started)return finish(bots,now);
+            using Start=Lifecycle::Owner::Start;
+            if(!owner.media_requested()){
+                if(!owner.media_can_start(now))return true;
+                const auto launch_deadline=now+std::chrono::seconds{30};
+                const auto result=start_media(bots,now,launch_deadline);
+                if(result==Start::not_ready)return true;
+                if(result!=Start::pending)return finish(bots,now);
+                deadline=launch_deadline;
+                return true;
+            }
+            const auto result=owner.publish_media(now);
+            if(result==Start::pending)return true;
+            if(result!=Start::started)return finish(bots,now);
             deadline=now+std::chrono::seconds{30};
             event("MSSV_NATIVE_AUTOPLAY_PLAYING");
             return true;
