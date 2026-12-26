@@ -648,8 +648,10 @@ int main(int argc,char** argv)
     if(argc==2&&std::string_view(argv[1])=="--help"){
         std::puts("Experimental local daemon: --listener-fd FD (--credential-fd FD | --token-snapshot-fd FD --read-uid-fd FD | --token-store-dir-fd FD --read-uid-fd FD) [--templates-fd FD] [--media-dir-fd FD] [--playlist-dir-fd FD | --playlist-write-dir-fd FD] [--autoplay-fd FD]...");
         std::puts("Use 'commands CONTROLLER_UID' as the media source in a modern profile with --media-dir-fd to receive private !play FILE, !add FILE and !stop commands.");
+        std::puts("Use !pause to toggle a confirmed track, or !resume / !play to resume without opening another file.");
         std::puts("Add --playlist-dir-fd to load local lists with !list queue NAME or !list play NAME [INDEX]. INDEX is zero-based.");
-        std::puts("Use --playlist-write-dir-fd to also enable !list create NAME [TITLE], !list add NAME FILE, !list name NAME TITLE and !list item move NAME FROM TO. Indices are zero-based.");
+        std::puts("Use --playlist-write-dir-fd to edit named lists: !list create NAME [TITLE], !list add NAME FILE, !list name NAME TITLE, !list item move NAME FROM TO, !list item name NAME INDEX TITLE, !list item delete NAME INDEX, !list clear NAME and !list merge DESTINATION SOURCE. Indices are zero-based.");
+        std::puts("!list delete NAME requests permanent deletion; follow its private confirmation prompt.");
         return 0;
     }
     int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1,playlist_dir=-1;

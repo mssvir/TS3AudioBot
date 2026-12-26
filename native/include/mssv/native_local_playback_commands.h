@@ -7,7 +7,7 @@
 
 namespace mssv::ts {
 struct LocalPlaybackRequest {
-    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list};
+    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume};
     struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
     std::uint16_t client;
     Action action;
@@ -33,7 +33,9 @@ struct LocalPlaybackRequest {
     const std::string_view value(command.data(),*size);
     using Action=LocalPlaybackRequest::Action;
     if(value=="!stop")return LocalPlaybackRequest{text->invoker_id,Action::stop,{}};
-    if(value=="!play"||value=="!add")return LocalPlaybackRequest{text->invoker_id,Action::invalid_file,{}};
+    if(value=="!pause")return LocalPlaybackRequest{text->invoker_id,Action::pause,{}};
+    if(value=="!play"||value=="!resume")return LocalPlaybackRequest{text->invoker_id,Action::resume,{}};
+    if(value=="!add")return LocalPlaybackRequest{text->invoker_id,Action::invalid_file,{}};
     constexpr std::string_view add="!add ";
     const auto prefix=value.starts_with(play)?play:value.starts_with(add)?add:std::string_view{};
     if(!prefix.empty()){
@@ -190,10 +192,17 @@ public:
         }
         if(lane!=Type::command||kind!=NotificationKind::TextMessage||intent_)return;
         try{
-            if(auto request=parse_local_playback_request(wire,controller_,self))
+            if(auto request=parse_local_playback_request(wire,controller_,self)){
+                std::optional<std::uint64_t> attachment;
+                if((request->action==Action::pause||request->action==Action::resume)&&play_.playing()&&!launch_){
+                    if(auto* owner=bots_.playback(bot_);owner){
+                        if(const auto token=owner->token())attachment=token->generation;
+                    }
+                }
                 intent_.emplace(Intent{request->action,std::move(request->file),std::move(request->playlist),
                     {{item.handle,item.plan.epoch,item.plan.transport->attempt,request->client},
-                    Time::clock::now()+std::chrono::seconds{15},{},false}});
+                    Time::clock::now()+std::chrono::seconds{15},{},false},attachment});
+            }
         }catch(...){intent_.reset();}
     }
 
@@ -242,6 +251,7 @@ private:
         std::optional<audio::LocalMediaFile> file;
         std::optional<LocalPlaybackRequest::Selection> playlist;
         Proof proof;
+        std::optional<std::uint64_t> attachment{};
     };
     struct PlaylistLoad {
         std::uint64_t token;
@@ -546,6 +556,36 @@ private:
         return true;
     }
 
+    void control_pause(const Intent& intent,Time now)
+    {
+        using State=typename Lifecycle::TransportReactor::State;
+        const auto& session=intent.proof.session;
+        auto* owner=bots_.playback(bot_);
+        const auto token=owner?owner->token():std::nullopt;
+        if(!intent.attachment||!token||token->generation!=*intent.attachment||
+            !play_.playing()||play_.phase()!=NativePlayManager::Phase::idle||launch_){
+            enqueue_reply(session,now,"No confirmed track is available for playback control.");
+            return;
+        }
+        auto& reactor=bots_.reactor();
+        const auto outcome=reactor.outcome(*token);
+        if(!outcome||(outcome->state!=State::active&&outcome->state!=State::blocked&&outcome->state!=State::paused)){
+            enqueue_reply(session,now,"No confirmed track is available for playback control.");
+            return;
+        }
+        // Match the managed pause toggle. Resume and argument-free play
+        // are idempotent and do not start an unadmitted replacement track.
+        if(outcome->state==State::paused){
+            enqueue_reply(session,now,reactor.resume(*token)?"Playback resumed.":"Could not resume playback.");
+        }else if(intent.action==Action::resume){
+            enqueue_reply(session,now,"Playback is already running.");
+        }else{
+            // The reactor retains any not-yet-staged packet. A datagram
+            // already owned by the transport may finish sending.
+            enqueue_reply(session,now,reactor.pause(*token)?"Playback paused.":"Could not pause playback.");
+        }
+    }
+
     [[nodiscard]] bool apply(Time now)
     {
         auto intent=std::move(*intent_);intent_.reset();
@@ -560,6 +600,7 @@ private:
             enqueue_reply(session,now,playing?"Playback stopped.":"No playback is active.");
             return true;
         }
+        if(intent.action==Action::pause||intent.action==Action::resume){control_pause(intent,now);return true;}
         if(load_){enqueue_reply(session,now,"A playlist request is pending.");return true;}
         if(intent.action==Action::invalid_list){
             enqueue_reply(session,now,"Invalid playlist name, file, title or index.");

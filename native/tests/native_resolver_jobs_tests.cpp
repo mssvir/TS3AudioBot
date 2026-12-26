@@ -175,13 +175,22 @@ struct LocalCommandPortFixture : PlaybackPortFixture {
         }
     } connection_port;
     struct TransportReactor {
-        enum class State {active,idle,failed,completed};
+        enum class State {active,idle,failed,completed,paused,blocked};
         struct Outcome {State state;};
         State state=State::active;
         struct Playout {std::uint64_t accepted_packets;};
         std::uint64_t packets=0;
+        unsigned pauses=0,resumes=0;
         std::optional<Outcome> outcome(Owner::Token)const{return Outcome{state};}
         std::optional<Playout> playout(Owner::Token)const{return Playout{packets};}
+        bool pause(Owner::Token){
+            if(state!=State::active&&state!=State::blocked)return false;
+            ++pauses;state=State::paused;return true;
+        }
+        bool resume(Owner::Token){
+            if(state!=State::paused)return false;
+            ++resumes;state=State::active;return true;
+        }
     } audio_port;
     Registry& registry(){return registry_port;}
     Connections& connections(){return connection_port;}
@@ -426,10 +435,33 @@ void local_queue_continuation(){
     send(R"(!list\squeue\s../preset)");respond(2);flush_reply();
     assert(port.files_started.empty()&&!lists.take());
 
+    send("!pause");respond(2);flush_reply();
+    assert(port.audio_port.pauses==0&&port.connection_port.replies.back()=="No confirmed track is available for playback control.");
     send(R"(!play\sone.wav)");respond(2);
     assert(port.files_started==std::vector<std::string>{"one.wav"});
     port.audio_port.packets=1;service();flush_reply();
+    send("!pause");respond(2,"clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    assert(port.audio_port.pauses==0&&!port.connection_port.tracking);
+    send("!pause");
+    // Simulate a replacement attachment while the clientinfo proof is in flight.
+    port.owner.attached->generation=8;
+    respond(2);flush_reply();
+    assert(port.audio_port.pauses==0);
+    port.owner.attached->generation=7;
+    port.audio_port.state=State::blocked;
+    send("!pause");respond(2);flush_reply();
+    assert(port.audio_port.state==State::paused&&port.audio_port.pauses==1&&
+        port.connection_port.replies.back()=="Playback paused."&&port.stopped==0);
     send(R"(!add\stwo.ogg)");respond(2);flush_reply();
+    assert(port.audio_port.state==State::paused&&port.files_started.size()==1);
+    send("!play");respond(2);flush_reply();
+    assert(port.audio_port.state==State::active&&port.audio_port.resumes==1&&
+        port.connection_port.replies.back()=="Playback resumed.");
+    send("!resume");respond(2);flush_reply();
+    assert(port.audio_port.resumes==1&&port.connection_port.replies.back()=="Playback is already running.");
+    send("!pause");respond(2);flush_reply();
+    send("!pause");respond(2);flush_reply();
+    assert(port.audio_port.pauses==2&&port.audio_port.resumes==2&&port.stopped==0&&port.files_started.size()==1);
     send(R"(!add\sthree.flac)");respond(2);flush_reply();
     assert(port.files_started.size()==1&&port.connection_port.replies.back()=="Queued for playback.");
 
@@ -459,7 +491,11 @@ void local_queue_continuation(){
     assert(port.files_started.size()==3&&port.files_started.back()=="four.wav");
     port.audio_port.packets=1;service();flush_reply();
     send(R"(!add\sfive.mp3)");respond(2);flush_reply();
+    send("!pause");respond(2);flush_reply();
+    assert(port.audio_port.state==State::paused);
     send("!stop");respond(2);flush_reply();
+    assert(!port.owner.attached);
+    port.audio_port.state=State::active;
     service();
     assert(port.stopped==3&&port.files_started.size()==3&&!port.connection_port.tracking);
 
