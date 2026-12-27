@@ -17,8 +17,8 @@ int main(){
     const std::string audio_bytes("\x00\x00\x00\x10" "ftypM4A fixture!",16);
     const std::string webm("\x1a\x45\xdf\xa3" "data",8);
     const std::string jpg("\xff\xd8\xff" "fixture" "\xff\xd9",12);
-    const std::array<Http::Pin,3> pins{{{"r1.googlevideo.com","93.184.216.34"},{"i.ytimg.com","93.184.216.35"},
-        {"manifest.googlevideo.com","93.184.216.36"}}};
+    const std::array<Http::Pin,4> pins{{{"r1.googlevideo.com","93.184.216.34"},{"i.ytimg.com","93.184.216.35"},
+        {"manifest.googlevideo.com","93.184.216.36"},{"r3.googlevideo.com","93.184.216.37"}}};
     auto http=Http::admit(pins);assert(http);
     // Proxy configuration must not relax host or destination admission.
     auto routed=Http::admit(pins,10809);assert(routed&&routed->admitted_audio_uri(audio_url));
@@ -43,7 +43,7 @@ int main(){
     NativeWebResponse reply{E::none,200,audio_bytes,"audio/mp4"};
     const Http::Fetch fetch=[&](const auto& req,const auto& resolve,const auto* cancel){
         ++calls;
-        assert(req.max_redirects==0&&req.headers.empty()&&req.body.empty()&&req.method=="GET"&&req.timeout_ms>0&&cancel&&!cancel->load());
+        assert(req.max_redirects==0&&req.capture_redirect&&req.headers.empty()&&req.body.empty()&&req.method=="GET"&&req.timeout_ms>0&&cancel&&!cancel->load());
         if(req.url.starts_with("https://r1.googlevideo.com/")){
             assert(req.url==*native_utf16_to_utf8(audio_url)&&req.max_body==Http::max_audio);
             assert(resolve("r1.googlevideo.com",443,"https")==pins[0].ipv4);
@@ -79,9 +79,43 @@ int main(){
     result=http->prepare_audio(c,audio_url,fetch);assert(result.ok()&&result.format==FfmpegFileFormat::webm);
     args=ffmpeg_file_pipe_args(result.format);assert(args&&std::ranges::find(*args,"matroska")!=args->end());
     result.input.reset();
+    reply={E::none,200,audio_bytes,"Video/MP4"};
+    result=http->prepare_audio(c,audio_url,fetch);assert(result.ok()&&result.format==FfmpegFileFormat::m4a);
+    reply.content_type="video/3gpp";result=http->prepare_audio(c,audio_url,fetch);assert(result.ok()&&result.format==FfmpegFileFormat::m4a);
+    reply={E::none,200,webm,"video/webm"};result=http->prepare_audio(c,audio_url,fetch);assert(result.ok()&&result.format==FfmpegFileFormat::webm);
+    const std::string flv("FLV\x01\x05\x00\x00\x00\x09\x00\x00\x00\x00",13);
+    reply={E::none,200,flv,"video/x-flv"};result=http->prepare_audio(c,audio_url,fetch);assert(result.ok()&&result.format==FfmpegFileFormat::flv);
+    args=ffmpeg_file_pipe_args(result.format);assert(args&&std::ranges::find(*args,"flv")!=args->end()&&std::ranges::find(*args,"-vn")!=args->end());
+    reply.body[4]=1;assert(http->prepare_audio(c,audio_url,fetch).error==E::invalid);
+    result.input.reset();
     reply.content_type="text/html";assert(http->prepare_audio(c,audio_url,fetch).error==E::invalid);
     reply={E::none,206,audio_bytes,"audio/mp4"};assert(http->prepare_audio(c,audio_url,fetch).error==E::status);
     reply={E::redirect,302};assert(http->prepare_audio(c,audio_url,fetch).error==E::redirect);
+    std::string location="https://r3.googlevideo.com/videoplayback?sig=redirected&expire=4102444800";
+    unsigned hops=0;bool loop=false;
+    const Http::Fetch redirects=[&](const auto& req,const auto& resolve,const auto*){
+        assert(req.max_redirects==0&&req.capture_redirect&&req.headers.empty());++hops;
+        if(req.url==*native_utf16_to_utf8(audio_url)){
+            assert(resolve(pins[0].host,443,"https")==pins[0].ipv4&&!resolve(pins[3].host,443,"https"));
+            return NativeWebResponse{E::redirect,302,{},{},location};
+        }
+        assert(req.url==location&&resolve(pins[3].host,443,"https")==pins[3].ipv4&&!resolve(pins[0].host,443,"https"));
+        if(loop)return NativeWebResponse{E::redirect,302,{},{},*native_utf16_to_utf8(audio_url)};
+        return NativeWebResponse{E::none,200,audio_bytes,"audio/mp4"};
+    };
+    result=http->prepare_audio(c,audio_url,redirects);assert(result.ok()&&hops==2);
+    hops=0;loop=true;assert(http->prepare_audio(c,audio_url,redirects).error==E::redirect&&hops==2);
+    loop=false;
+    for(auto invalid:{"https://r2.googlevideo.com/videoplayback?sig=x","https://127.0.0.1/videoplayback?sig=x",
+        "https://r3.googlevideo.com:443/videoplayback?sig=x","http://r3.googlevideo.com/videoplayback?sig=x",
+        "https://r3.googlevideo.com/videoplayback?expire=1","https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg"}){
+        location=invalid;hops=0;assert(http->prepare_audio(c,audio_url,redirects).error==E::redirect&&hops==1);
+    }
+    hops=0;
+    auto chain=http->prepare_audio(c,audio_url,[&](const auto&,const auto&,const auto*){
+        return NativeWebResponse{E::redirect,302,{},{},"https://r3.googlevideo.com/videoplayback?sig="+std::to_string(++hops)};
+    });
+    assert(chain.error==E::redirect&&hops==3);
     reply={E::none,200,std::string(Http::max_audio+1,'x'),"audio/mp4"};
     assert(http->prepare_audio(c,audio_url,fetch).error==E::too_large);
     unsigned images=0;const NativeResolver::ThumbnailConsumer consumer=[&](auto payload){

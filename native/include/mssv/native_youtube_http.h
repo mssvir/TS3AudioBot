@@ -143,12 +143,23 @@ private:
     }
     static std::optional<Format> audio_format(std::string_view mime,std::string_view bytes)noexcept{
         mime=mime.substr(0,mime.find(';'));
-        if((mime=="audio/mp4"||mime=="audio/x-m4a")&&bytes.size()>=16&&bytes.substr(4,4)=="ftyp"){
+        const auto type=[&](std::string_view expected){
+            return std::ranges::equal(mime,expected,[](unsigned char a,unsigned char b){return (a>='A'&&a<='Z'?a+32:a)==b;});
+        };
+        if((type("audio/mp4")||type("audio/x-m4a")||type("video/mp4")||type("audio/3gpp")||type("video/3gpp"))&&
+            bytes.size()>=16&&bytes.substr(4,4)=="ftyp"){
             std::uint32_t size=0;
             for(unsigned i=0;i<4;++i)size=(size<<8)|static_cast<unsigned char>(bytes[i]);
             if(size>=16&&size<=bytes.size())return Format::m4a;
         }
-        if(mime=="audio/webm"&&bytes.size()>=5&&bytes.starts_with("\x1a\x45\xdf\xa3"))return Format::webm;
+        if((type("audio/webm")||type("video/webm"))&&bytes.size()>=5&&bytes.starts_with("\x1a\x45\xdf\xa3"))return Format::webm;
+        if(type("video/x-flv")&&bytes.size()>=13&&bytes.starts_with("FLV")&&bytes[3]==1){
+            const auto flags=static_cast<unsigned char>(bytes[4]);
+            if(!(flags&4)||(flags&~5u))return {};
+            std::uint32_t offset=0;
+            for(unsigned i=5;i<9;++i)offset=(offset<<8)|static_cast<unsigned char>(bytes[i]);
+            if(offset>=9&&offset<=bytes.size()-4&&bytes.substr(offset,4)==std::string_view("\0\0\0\0",4))return Format::flv;
+        }
         return {};
     }
     static bool jpeg(std::string_view mime,std::string_view bytes)noexcept{
@@ -170,33 +181,45 @@ private:
         if(c.stop.stop_requested())return {E::cancelled};
         if(Clock::now()>=deadline)return {E::timeout};
         if(!c.admit||requested.size()>8192)return {E::denied};
-        auto url=native_utf16_to_utf8(requested);if(!url)return {E::denied};
-        auto host=authority(*url);if(!host||!asset_path(*url,*host,kind))return {E::denied};
-        const auto pin=pins_.find(*host);
-        if(pin==pins_.end()||!c.admit(requested))return {E::denied};
-        const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
-        if(remaining<=0)return {E::timeout};
         std::atomic_bool cancelled{false};
         const std::stop_callback callback(c.stop,[&]{cancelled.store(true,std::memory_order_relaxed);});
-        if(cancelled.load(std::memory_order_relaxed))return {E::cancelled};
-        NativeWebRequest req{};req.url=std::move(*url);req.max_body=cap;
-        req.max_redirects=0;req.timeout_ms=static_cast<long>(remaining);
-        // Exact destination pin and TLS name apply on either egress route.
-        // No extractor-provided headers or credentials are forwarded.
-        const NativeWebWrapper::Resolve resolve=[&pin](std::string_view name,unsigned port,std::string_view scheme)
-            ->std::optional<std::string>{
-            if(name!=pin->first||port!=443||scheme!="https")return {};
-            return pin->second;
-        };
-        auto response=fetch?fetch(req,resolve,&cancelled):upstream_proxy_port_?
-            NativeWebWrapper::send_via_loopback_connect(req,resolve,&cancelled,upstream_proxy_port_):
-            NativeWebWrapper::send(req,resolve,&cancelled);
-        if(c.stop.stop_requested())return {E::cancelled};
-        if(Clock::now()>=deadline)return {E::timeout};
-        if(response.error!=E::none)return {response.error};
-        if(response.status!=200)return {E::status};
-        if(response.body.size()>cap)return {E::too_large};
-        return response;
+        constexpr std::size_t max_redirects=2;
+        std::array<ResourceText,max_redirects+1> seen{};seen[0]=requested;
+        for(std::size_t hop=0;hop<=max_redirects;++hop){
+            if(cancelled.load(std::memory_order_relaxed))return {E::cancelled};
+            auto url=native_utf16_to_utf8(seen[hop]);if(!url)return {hop?E::redirect:E::denied};
+            auto host=authority(*url);if(!host||!asset_path(*url,*host,kind))return {hop?E::redirect:E::denied};
+            const auto pin=pins_.find(*host);
+            if(pin==pins_.end()||!c.admit(seen[hop]))return {hop?E::redirect:E::denied};
+            const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
+            if(remaining<=0)return {E::timeout};
+            NativeWebRequest req{};req.url=std::move(*url);req.max_body=cap;
+            req.max_redirects=0;req.capture_redirect=true;req.timeout_ms=static_cast<long>(remaining);
+            // A redirect must acquire a new exact pin for the same asset
+            // class. No URL, credentials or automatic redirect authority is
+            // handed to libcurl or the decoder for an unadmitted next hop.
+            const NativeWebWrapper::Resolve resolve=[&pin](std::string_view name,unsigned port,std::string_view scheme)
+                ->std::optional<std::string>{
+                if(name!=pin->first||port!=443||scheme!="https")return {};
+                return pin->second;
+            };
+            auto response=fetch?fetch(req,resolve,&cancelled):upstream_proxy_port_?
+                NativeWebWrapper::send_via_loopback_connect(req,resolve,&cancelled,upstream_proxy_port_):
+                NativeWebWrapper::send(req,resolve,&cancelled);
+            if(c.stop.stop_requested())return {E::cancelled};
+            if(Clock::now()>=deadline)return {E::timeout};
+            if(response.error==E::redirect){
+                if(hop==max_redirects||!response.redirect_location||response.redirect_location->size()>8192)return {E::redirect};
+                auto next=native_utf8_to_utf16(*response.redirect_location);
+                if(!next||next->empty()||std::ranges::find(seen,*next)!=seen.end())return {E::redirect};
+                seen[hop+1]=std::move(*next);continue;
+            }
+            if(response.error!=E::none)return {response.error};
+            if(response.status!=200)return {E::status};
+            if(response.body.size()>cap)return {E::too_large};
+            response.redirect_location.reset();return response;
+        }
+        return {E::redirect};
     }
 public:
     // Administrator-controlled immutable exact public IPv4 pins. No wildcard
