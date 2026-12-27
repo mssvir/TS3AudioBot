@@ -12,7 +12,7 @@ template<std::size_t Workers=2,std::size_t Capacity=32>
 class NativeResolverJobs {
 public:
     using Clock=std::chrono::steady_clock;
-    enum class Kind {link,playlist,by_id};
+    enum class Kind {link,playlist,by_id,search};
     struct Request{
         std::uint64_t route=0; // unique bot lifetime ID, assigned by service
         Kind kind=Kind::link;
@@ -29,8 +29,10 @@ public:
         std::optional<NativePlayResource> play;
         std::optional<NativePlaylist> playlist;
         bool cleanup_failed=false;
+        std::optional<std::vector<NativeAudioResource>> search;
         [[nodiscard]] bool ok()const noexcept{
-            return error==NativeResolveError::none&&!cleanup_failed&&(play.has_value()!=playlist.has_value());
+            return error==NativeResolveError::none&&!cleanup_failed&&
+                (unsigned(play.has_value())+unsigned(playlist.has_value())+unsigned(search.has_value())==1);
         }
     };
     // Receives sole scratch custody, including on failure. Must either
@@ -56,6 +58,10 @@ private:
                 if(j.request.kind==Kind::playlist){
                     auto r=j.resolver->load_playlist(c,j.request.link,type);
                     j.result.error=r.error;j.result.playlist=std::move(r.value);
+                }else if(j.request.kind==Kind::search){
+                    if(!type){j.result.error=NativeResolveError::invalid;return;}
+                    auto r=j.resolver->search(c,*type,j.request.link);
+                    j.result.error=r.error;j.result.search=std::move(r.value);
                 }else{
                     auto r=j.request.kind==Kind::by_id?j.resolver->load(c,j.request.resource):
                         j.resolver->load(c,j.request.link,type);
@@ -69,6 +75,7 @@ private:
                         if(j.request.metadata_only){
                             metadata.resource=std::move(resource.resource);
                             metadata.play_info=std::move(resource.play_info);
+                            metadata.song_info=std::move(resource.song_info);
                         }
                         if(!j.retire(j.retirement_context,std::move(resource))){
                             j.result.cleanup_failed=true;j.result.error=NativeResolveError::internal_error;return;
@@ -78,14 +85,23 @@ private:
                             else j.result.error=NativeResolveError::unavailable;
                         }
                     }
+                    if(j.request.metadata_only&&j.result.play){
+                        // Canonical durable data never needs the current signed
+                        // play URI, admitted scratch path or image payload.
+                        j.result.play->play_uri.clear();
+                        j.result.play->temporary_file_path.reset();
+                        j.result.play->embedded_image.reset();
+                    }
                 }
+                if(j.result.error==NativeResolveError::cleanup_failed)j.result.cleanup_failed=true;
                 if(c.cancelled()){
-                    j.result.play.reset();j.result.playlist.reset();j.result.error=NativeResolveError::cancelled;
+                    j.result.play.reset();j.result.playlist.reset();j.result.search.reset();
+                    if(!j.result.cleanup_failed)j.result.error=NativeResolveError::cancelled;
                 }
             }catch(...){
                 if(j.result.play&&j.result.play->temporary_file)
                     j.result.cleanup_failed=!j.retire(j.retirement_context,std::move(*j.result.play));
-                j.result.play.reset();j.result.playlist.reset();j.result.error=NativeResolveError::internal_error;
+                j.result.play.reset();j.result.playlist.reset();j.result.search.reset();j.result.error=NativeResolveError::internal_error;
             }
         }
     };
@@ -111,6 +127,7 @@ public:
         if(closed_||cleanup_failed_||!resolver_||!retire_||wake_.fd()<0||!request.route||!request.admit||
             request.deadline<=Clock::now()||serial_==UINT64_MAX||jobs_.size()>=Capacity||
             request.link.size()>NativeResourceResolver::max_input||
+            (request.kind==Kind::search&&(!request.type||request.type->empty()||request.link.empty()))||
             (request.type&&request.type->size()>64))return {};
         auto token=++serial_;
         auto job=std::make_unique<Job>();
@@ -132,7 +149,7 @@ public:
         if(result.cleanup_failed)cleanup_failed_=true;
         if(completion->state==WorkerCompletionState::cancelled||job.stop.stop_requested()||
             Clock::now()>=job.request.deadline){
-            result.play.reset();result.playlist.reset();
+            result.play.reset();result.playlist.reset();result.search.reset();
             if(!result.cleanup_failed)result.error=NativeResolveError::cancelled;
         }
         jobs_.erase(it);return result;

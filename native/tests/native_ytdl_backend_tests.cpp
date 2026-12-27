@@ -1,5 +1,6 @@
 // Licensed under OSL-3.0. Offline typed backend and quiet process fixtures.
 #include "mssv/native_ytdl_capture.h"
+#include "mssv/native_resolver_jobs.h"
 #include <cassert>
 #include <cstdlib>
 #include <iostream>
@@ -53,8 +54,8 @@ void backend(){
     reply={S::failed};
     assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::provider_error);
     reply={S::cleanup_failed};
-    assert(direct.search(context,u"song").error==NativeResolveError::internal_error);
-    assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::internal_error);
+    assert(direct.search(context,u"song").error==NativeResolveError::cleanup_failed);
+    assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::cleanup_failed);
     stop.request_stop();size=targets.size();
     assert(direct.search(context,u"song").error==NativeResolveError::cancelled&&targets.size()==size);
 }
@@ -88,6 +89,61 @@ void capture(const std::string& executable){
     std::stop_source stop;stop.request_stop();
     assert(runner(invocation,stop.get_token(),deadline()).status==S::cancelled&&mssv_session_active_count()==before);
 }
+
+void shared_worker(){
+    using Jobs=NativeResolverJobs<1,4>;
+    using S=NativeYtdlStatus;
+    std::atomic_bool enter_cleanup=false,entered=false;
+    auto registry=std::make_shared<NativeResourceResolver>();
+    const auto owner=std::this_thread::get_id();
+    NativeYtdlMetadataBackend adapter("/trusted/yt-dlp",[&](const auto& invocation,auto stop,auto deadline){
+        assert(std::this_thread::get_id()!=owner);
+        if(enter_cleanup){
+            entered=true;
+            while(!stop.stop_requested()&&Jobs::Clock::now()<deadline)std::this_thread::sleep_for(1ms);
+            return NativeYtdlCapture{S::cleanup_failed};
+        }
+        if(invocation.arguments.back().starts_with("ytsearch10:"))return NativeYtdlCapture{S::ok,
+            R"({"entries":[{"id":"abcdefghijk","title":"Track","ie_key":"Youtube"}]})"};
+        return NativeYtdlCapture{S::ok,json};
+    });
+    assert(adapter.register_with(*registry));registry->seal();
+    Jobs jobs(registry,[](void*,NativePlayResource&&)noexcept{assert(false);return false;});
+    const auto take=[&](){
+        const auto until=Jobs::Clock::now()+3s;
+        while(Jobs::Clock::now()<until){
+            assert(jobs.drain_wake());
+            if(auto result=jobs.take())return std::move(*result);
+            pollfd fd{jobs.fd(),POLLIN,0};(void)poll(&fd,1,20);
+        }
+        std::abort();
+    };
+    const auto request=[](){
+        Jobs::Request req;req.route=5;req.type=u"youtube";req.deadline=Jobs::Clock::now()+3s;
+        req.admit=[](auto url){return url.starts_with(u"https://www.youtube.com/")||url.starts_with(u"https://audio.example/");};
+        return req;
+    };
+    auto query=request();query.kind=Jobs::Kind::search;query.link=u"literal query";
+    const auto search=jobs.submit(query);assert(search);
+    auto result=take();assert(result.ok()&&result.token==*search&&result.route==5&&result.search&&
+        result.search->size()==1&&result.search->front().resource_id==video&&!result.play&&!result.playlist);
+    query.type.reset();assert(!jobs.submit(query));
+    auto meta=request();meta.kind=Jobs::Kind::by_id;meta.resource={video,{},u"youtube",{}};meta.metadata_only=true;
+    assert(jobs.submit(meta));result=take();
+    assert(result.ok()&&result.play&&result.play->play_uri.empty()&&result.play->resource.resource_id==video&&result.play->song_info);
+    meta.metadata_only=false;assert(jobs.submit(meta));result=take();
+    assert(result.ok()&&result.play&&result.play->play_uri==u"https://audio.example/audio?sig=private");
+    // A cancelled worker whose process cleanup is unconfirmed must preserve
+    // that diagnostic, quarantine new admissions, and publish no URI.
+    enter_cleanup=true;query=request();query.kind=Jobs::Kind::search;query.link=u"other query";
+    auto token=jobs.submit(query);assert(token);
+    const auto until=Jobs::Clock::now()+2s;
+    while(!entered&&Jobs::Clock::now()<until)std::this_thread::sleep_for(1ms);
+    assert(entered&&jobs.cancel(*token,5));result=take();
+    assert(result.cleanup_failed&&result.error==NativeResolveError::cleanup_failed&&!result.ok()&&!result.search&&
+        jobs.cleanup_failed()&&!jobs.submit(request()));
+    jobs.shutdown();
+}
 }
 int main(int argc,char** argv){
     if(argc==3&&std::string_view(argv[1])=="--fixture"){
@@ -113,5 +169,5 @@ int main(int argc,char** argv){
         if(mode=="sleep"){std::this_thread::sleep_for(2s);return 0;}
         return 2;
     }
-    assert(argc==1);backend();capture(argv[0]);
+    assert(argc==1);backend();shared_worker();capture(argv[0]);
 }

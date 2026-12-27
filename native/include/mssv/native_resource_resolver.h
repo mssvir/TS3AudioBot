@@ -19,7 +19,7 @@
 
 namespace mssv {
 enum class NativeMatchCertainty { never, only_if_last, always };
-enum class NativeResolveError { none, invalid, unavailable, rejected, not_found, provider_error, internal_error, cancelled };
+enum class NativeResolveError { none, invalid, unavailable, rejected, not_found, provider_error, internal_error, cancelled, cleanup_failed };
 template<class T>
 struct NativeResolveResult {
     std::optional<T> value;
@@ -141,7 +141,7 @@ public:
             auto* r=find(resource.resource.audio_type);
             if(!r||!r->thumbnail)return NativeResolveError::unavailable;
             auto status=r->thumbnail(c,resource,consumer);
-            return c.cancelled()?NativeResolveError::cancelled:status;
+        return c.cancelled()&&status!=NativeResolveError::cleanup_failed?NativeResolveError::cancelled:status;
         }catch(...){return NativeResolveError::internal_error;}
     }
 private:
@@ -165,7 +165,7 @@ private:
     template<class T>
     [[nodiscard]] static NativeResolveResult<T> finish(const NativeResolveContext& c,NativeResolveResult<T> r){
         using R=NativeResolveResult<T>;
-        if(c.cancelled())r.error=NativeResolveError::cancelled;
+        if(c.cancelled()&&r.error!=NativeResolveError::cleanup_failed)r.error=NativeResolveError::cancelled;
         if(r.error==NativeResolveError::none&&!r.value)return R::failure(NativeResolveError::internal_error);
         if(!r.ok()){
             if constexpr(std::is_same_v<T,NativePlayResource>){

@@ -59,7 +59,7 @@ inline NativeResolveError error(NativeYtdlStatus status)noexcept{
     case NativeYtdlStatus::denied:case NativeYtdlStatus::overflow:return NativeResolveError::rejected;
     case NativeYtdlStatus::cancelled:case NativeYtdlStatus::timeout:return NativeResolveError::cancelled;
     case NativeYtdlStatus::unavailable:return NativeResolveError::unavailable;
-    case NativeYtdlStatus::cleanup_failed:return NativeResolveError::internal_error;
+    case NativeYtdlStatus::cleanup_failed:return NativeResolveError::cleanup_failed;
     default:return NativeResolveError::provider_error;
     }
 }

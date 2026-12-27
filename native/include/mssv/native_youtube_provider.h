@@ -121,10 +121,11 @@ public:
             auto result=downloaded(c,r);
             if(result.ok()||mode_==NativeYoutubePlaybackMode::direct_download||
                 result.error==NativeResolveError::cancelled||result.error==NativeResolveError::rejected||
-                result.error==NativeResolveError::internal_error)return result;
+                result.error==NativeResolveError::internal_error||result.error==NativeResolveError::cleanup_failed)return result;
         }
         if(!backend_.metadata)return Play::failure(NativeResolveError::unavailable);
         auto data=backend_.metadata(c,r.resource_id);
+        if(data.error==NativeResolveError::cleanup_failed)return Play::failure(data.error);
         if(c.cancelled())return Play::failure(NativeResolveError::cancelled);
         if(!data.ok()){
             if(data.error==NativeResolveError::rejected||data.error==NativeResolveError::cancelled||
