@@ -10,7 +10,7 @@
 namespace mssv::ts {
 using YoutubeResolverJobs=NativeResolverJobs<1,8>;
 struct LocalPlaybackRequest {
-    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek,volume,invalid_volume,youtube_search,invalid_search};
+    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek,volume,invalid_volume,youtube_search,invalid_search,youtube_playlist_play,youtube_playlist_add};
     struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
     std::uint16_t client;
     Action action;
@@ -97,6 +97,16 @@ struct LocalPlaybackRequest {
     if(!prefix.empty()){
         const auto action=prefix==play?Action::play:Action::add;
         const auto source=value.substr(prefix.size());
+        constexpr std::string_view playlist_prefix="https://www.youtube.com/playlist?list=";
+        if(source.starts_with(playlist_prefix)){
+            LocalPlaybackRequest request{text->invoker_id,Action::invalid_file,{}};
+            auto id=native_utf8_to_utf16(source.substr(playlist_prefix.size()));
+            if(id&&provider_detail::slug(*id,256)){
+                request.action=prefix==play?Action::youtube_playlist_play:Action::youtube_playlist_add;
+                request.query=u"https://www.youtube.com/playlist?list="+*id;
+            }
+            return request;
+        }
         if(auto id=youtube_id(source,false)){
             LocalPlaybackRequest request{text->invoker_id,action,{}};request.youtube=std::move(id);return request;
         }
@@ -302,6 +312,8 @@ public:
                 if(token==intent_token&&intent_&&!accept_proof(intent_->proof,item,result,intent_token))intent_.reset();
                 if(token==reply_token&&replies_[0]&&!accept_proof(replies_[0]->proof,item,result,reply_token))pop_reply();
                 if(token==playlist_token&&load_&&!accept_proof(load_->proof,item,result,playlist_token))load_->valid=false;
+                if(token==youtube_playlist_token&&youtube_search_&&youtube_search_->publication&&
+                    !accept_proof(*youtube_search_->publication,item,result,youtube_playlist_token))cancel_youtube_search();
                 if(token==advance_token&&advance_&&play_.request()&&
                     !accept_proof(*advance_,item,result,advance_token)){
                     // The grant belongs to the selected index, including on
@@ -343,14 +355,14 @@ public:
             else if(!request_proof(proof,item,now,intent_token))intent_.reset();
         }
         if(!service_playlist(item,now))return false;
-        service_youtube_search(now);
+        service_youtube_search(item,now);
         if(!service_playback(*owner,item,now))return false;
         if(!service_queue(*owner,item,now))return false;
         service_replies(item,now);
         return true;
     }
 private:
-    static constexpr std::uint64_t intent_token=2,reply_token=3,send_token=4,advance_token=5,playlist_token=6;
+    static constexpr std::uint64_t intent_token=2,reply_token=3,send_token=4,advance_token=5,playlist_token=6,youtube_playlist_token=7;
     using Action=LocalPlaybackRequest::Action;
     using Storage=LocalPlaylistJobs::Action;
     struct Session {
@@ -401,6 +413,8 @@ private:
         Session session;
         Time deadline;
         std::optional<YoutubeResolverJobs::Result> result{};
+        bool playlist=false,play_only=false;
+        std::optional<Proof> publication{};
     };
     struct PlaylistLoad {
         std::uint64_t token;
@@ -570,7 +584,7 @@ private:
         }
     }
 
-    void service_youtube_search(Time now){
+    void service_youtube_search(const ConnectionPollItem& item,Time now){
         if(!youtube_search_)return;
         auto& pending=*youtube_search_;
         if(!current(pending.session,now)){cancel_youtube_search();return;}
@@ -578,6 +592,30 @@ private:
             enqueue_reply(pending.session,now,"YouTube search timed out.");cancel_youtube_search();return;
         }
         if(!pending.result)return;
+        if(pending.playlist){
+            if(!pending.result->ok()||!pending.result->playlist){
+                enqueue_reply(pending.session,now,"YouTube playlist resolution failed.");youtube_search_.reset();return;
+            }
+            if(!pending.publication)pending.publication=Proof{pending.session,pending.deadline,{},false};
+            if(!pending.publication->verified){
+                if(!request_proof(*pending.publication,item,now,youtube_playlist_token))cancel_youtube_search();
+                return;
+            }
+            auto completed=std::move(pending);youtube_search_.reset();
+            if(completed.play_only&&(play_.playing()||play_.phase()!=NativePlayManager::Phase::idle)){
+                enqueue_reply(completed.session,now,"Playback is busy. Use !add or !stop.");return;
+            }
+            const auto entries=completed.result->playlist->items();
+            if(entries.empty()){enqueue_reply(completed.session,now,"No playable YouTube playlist entries.");return;}
+            std::vector<NativePlaylistItem> tracks;tracks.reserve(entries.size());
+            for(const auto& entry:entries){
+                if(entry.resource.audio_type!=u"youtube"||!provider_detail::video_id(entry.resource.resource_id)){
+                    enqueue_reply(completed.session,now,"Invalid YouTube playlist entry.");return;
+                }
+                tracks.push_back({{entry.resource.resource_id,entry.resource.title,u"youtube",{}},{}});
+            }
+            enqueue_tracks(tracks,*completed.publication,now,"YouTube playlist queued.");return;
+        }
         if(std::ranges::all_of(replies_,[](const auto& reply){return reply.has_value();}))return;
         if(pending.result->ok()&&pending.result->search)
             enqueue_owned_reply(pending.session,now,format_youtube_search_results(*pending.result->search));
@@ -859,8 +897,10 @@ private:
         const auto& session=intent.proof.session;
         if(intent.action==Action::stop){
             const bool loading=load_&&!load_->editing;
-            const bool playing=play_.playing()||launch_||!grants_.empty()||loading||youtube_load_.has_value();
+            const bool loading_youtube=youtube_search_&&youtube_search_->playlist;
+            const bool playing=play_.playing()||launch_||!grants_.empty()||loading||loading_youtube||youtube_load_.has_value();
             if(loading)cancel_playlist();
+            if(loading_youtube)cancel_youtube_search();
             cancel_youtube_load();
             if(!playback_.stop(now))return false;
             finish_launch(now,"Playback cancelled.");
@@ -872,16 +912,25 @@ private:
         if(intent.action==Action::invalid_volume){enqueue_reply(session,now,"Choose a whole volume level or +/- change from 0 to 100.");return true;}
         if(intent.action==Action::volume){control_volume(intent,now);return true;}
         if(intent.action==Action::invalid_search){enqueue_reply(session,now,"Use !search from youtube QUERY.");return true;}
-        if(intent.action==Action::youtube_search){
+        if(intent.action==Action::youtube_search||intent.action==Action::youtube_playlist_play||intent.action==Action::youtube_playlist_add){
+            const bool playlist=intent.action!=Action::youtube_search;
+            const bool play_only=intent.action==Action::youtube_playlist_play;
             if(!youtube_||!youtube_admit_||!intent.query){enqueue_reply(session,now,"YouTube search is not configured.");return true;}
-            if(youtube_search_){enqueue_reply(session,now,"A YouTube search is already pending.");return true;}
-            YoutubeResolverJobs::Request job;job.route=playlist_route();job.kind=YoutubeResolverJobs::Kind::search;
+            if(youtube_search_){enqueue_reply(session,now,"A YouTube discovery request is already pending.");return true;}
+            if(play_only&&(play_.playing()||play_.phase()!=NativePlayManager::Phase::idle)){
+                enqueue_reply(session,now,"Playback is busy. Use !add or !stop.");return true;
+            }
+            YoutubeResolverJobs::Request job;job.route=playlist_route();
+            job.kind=playlist?YoutubeResolverJobs::Kind::playlist:YoutubeResolverJobs::Kind::search;
             job.type=u"youtube";job.link=std::move(*intent.query);job.admit=youtube_admit_;job.deadline=now+std::chrono::seconds{20};
             const auto deadline=job.deadline;auto token=youtube_->submit(std::move(job));
             if(!token){enqueue_reply(session,now,"YouTube resolver is busy or unavailable.");return true;}
-            youtube_search_=YoutubeSearch{*token,session,deadline};return true;
+            youtube_search_=YoutubeSearch{*token,session,deadline,{},playlist,play_only,{}};return true;
         }
         if(load_){enqueue_reply(session,now,"A playlist request is pending.");return true;}
+        if(youtube_search_&&youtube_search_->playlist&&(intent.action==Action::play||intent.action==Action::add||intent.playlist)){
+            enqueue_reply(session,now,"A YouTube playlist request is pending.");return true;
+        }
         if(intent.action==Action::invalid_seek){
             enqueue_reply(session,now,"Choose a seek position from 0 to 600 whole seconds.");return true;
         }

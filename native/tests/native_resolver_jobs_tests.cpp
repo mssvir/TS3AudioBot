@@ -403,10 +403,13 @@ void youtube_command_admission(){
     constexpr std::string_view play=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!yt\sabcdefghijk)";
     constexpr std::string_view add=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!add\shttps://youtu.be/abcdefghijk)";
     constexpr std::string_view search=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!search\sfrom\syoutube\sliteral\squery)";
+    constexpr std::string_view playlist=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!add\shttps://www.youtube.com/playlist?list=PLfixture)";
     constexpr std::string_view row="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     auto parsed=ts::parse_local_playback_request(play,uid,7);assert(parsed&&parsed->youtube==u"abcdefghijk"&&!parsed->file);
     parsed=ts::parse_local_playback_request(add,uid,7);assert(parsed&&parsed->youtube==u"abcdefghijk"&&parsed->action==ts::LocalPlaybackRequest::Action::add);
     parsed=ts::parse_local_playback_request(search,uid,7);assert(parsed&&parsed->query==u"literal query"&&parsed->action==ts::LocalPlaybackRequest::Action::youtube_search);
+    parsed=ts::parse_local_playback_request(playlist,uid,7);assert(parsed&&parsed->query==u"https://www.youtube.com/playlist?list=PLfixture"&&
+        parsed->action==ts::LocalPlaybackRequest::Action::youtube_playlist_add);
     assert(!ts::parse_local_playback_request(play,"BBBBBBBBBBBBBBBBBBBBBBA=",7));
     Directory dir;auto root=audio::LocalMediaRoot::adopt(dir.fd);assert(root);
     assert(native_config_io_detail::write_file(dir.fd,"fixture.wav","offline bytes",false)==NativeConfigIo::ok);
@@ -423,6 +426,13 @@ void youtube_command_admission(){
         std::vector<NativeAudioResource> rows{{u"abcdefghijk",u"Fixture Track",u"youtube",{}},
             {u"12345678901",u"https://example.invalid/?sig=secret",u"youtube",{}}};
         return NativeResolveResult<std::vector<NativeAudioResource>>::success(std::move(rows));
+    };
+    provider.match_playlist=[](const auto&,auto uri){return uri.starts_with(u"https://www.youtube.com/playlist?list=")?
+        NativeMatchCertainty::always:NativeMatchCertainty::never;};
+    provider.playlist=[](const auto&,auto uri){
+        assert(uri==u"https://www.youtube.com/playlist?list=PLfixture");NativePlaylist list;
+        assert(list.add({{u"12345678901",u"Second",u"youtube",{}},{}})==PlaylistEdit::ok);
+        return NativeResolveResult<NativePlaylist>::success(std::move(list));
     };
     assert(registry->add(std::move(provider)));registry->seal();
     YJobs jobs(registry,[](void*,NativePlayResource&&)noexcept{return false;},nullptr,[&](const auto&,const auto& resource){
@@ -464,6 +474,9 @@ void youtube_command_admission(){
     auto formatted=ts::format_youtube_search_results(many);
     assert(ts::command_detail::escaped_size(formatted).value_or(1000)<=350);
     for(const auto& item:many)assert(formatted.find(*native_utf16_to_utf8(item.resource_id))!=std::string::npos);
+    submit(playlist);prove(2,row);auto expanded=take(jobs);assert(expanded.ok()&&expanded.playlist&&expanded.playlist->size()==1);
+    controller.accept_youtube(std::move(expanded));service();prove(7,row);prove(3,row);
+    assert(port.connection_port.replies.back()=="YouTube playlist queued.");prove(4,{});
     jobs.shutdown();
 }
 
