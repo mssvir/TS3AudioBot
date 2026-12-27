@@ -40,8 +40,9 @@ public:
     [[nodiscard]] State state()const noexcept{return state_;}
     [[nodiscard]] Failure error()const noexcept{return error_;}
 
-    // The owner reserves a global/origin credit BEFORE begin(). No
-    // request is started merely by querying readiness or the next wake.
+    // The owner reserves its bounded queue slot BEFORE begin(), and
+    // a global/origin credit before network dispatch. No request is
+    // started merely by querying readiness or the next wake.
     [[nodiscard]] std::optional<Kind> ready(Tick now)const noexcept
     {
         if(state_!=State::running||active_)return {};
