@@ -17,7 +17,8 @@ int main(){
     const std::string audio_bytes("\x00\x00\x00\x10" "ftypM4A fixture!",16);
     const std::string webm("\x1a\x45\xdf\xa3" "data",8);
     const std::string jpg("\xff\xd8\xff" "fixture" "\xff\xd9",12);
-    const std::array<Http::Pin,2> pins{{{"r1.googlevideo.com","93.184.216.34"},{"i.ytimg.com","93.184.216.35"}}};
+    const std::array<Http::Pin,3> pins{{{"r1.googlevideo.com","93.184.216.34"},{"i.ytimg.com","93.184.216.35"},
+        {"manifest.googlevideo.com","93.184.216.36"}}};
     auto http=Http::admit(pins);assert(http);
     for(auto invalid:{"127.0.0.1","10.0.0.1","169.254.169.254","100.64.0.1","192.168.1.1","::1"}){
         auto bad=pins;bad[0].ipv4=invalid;assert(!Http::admit(bad));
@@ -105,6 +106,66 @@ int main(){
     auto file=prepare(c.stop,c.deadline);
     assert(file.input&&file.format==FfmpegFileFormat::webm&&file.error==0);
     file.input.reset();
+    // The entire finite playlist is admitted before any segment GET. Each
+    // individual request receives only its own HTTPS endpoint pin.
+    constexpr auto manifest_url=u"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/4102444800/id/fixture";
+    const std::string first_segment="https://r1.googlevideo.com/videoplayback/expire/4102444800/id/fixture/sq/0";
+    const std::string relative_segment="/videoplayback/expire/4102444800/id/fixture/sq/1";
+    const std::string header="#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:5\n#EXT-X-INDEPENDENT-SEGMENTS\n";
+    const std::string first=header+"#EXTINF:4.123456,\n"+first_segment+"\n";
+    const std::string valid_manifest=first+"#EXTINF:4.000001,\n"+relative_segment+"\n#EXT-X-ENDLIST\n";
+    std::string manifest=valid_manifest,packet(188,'\0');packet[0]=0x47;
+    unsigned hls_calls=0;
+    const Http::Fetch hls_fetch=[&](const auto& req,const auto& resolve,const auto*){
+        ++hls_calls;
+        assert(req.max_redirects==0&&req.headers.empty()&&req.method=="GET");
+        assert(!resolve("localhost",443,"https")&&!resolve("r1.googlevideo.com",80,"https"));
+        if(req.url==*native_utf16_to_utf8(manifest_url)){
+            assert(hls_calls==1&&req.max_body==NativeHlsMedia::manifest_limit);
+            assert(resolve(pins[2].host,443,"https")==pins[2].ipv4&&!resolve(pins[0].host,443,"https"));
+            return NativeWebResponse{E::none,200,manifest,"application/vnd.apple.mpegURL"};
+        }
+        if(req.url==first_segment){
+            assert(hls_calls==2&&resolve(pins[0].host,443,"https")==pins[0].ipv4&&!resolve(pins[2].host,443,"https"));
+        }else{
+            assert(req.url=="https://manifest.googlevideo.com"+relative_segment&&hls_calls==3);
+            assert(resolve(pins[2].host,443,"https")==pins[2].ipv4&&!resolve(pins[0].host,443,"https"));
+        }
+        assert(req.max_body==2*1024*1024);
+        return NativeWebResponse{E::none,200,packet,"video/MP2T"};
+    };
+    c.deadline=Http::Clock::now()+3s;
+    assert(http->admitted_audio_uri(manifest_url));
+    assert(!http->admitted_audio_uri(*native_utf8_to_utf16(first_segment))&&http->admitted_uri(*native_utf8_to_utf16(first_segment)));
+    auto hls=http->prepare_audio(c,manifest_url,hls_fetch);
+    assert(hls.ok()&&hls.format==FfmpegFileFormat::mpegts&&hls_calls==3);
+    assert((fcntl(hls.input.get(),F_GETFL)&O_ACCMODE)==O_RDONLY);
+    assert((fcntl(hls.input.get(),F_GET_SEALS)&seals)==seals);
+    std::array<char,376> ts{};
+    assert(read(hls.input.get(),ts.data(),ts.size())==static_cast<ssize_t>(ts.size()));
+    assert(std::string_view(ts.data(),ts.size())==packet+packet);
+    args=ffmpeg_file_pipe_args(hls.format);
+    assert(args&&std::ranges::find(*args,"mpegts")!=args->end()&&std::ranges::find(*args,"pipe:0")!=args->end());
+    for(auto invalid:{"https://127.0.0.1/videoplayback?sig=x","https://r2.googlevideo.com/videoplayback?sig=x",
+        "https://r1.googlevideo.com:443/videoplayback?sig=x","//r1.googlevideo.com/videoplayback?sig=x",
+        "/videoplayback/%2e%2e/other","/videoplayback/../other","/videoplayback/expire/1/sq/1",
+        "/videoplayback/expire/4102444800/sq/1?expire=4102444800"}){
+        manifest=first+"#EXTINF:4,\n"+invalid+"\n#EXT-X-ENDLIST\n";hls_calls=0;
+        hls=http->prepare_audio(c,manifest_url,hls_fetch);
+        assert(!hls.ok()&&hls.error==E::invalid&&hls_calls==1);
+    }
+    for(auto tag:{"#EXT-X-KEY:METHOD=AES-128,URI=\"https://example.test/key\"\n","#EXT-X-DISCONTINUITY\n",
+        "#EXT-X-MAP:URI=\"init.mp4\"\n"}){
+        manifest=header+tag+"#EXTINF:4,\n"+first_segment+"\n#EXT-X-ENDLIST\n";hls_calls=0;
+        assert(http->prepare_audio(c,manifest_url,hls_fetch).error==E::invalid&&hls_calls==1);
+    }
+    NativeYtdlMetadataBackend hls_backend("/trusted/yt-dlp",[](const auto&,auto,auto){
+        return NativeYtdlCapture{NativeYtdlStatus::ok,
+            R"({"id":"abcdefghijk","extractor":"youtube","formats":[{"vcodec":"none","acodec":"mp4a.40.2","url":"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/4102444800/id/fixture","ext":"mp4"}]})"};
+    },{},[http](auto uri){return http->admitted_audio_uri(uri);});
+    manifest=valid_manifest;hls_calls=0;
+    auto hls_resolved=http->resolve_audio(hls_backend,c,resource.resource,hls_fetch);
+    assert(hls_resolved.ok()&&hls_resolved.media.format==FfmpegFileFormat::mpegts&&hls_calls==3);
     allowed=false;const auto before=calls;
     assert(http->prepare_audio(c,audio_url,fetch).error==E::denied&&calls==before);
     allowed=true;std::stop_source during;c.stop=during.get_token();

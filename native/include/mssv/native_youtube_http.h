@@ -2,6 +2,7 @@
 // Metadata extraction and descendant process egress are separate boundaries.
 #pragma once
 #include "mssv/native_remote_media.h"
+#include "mssv/native_hls_media.h"
 #include "mssv/native_ytdl_backend.h"
 #include <charconv>
 #include <map>
@@ -24,6 +25,7 @@ public:
         [[nodiscard]] bool ok()const noexcept{return error==NativeResolveError::none&&media.ok();}
     };
 private:
+    enum class Asset { audio,thumbnail,manifest,segment };
     std::map<std::string,std::string,std::less<>> pins_;
     explicit NativeYoutubeHttp(std::map<std::string,std::string,std::less<>> pins):pins_(std::move(pins)){}
 
@@ -48,21 +50,77 @@ private:
     // expiry, reject duplicate, malformed or already expired timestamps.
     // An absent expiry has no reusable cache meaning; each job resolves fresh.
     static bool current_expiry(std::string_view url)noexcept{
-        const auto start=url.find('?');if(start==url.npos)return false;
-        auto query=url.substr(start+1);bool seen=false;
+        const auto start=url.find('?');
+        bool seen=false;
+        const auto accept=[&](std::string_view value){
+            if(seen||value.empty())return false;
+            seen=true;std::uint64_t stamp=0;
+            const auto parsed=std::from_chars(value.data(),value.data()+value.size(),stamp);
+            const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            return parsed.ec==std::errc{}&&parsed.ptr==value.data()+value.size()&&now>=0&&stamp>static_cast<std::uint64_t>(now);
+        };
+        const auto slash=url.find('/',8);
+        if(slash==url.npos)return false;
+        auto path=url.substr(slash+1,start==url.npos?url.npos:start-slash-1);
+        while(!path.empty()){
+            const auto end=path.find('/');auto field=path.substr(0,end);
+            if(field=="expire"){
+                if(end==path.npos)return false;
+                path.remove_prefix(end+1);
+                const auto next=path.find('/');
+                if(!accept(path.substr(0,next)))return false;
+                if(next==path.npos)break;
+                path.remove_prefix(next+1);
+                continue;
+            }
+            if(end==path.npos)break;
+            path.remove_prefix(end+1);
+        }
+        if(start==url.npos)return true;
+        auto query=url.substr(start+1);
         while(!query.empty()){
             const auto amp=query.find('&');auto field=query.substr(0,amp);auto eq=field.find('=');
             if(field.substr(0,eq)=="expire"){
-                if(seen||eq==field.npos)return false;
-                seen=true;auto value=field.substr(eq+1);std::uint64_t stamp=0;
-                auto parsed=std::from_chars(value.data(),value.data()+value.size(),stamp);
-                const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                if(value.empty()||parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||now<0||stamp<=static_cast<std::uint64_t>(now))return false;
+                if(eq==field.npos||!accept(field.substr(eq+1)))return false;
             }
             if(amp==query.npos)break;
             query.remove_prefix(amp+1);
         }
         return true;
+    }
+    static bool safe_signed_path(std::string_view path)noexcept{
+        path=path.substr(0,path.find('?'));
+        if(!path.starts_with('/')||path.find("//")!=path.npos)return false;
+        const auto hex=[](char c){return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:c>='A'&&c<='F'?c-'A'+10:-1;};
+        for(std::size_t i=0;i<path.size();++i){
+            if(path[i]=='%'){
+                if(i+2>=path.size())return false;
+                const int hi=hex(path[i+1]),lo=hex(path[i+2]);
+                if(hi<0||lo<0)return false;
+                const int decoded=hi*16+lo;
+                if(decoded<=32||decoded>=127||decoded=='.'||decoded=='/'||decoded=='\\'||decoded=='%'||decoded=='?'||decoded=='#'||decoded==';')return false;
+                i+=2;
+            }else if(path[i]==';')return false;
+        }
+        while(!path.empty()){
+            path.remove_prefix(1);const auto end=path.find('/');
+            const auto field=path.substr(0,end);
+            if(field=="."||field=="..")return false;
+            if(end==path.npos)break;
+            path.remove_prefix(end);
+        }
+        return true;
+    }
+    static bool manifest_path(std::string_view url,std::string_view host)noexcept{
+        if(host!="manifest.googlevideo.com")return false;
+        const auto path=url.substr(8+host.size());
+        constexpr std::string_view prefix="/api/manifest/hls_playlist/";
+        return path.starts_with(prefix)&&path.size()>prefix.size()&&path[prefix.size()]!='?'&&safe_signed_path(path);
+    }
+    static bool segment_path(std::string_view url,std::string_view host)noexcept{
+        if(!media_host(host))return false;
+        const auto path=url.substr(8+host.size());
+        return (direct_path(url,host)||(path.starts_with("/videoplayback/")&&path.size()>15))&&safe_signed_path(path);
     }
     static bool thumbnail_path(std::string_view url,std::string_view host)noexcept{
         if(host!="i.ytimg.com")return false;
@@ -71,6 +129,15 @@ private:
         auto id=path.substr(4,11);
         return std::ranges::all_of(id,[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||
             (c>='0'&&c<='9')||c=='-'||c=='_';});
+    }
+    static bool asset_path(std::string_view url,std::string_view host,Asset kind)noexcept{
+        switch(kind){
+        case Asset::audio:return direct_path(url,host)&&current_expiry(url);
+        case Asset::thumbnail:return thumbnail_path(url,host);
+        case Asset::manifest:return manifest_path(url,host)&&current_expiry(url);
+        case Asset::segment:return segment_path(url,host)&&current_expiry(url);
+        }
+        return false;
     }
     static std::optional<Format> audio_format(std::string_view mime,std::string_view bytes)noexcept{
         mime=mime.substr(0,mime.find(';'));
@@ -95,12 +162,12 @@ private:
         }
     }
     [[nodiscard]] NativeWebResponse fetch_asset(const NativeResolveContext& c,std::u16string_view requested,
-        bool image,std::size_t cap,Clock::time_point deadline,const Fetch& fetch)const{
+        Asset kind,std::size_t cap,Clock::time_point deadline,const Fetch& fetch)const{
         if(c.stop.stop_requested())return {E::cancelled};
         if(Clock::now()>=deadline)return {E::timeout};
         if(!c.admit||!fetch||requested.size()>8192)return {E::denied};
         auto url=native_utf16_to_utf8(requested);if(!url)return {E::denied};
-        auto host=authority(*url);if(!host||!(image?thumbnail_path(*url,*host):direct_path(*url,*host)&&current_expiry(*url)))return {E::denied};
+        auto host=authority(*url);if(!host||!asset_path(*url,*host,kind))return {E::denied};
         const auto pin=pins_.find(*host);
         if(pin==pins_.end()||!c.admit(requested))return {E::denied};
         const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
@@ -145,19 +212,42 @@ public:
         if(requested.size()>8192)return false;
         auto url=native_utf16_to_utf8(requested);if(!url)return false;
         auto host=authority(*url);
-        return host&&pins_.contains(*host)&&((direct_path(*url,*host)&&current_expiry(*url))||thumbnail_path(*url,*host));
+        return host&&pins_.contains(*host)&&(asset_path(*url,*host,Asset::audio)||asset_path(*url,*host,Asset::thumbnail)||
+            asset_path(*url,*host,Asset::manifest)||asset_path(*url,*host,Asset::segment));
     }
     [[nodiscard]] bool admitted_audio_uri(std::u16string_view requested)const{
         if(requested.size()>8192)return false;
         auto url=native_utf16_to_utf8(requested);if(!url)return false;
         auto host=authority(*url);
-        return host&&pins_.contains(*host)&&direct_path(*url,*host)&&current_expiry(*url);
+        return host&&pins_.contains(*host)&&(asset_path(*url,*host,Asset::audio)||asset_path(*url,*host,Asset::manifest));
     }
 
     [[nodiscard]] Media::Prepared prepare_audio(const NativeResolveContext& c,std::u16string_view uri,
         const Fetch& fetch=NativeWebWrapper::send)const{
         auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
-        auto response=fetch_asset(c,uri,false,max_audio,limit,fetch);
+        auto url=native_utf16_to_utf8(uri);
+        auto host=url?authority(*url):std::optional<std::string_view>{};
+        if(host&&asset_path(*url,*host,Asset::manifest)){
+            using Hls=audio::NativeHlsMedia;
+            const auto origin="https://"+std::string(*host);
+            const auto admit_segment=[&](std::string_view line)->std::optional<std::string>{
+                std::string segment=line.starts_with('/')&&!line.starts_with("//")?origin+std::string(line):std::string(line);
+                auto name=authority(segment);
+                if(!name||!asset_path(segment,*name,Asset::segment)||!pins_.contains(*name))return {};
+                auto wide=native_utf8_to_utf16(segment);
+                if(!wide||!c.admit||!c.admit(*wide))return {};
+                return segment;
+            };
+            const auto get=[&](const std::string& target,std::size_t cap)->NativeWebResponse{
+                auto wide=native_utf8_to_utf16(target);if(!wide)return {E::denied};
+                return fetch_asset(c,*wide,target==*url?Asset::manifest:Asset::segment,cap,limit,fetch);
+            };
+            auto prepared=Hls::prepare_finite(*url,c.stop,limit,get,[&](std::string_view body){
+                return Hls::parse_finite(body,admit_segment,128,8192,6,true);
+            },max_audio,2*1024*1024);
+            return {std::move(prepared.input),Format::mpegts,prepared.error};
+        }
+        auto response=fetch_asset(c,uri,Asset::audio,max_audio,limit,fetch);
         if(response.error!=E::none)return {audio::FfmpegDescriptor{},Format::m4a,response.error};
         auto format=audio_format(response.content_type,response.body);
         if(!format)return {audio::FfmpegDescriptor{},Format::m4a,E::invalid};
@@ -179,7 +269,7 @@ public:
     // Execute on the owner's existing media startup worker. Resolve a fresh
     // canonical ID, then consume the transient signed URI inside this call.
     // The returned data can enter start_file_media using only fd and format.
-    // This finite direct-audio lane accepts only a metadata-only provider.
+    // This finite audio lane accepts only a metadata-only provider.
     [[nodiscard]] ResolvedAudio resolve_audio(const NativeYtdlMetadataBackend& backend,const NativeResolveContext& c,
         const NativeAudioResource& resource,const Fetch& fetch=NativeWebWrapper::send)const{
         using R=NativeResolveError;
@@ -205,7 +295,7 @@ public:
         const NativeResolver::ThumbnailConsumer& consumer,const Fetch& fetch=NativeWebWrapper::send)const{
         if(!consumer)return NativeResolveError::invalid;
         const auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
-        auto response=fetch_asset(c,uri,true,max_thumbnail,limit,fetch);
+        auto response=fetch_asset(c,uri,Asset::thumbnail,max_thumbnail,limit,fetch);
         if(response.error!=E::none)return error(response.error);
         if(!jpeg(response.content_type,response.body))return NativeResolveError::provider_error;
         if(c.stop.stop_requested()||Clock::now()>=limit)return NativeResolveError::cancelled;

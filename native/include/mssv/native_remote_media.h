@@ -171,7 +171,7 @@ private:
                 (static_cast<unsigned char>(bytes[1])&0xe0)==0xe0));
         case FfmpegFileFormat::flac:return (mime=="audio/flac"||mime=="audio/x-flac")&&bytes.starts_with("fLaC");
         case FfmpegFileFormat::ogg:return (mime=="audio/ogg"||mime=="application/ogg")&&bytes.starts_with("OggS");
-        case FfmpegFileFormat::m4a:case FfmpegFileFormat::webm:return false; // YouTube-specific admission owns these.
+        case FfmpegFileFormat::m4a:case FfmpegFileFormat::webm:case FfmpegFileFormat::mpegts:return false; // Provider-specific admission.
         }
         return false;
     }
