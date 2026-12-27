@@ -8,7 +8,9 @@
 
 namespace mssv {
 inline constexpr int ytdl_sandbox_unavailable=120,ytdl_sandbox_denied=121,
-    ytdl_sandbox_timeout=122,ytdl_sandbox_failed=123,ytdl_sandbox_credentials=124;
+    ytdl_sandbox_timeout=122,ytdl_sandbox_failed=123,ytdl_sandbox_credentials=124,
+    ytdl_provider_timeout=125,ytdl_provider_not_found=126,ytdl_provider_authentication=127,
+    ytdl_provider_no_format=128,ytdl_provider_network=129;
 
 struct NativeYtdlEgressPin {std::string host,ipv4;};
 struct NativeYtdlSandboxProfile {
@@ -22,6 +24,26 @@ struct NativeYtdlSandboxProfile {
 namespace ytdl_sandbox_detail {
 inline constexpr std::size_t max_pins=64,max_reads=128,max_execs=16;
 using Pins=std::map<std::string,std::string,std::less<>>;
+
+// Match only complete provider error lines. Categories preserve the reference
+// precedence, and no diagnostic text leaves the trusted helper.
+inline int classify_provider_error(std::string_view line) noexcept {
+    const auto equals=[](unsigned char a,unsigned char b){
+        return (a>='A'&&a<='Z'?a+('a'-'A'):a)==b;
+    };
+    constexpr std::string_view prefix="error:";
+    if(line.size()<prefix.size()||!std::ranges::equal(line.substr(0,prefix.size()),prefix,equals))return 0;
+    const auto contains=[&](std::string_view phrase){return std::search(line.begin(),line.end(),phrase.begin(),phrase.end(),equals)!=line.end();};
+    if(contains("timeout")||contains("timed out"))return ytdl_provider_timeout;
+    if(contains("video unavailable")||contains("video not available")||contains("video is unavailable")||
+        contains("video has been removed")||contains("video is not available")||contains("private video")||
+        contains("video is private"))return ytdl_provider_not_found;
+    if(contains("sign in")||contains("login required")||contains("members-only")||contains("requires payment")||
+        contains("confirm your age")||contains("age-restricted"))return ytdl_provider_authentication;
+    if(contains("no formats found")||contains("no video formats")||contains("requested format not available"))return ytdl_provider_no_format;
+    if(contains("unable to download")||contains("http error")||contains("connection")||contains("network"))return ytdl_provider_network;
+    return 0;
+}
 
 inline bool youtube_egress_host(std::string_view host) noexcept {
     return native_https_dns_host(host)&&(host=="youtube.com"||host.ends_with(".youtube.com")||

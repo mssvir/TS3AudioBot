@@ -212,6 +212,17 @@ struct LocalPlaybackRequest {
         LocalPlaybackRequest::Selection{std::move(operation),index}};
 }
 
+[[nodiscard]] inline std::string_view format_youtube_error(NativeResolveError error,std::string_view fallback)noexcept{
+    switch(error){
+    case NativeResolveError::provider_timeout:return "YouTube request timed out.";
+    case NativeResolveError::not_found:return "YouTube resource is unavailable or private.";
+    case NativeResolveError::authentication_required:return "YouTube authentication or age verification is required.";
+    case NativeResolveError::no_playable_format:return "No playable YouTube format was found.";
+    case NativeResolveError::network_error:return "YouTube network request failed.";
+    default:return fallback;
+    }
+}
+
 // Small, unfragmented private TeamSpeak reply. Canonical IDs are the only
 // links/identifiers published; title snippets are optional display text.
 [[nodiscard]] inline std::string format_youtube_search_results(std::span<const NativeAudioResource> rows){
@@ -594,7 +605,7 @@ private:
         if(!pending.result)return;
         if(pending.playlist){
             if(!pending.result->ok()||!pending.result->playlist){
-                enqueue_reply(pending.session,now,"YouTube playlist resolution failed.");youtube_search_.reset();return;
+                enqueue_reply(pending.session,now,format_youtube_error(pending.result->error,"YouTube playlist resolution failed."));youtube_search_.reset();return;
             }
             if(!pending.publication)pending.publication=Proof{pending.session,pending.deadline,{},false};
             if(!pending.publication->verified){
@@ -619,7 +630,7 @@ private:
         if(std::ranges::all_of(replies_,[](const auto& reply){return reply.has_value();}))return;
         if(pending.result->ok()&&pending.result->search)
             enqueue_owned_reply(pending.session,now,format_youtube_search_results(*pending.result->search));
-        else enqueue_reply(pending.session,now,"YouTube search failed.");
+        else enqueue_reply(pending.session,now,format_youtube_error(pending.result->error,"YouTube search failed."));
         youtube_search_.reset();
     }
 
@@ -666,9 +677,9 @@ private:
         launch_.reset();
     }
 
-    [[nodiscard]] bool fail_playback(Time now)
+    [[nodiscard]] bool fail_playback(Time now,std::string_view message="Could not start playback.")
     {
-        finish_launch(now,"Could not start playback.");
+        finish_launch(now,message);
         return playback_.stop(now)&&select_after_failure();
     }
 
@@ -1039,7 +1050,8 @@ private:
             launch_=Launch{session,deadline,true};
             if(!result.ok()||!result.play||!result.audio||!result.audio->input||
                 result.play->resource!=request->item.resource||
-                play_.resolved(ticket,*result.play)!=NativePlayManager::Outcome::accepted)return fail_playback(now);
+                play_.resolved(ticket,*result.play)!=NativePlayManager::Outcome::accepted)
+                return fail_playback(now,format_youtube_error(result.error,"Could not start playback."));
             using Result=typename NativeTransportPlayback<Lifecycle>::Result;
             const auto started=playback_.begin(ticket,now,deadline,std::move(result.audio->input),result.audio->format,[this,session]{
                 return launch_&&launch_->valid&&launch_->session==session&&current(session,Time::clock::now());

@@ -62,6 +62,14 @@ void backend(){
     assert(direct.search(context,u"song").error==NativeResolveError::rejected);
     reply={S::failed};
     assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::provider_error);
+    for(const auto& [status,expected]:std::array<std::pair<S,NativeResolveError>,5>{{
+        {S::provider_timeout,NativeResolveError::provider_timeout},{S::not_found,NativeResolveError::not_found},
+        {S::authentication_required,NativeResolveError::authentication_required},{S::no_playable_format,NativeResolveError::no_playable_format},
+        {S::network_error,NativeResolveError::network_error}}}){
+        reply={status};
+        assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==expected);
+        assert(direct.search(context,u"song").error==expected);
+    }
     reply={S::cleanup_failed};
     assert(direct.search(context,u"song").error==NativeResolveError::cleanup_failed);
     assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::cleanup_failed);

@@ -156,7 +156,9 @@ private:
     static NativeResolveError error(E e)noexcept{
         switch(e){
         case E::none:return NativeResolveError::none;
-        case E::cancelled:case E::timeout:return NativeResolveError::cancelled;
+        case E::cancelled:return NativeResolveError::cancelled;
+        case E::timeout:return NativeResolveError::provider_timeout;
+        case E::network:return NativeResolveError::network_error;
         case E::denied:case E::redirect:case E::too_large:return NativeResolveError::rejected;
         default:return NativeResolveError::provider_error;
         }
@@ -325,8 +327,15 @@ public:
             NativeResolveContext context{stop,deadline,admit};
             auto resolved=owner->resolve_audio(backend,context,resource,fetch);
             if(resolved.ok())return audio::PreparedMediaFile{std::move(resolved.media.input),resolved.media.format};
-            const auto code=resolved.error==NativeResolveError::cancelled?ECANCELED:
-                resolved.error==NativeResolveError::invalid||resolved.error==NativeResolveError::rejected?EACCES:EIO;
+            int code=EIO;
+            switch(resolved.error){
+            case NativeResolveError::cancelled:code=ECANCELED;break;
+            case NativeResolveError::provider_timeout:code=ETIMEDOUT;break;
+            case NativeResolveError::invalid:case NativeResolveError::rejected:
+            case NativeResolveError::authentication_required:code=EACCES;break;
+            case NativeResolveError::not_found:case NativeResolveError::no_playable_format:code=ENOENT;break;
+            default:break;
+            }
             return audio::PreparedMediaFile{audio::FfmpegDescriptor{},resolved.media.format,code};
         };
     }

@@ -19,7 +19,8 @@
 
 namespace mssv {
 enum class NativeMatchCertainty { never, only_if_last, always };
-enum class NativeResolveError { none, invalid, unavailable, rejected, not_found, provider_error, internal_error, cancelled, cleanup_failed };
+enum class NativeResolveError { none, invalid, unavailable, rejected, not_found, provider_error, internal_error, cancelled, cleanup_failed,
+    authentication_required,no_playable_format,network_error,provider_timeout };
 template<class T>
 struct NativeResolveResult {
     std::optional<T> value;

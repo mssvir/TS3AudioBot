@@ -474,6 +474,10 @@ void youtube_command_admission(){
     auto formatted=ts::format_youtube_search_results(many);
     assert(ts::command_detail::escaped_size(formatted).value_or(1000)<=350);
     for(const auto& item:many)assert(formatted.find(*native_utf16_to_utf8(item.resource_id))!=std::string::npos);
+    assert(ts::format_youtube_error(NativeResolveError::authentication_required,"fixture fallback")==
+        "YouTube authentication or age verification is required.");
+    assert(ts::format_youtube_error(NativeResolveError::network_error,"fixture fallback")=="YouTube network request failed.");
+    assert(ts::format_youtube_error(NativeResolveError::provider_error,"fixture fallback")=="fixture fallback");
     submit(playlist);prove(2,row);auto expanded=take(jobs);assert(expanded.ok()&&expanded.playlist&&expanded.playlist->size()==1);
     controller.accept_youtube(std::move(expanded));service();prove(7,row);prove(3,row);
     assert(port.connection_port.replies.back()=="YouTube playlist queued.");prove(4,{});

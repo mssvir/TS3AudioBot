@@ -121,7 +121,8 @@ public:
             auto result=downloaded(c,r);
             if(result.ok()||mode_==NativeYoutubePlaybackMode::direct_download||
                 result.error==NativeResolveError::cancelled||result.error==NativeResolveError::rejected||
-                result.error==NativeResolveError::internal_error||result.error==NativeResolveError::cleanup_failed)return result;
+                result.error==NativeResolveError::internal_error||result.error==NativeResolveError::cleanup_failed||
+                result.error==NativeResolveError::authentication_required||result.error==NativeResolveError::provider_timeout)return result;
         }
         if(!backend_.metadata)return Play::failure(NativeResolveError::unavailable);
         auto data=backend_.metadata(c,r.resource_id);
@@ -129,7 +130,8 @@ public:
         if(c.cancelled())return Play::failure(NativeResolveError::cancelled);
         if(!data.ok()){
             if(data.error==NativeResolveError::rejected||data.error==NativeResolveError::cancelled||
-                data.error==NativeResolveError::internal_error||!backend_.download||!backend_.discard_download)
+                data.error==NativeResolveError::internal_error||data.error==NativeResolveError::authentication_required||
+                data.error==NativeResolveError::provider_timeout||!backend_.download||!backend_.discard_download)
                 return Play::failure(data.error);
             return downloaded(c,std::move(r));
         }

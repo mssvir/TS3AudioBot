@@ -97,7 +97,11 @@ public:
                 if(value==ytdl_sandbox_unavailable)return fail(S::unavailable);
                 if(value==ytdl_sandbox_denied)return fail(S::denied);
                 if(value==ytdl_sandbox_timeout)return fail(S::timeout);
-                if(value==ytdl_sandbox_credentials)return fail(S::denied);
+                if(value==ytdl_sandbox_credentials||value==ytdl_provider_authentication)return fail(S::authentication_required);
+                if(value==ytdl_provider_timeout)return fail(S::provider_timeout);
+                if(value==ytdl_provider_not_found)return fail(S::not_found);
+                if(value==ytdl_provider_no_format)return fail(S::no_playable_format);
+                if(value==ytdl_provider_network)return fail(S::network_error);
             }
             return fail(S::failed);
         }

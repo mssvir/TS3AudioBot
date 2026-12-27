@@ -14,7 +14,7 @@ using namespace mssv;
 using namespace mssv::ytdl_sandbox_detail;
 
 namespace {
-[[noreturn]] void extractor(const Plan& plan,std::vector<Rule>& rules,std::uint16_t port,Fd credential){
+[[noreturn]] void extractor(const Plan& plan,std::vector<Rule>& rules,std::uint16_t port,Fd credential,Fd diagnostics){
     try{
         auto command=extractor_command(plan,port);
         std::vector<char*> argv;argv.reserve(command.size()+1);
@@ -35,6 +35,8 @@ namespace {
             if(!cookie)_exit(ytdl_sandbox_credentials);
             rules.push_back(std::move(*cookie));
         }
+        if(!diagnostics||dup2(diagnostics.get(),STDERR_FILENO)<0)_exit(ytdl_sandbox_unavailable);
+        diagnostics.reset();
         if(!restrict_extractor(rules,!plan.cookie_file.empty())||!close_extra_descriptors())
             _exit(ytdl_sandbox_unavailable);
         execve(command.front().c_str(),argv.data(),envp.data());
@@ -42,7 +44,7 @@ namespace {
     _exit(ytdl_sandbox_unavailable);
 }
 
-[[noreturn]] void bootstrap(const Plan& plan,std::vector<Rule>& rules,Fd channel,pid_t broker,Fd credential){
+[[noreturn]] void bootstrap(const Plan& plan,std::vector<Rule>& rules,Fd channel,pid_t broker,Fd credential,Fd diagnostics){
     if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||getppid()!=broker||!isolate_namespaces())
         _exit(ytdl_sandbox_unavailable);
     if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||getppid()!=broker)_exit(ytdl_sandbox_unavailable);
@@ -53,8 +55,8 @@ namespace {
     // the new PID namespace. It inherits the fresh network/user namespaces.
     const auto init=fork();
     if(init<0)_exit(ytdl_sandbox_unavailable);
-    if(init==0)extractor(plan,rules,port,std::move(credential));
-    credential.reset();
+    if(init==0)extractor(plan,rules,port,std::move(credential),std::move(diagnostics));
+    credential.reset();diagnostics.reset();
     int status=0;pid_t done;
     do {done=waitpid(init,&status,0);}while(done<0&&errno==EINTR);
     if(done!=init||!WIFEXITED(status))_exit(ytdl_sandbox_failed);
@@ -95,16 +97,22 @@ int main(int argc,char** argv){
             credential=ytdl_trust_detail::open_cookie_source(plan->cookie_file);
             if(!credential)return ytdl_sandbox_credentials;
         }
+        int diagnostic_pipe[2]{};
+        if(pipe2(diagnostic_pipe,O_CLOEXEC)!=0)return ytdl_sandbox_unavailable;
+        Fd diagnostic_read(diagnostic_pipe[0]),diagnostic_write(diagnostic_pipe[1]);
+        const auto flags=fcntl(diagnostic_read.get(),F_GETFL);
+        if(flags<0||fcntl(diagnostic_read.get(),F_SETFL,flags|O_NONBLOCK)!=0)return ytdl_sandbox_unavailable;
         int pair[2]{};
         if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)!=0)return ytdl_sandbox_unavailable;
         Fd parent(pair[0]),child_end(pair[1]);
         const auto broker=getpid();const auto deadline=Clock::now()+std::chrono::seconds{20};
         const auto child=fork();if(child<0)return ytdl_sandbox_unavailable;
-        if(child==0){parent.reset();bootstrap(*plan,*rules,std::move(child_end),broker,std::move(credential));}
-        child_end.reset();rules.reset();credential.reset();
+        if(child==0){parent.reset();diagnostic_read.reset();bootstrap(*plan,*rules,std::move(child_end),broker,
+            std::move(credential),std::move(diagnostic_write));}
+        child_end.reset();rules.reset();credential.reset();diagnostic_write.reset();
         auto listener=receive_listener(parent.get(),deadline);parent.reset();
         int result=ytdl_sandbox_unavailable;
-        if(listener)result=serve_connect_proxy(listener.get(),plan->pins,child,deadline);
+        if(listener)result=serve_connect_proxy(listener.get(),plan->pins,child,deadline,diagnostic_read.get());
         stop_bootstrap(child);
         return result;
     }catch(...){return ytdl_sandbox_failed;}

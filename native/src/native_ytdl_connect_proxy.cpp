@@ -3,6 +3,7 @@
 #include <array>
 #include <csignal>
 #include <cstring>
+#include <openssl/crypto.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -13,6 +14,42 @@ constexpr std::size_t concurrent=8,max_attempts=64,max_proxy_bytes=32*1024*1024;
 constexpr std::string_view established="HTTP/1.1 200 Connection Established\r\n\r\n";
 
 bool retry_io() noexcept {return errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR;}
+
+struct ProviderDiagnostics {
+    static constexpr std::size_t max_bytes=64*1024;
+    std::array<char,4096> line{};
+    std::size_t length=0,total=0;
+    bool oversize=false;
+    int category=0;
+    ~ProviderDiagnostics(){OPENSSL_cleanse(line.data(),line.size());}
+    void finish_line() noexcept {
+        if(!oversize){
+            const auto code=classify_provider_error({line.data(),length});
+            if(code&&(!category||code<category))category=code;
+        }
+        OPENSSL_cleanse(line.data(),length);length=0;oversize=false;
+    }
+    bool drain(int fd,unsigned reads) noexcept {
+        if(fd<0)return true;
+        std::array<char,4096> buffer{};
+        for(unsigned i=0;i<reads;++i){
+            const auto n=read(fd,buffer.data(),buffer.size());
+            if(n<0){if(errno==EINTR)continue;return errno==EAGAIN||errno==EWOULDBLOCK;}
+            if(n==0){finish_line();return true;}
+            const auto count=static_cast<std::size_t>(n);
+            if(count>max_bytes-total){OPENSSL_cleanse(buffer.data(),buffer.size());return false;}
+            total+=count;
+            for(std::size_t j=0;j<count;++j){
+                const char ch=buffer[j];
+                if(ch=='\n'){finish_line();continue;}
+                if(length==line.size())oversize=true;
+                if(!oversize)line[length++]=ch;
+            }
+            OPENSSL_cleanse(buffer.data(),count);
+        }
+        return true;
+    }
+};
 
 struct Buffer {
     std::array<char,16384> storage{};
@@ -131,16 +168,23 @@ int child_result(int status) noexcept {
 }
 }
 
-int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_point deadline) noexcept {
+int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_point deadline,int diagnostics) noexcept {
     std::array<Tunnel,concurrent> tunnels{};
+    ProviderDiagnostics provider;
     std::size_t attempts=0,budget=max_proxy_bytes;
     try{
         for(;;){
             int status=0;const auto exited=waitpid(child,&status,WNOHANG);
-            if(exited==child)return child_result(status);
+            if(exited==child){
+                if(!provider.drain(diagnostics,17))return ytdl_sandbox_denied;
+                provider.finish_line();
+                const auto code=child_result(status);
+                return code==ytdl_sandbox_failed&&provider.category?provider.category:code;
+            }
             if(exited<0&&errno!=EINTR)return ytdl_sandbox_failed;
             if(Clock::now()>=deadline)return ytdl_sandbox_timeout;
             if(!budget)return ytdl_sandbox_denied;
+            if(!provider.drain(diagnostics,4))return ytdl_sandbox_denied;
             const auto free=std::find_if(tunnels.begin(),tunnels.end(),[](const auto& t){return !t.client;});
             std::array<pollfd,1+2*concurrent> pollset{};
             // Disable accepts under backpressure, while retaining the fixed

@@ -59,6 +59,31 @@ void policy(){
     const auto cookies=std::ranges::find(command,"--cookies");
     assert(cookies!=command.end()&&cookies+1!=command.end()&&*(cookies+1)==cookie_scratch&&
         std::ranges::find(command,profile.cookie_file)==command.end()&&std::ranges::find(command,"--no-cookies-from-browser")!=command.end());
+    assert(classify_provider_error("ERROR: [youtube] Sign in to confirm your age") == ytdl_provider_authentication);
+    assert(classify_provider_error("ERROR: Video is private") == ytdl_provider_not_found);
+    assert(classify_provider_error("ERROR: Requested format not available") == ytdl_provider_no_format);
+    assert(classify_provider_error("ERROR: Network timed out") == ytdl_provider_timeout);
+    assert(classify_provider_error("ERROR: HTTP error fixture") == ytdl_provider_network);
+    assert(classify_provider_error("WARNING: Sign in fixture") == 0);
+}
+
+int diagnostic_result(int exit_code,std::string_view message){
+    int pair[2]{};assert(pipe2(pair,O_CLOEXEC)==0);
+    Fd input(pair[0]),output(pair[1]);
+    assert(fcntl(input.get(),F_SETFL,O_NONBLOCK)==0);
+    const auto child=fork();assert(child>=0);
+    if(!child){
+        input.reset();
+        for(std::size_t offset=0;offset<message.size();){
+            const auto written=write(output.get(),message.data()+offset,std::min<std::size_t>(7,message.size()-offset));
+            if(written<0&&errno==EINTR)continue;
+            if(written<=0)_exit(1);
+            offset+=static_cast<std::size_t>(written);
+        }
+        output.reset();_exit(exit_code);
+    }
+    output.reset();
+    return serve_connect_proxy(-1,{},child,Clock::now()+3s,input.get());
 }
 
 void timeouts(int fd){
@@ -167,6 +192,10 @@ void isolated_fixture(std::vector<Rule>& rules){
 
 int main(){
     policy();
+    assert(diagnostic_result(ytdl_sandbox_failed,"ERROR: [youtube] Sign in, fixture secret=synthetic\n")==ytdl_provider_authentication);
+    assert(diagnostic_result(ytdl_sandbox_failed,"ERROR: private video\nERROR: request TIMED OUT")==ytdl_provider_timeout);
+    assert(diagnostic_result(ytdl_sandbox_failed,"WARNING: sign in\nERROR: unknown fixture secret=synthetic\n")==ytdl_sandbox_failed);
+    assert(diagnostic_result(0,"ERROR: sign in\n")==0);
     if(getuid()==0)return 77; // qualification must use an authorized non-root runner
     Plan plan;plan.program="/usr/bin/true";plan.reads={"/dev/null","/usr/lib"};auto rules=runtime_rules(plan);assert(rules);
     const auto outer=fork();assert(outer>=0);

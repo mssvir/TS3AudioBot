@@ -7,7 +7,8 @@
 #include "mssv/native_json.h"
 
 namespace mssv {
-enum class NativeYtdlStatus {ok,denied,cancelled,timeout,unavailable,overflow,failed,cleanup_failed};
+enum class NativeYtdlStatus {ok,denied,cancelled,timeout,unavailable,overflow,failed,cleanup_failed,
+    not_found,authentication_required,no_playable_format,network_error,provider_timeout};
 struct NativeYtdlCapture {
     NativeYtdlStatus status=NativeYtdlStatus::failed;
     std::string json{};
@@ -60,6 +61,11 @@ inline NativeResolveError error(NativeYtdlStatus status)noexcept{
     case NativeYtdlStatus::cancelled:case NativeYtdlStatus::timeout:return NativeResolveError::cancelled;
     case NativeYtdlStatus::unavailable:return NativeResolveError::unavailable;
     case NativeYtdlStatus::cleanup_failed:return NativeResolveError::cleanup_failed;
+    case NativeYtdlStatus::not_found:return NativeResolveError::not_found;
+    case NativeYtdlStatus::authentication_required:return NativeResolveError::authentication_required;
+    case NativeYtdlStatus::no_playable_format:return NativeResolveError::no_playable_format;
+    case NativeYtdlStatus::network_error:return NativeResolveError::network_error;
+    case NativeYtdlStatus::provider_timeout:return NativeResolveError::provider_timeout;
     default:return NativeResolveError::provider_error;
     }
 }
@@ -178,7 +184,7 @@ public:
             auto decoded=ytdl_backend_detail::single(r.json,id);
             if(c.cancelled())return R::failure(Error::cancelled);
             if(!decoded)return R::failure(Error::provider_error);
-            if(!decoded->formats||decoded->formats->empty())return R::failure(Error::not_found);
+            if(!decoded->formats||decoded->formats->empty())return R::failure(Error::no_playable_format);
             if(self.format_admit_){
                 std::erase_if(*decoded->formats,[&](const auto& format){return !format.url||!self.format_admit_(*format.url);});
                 if(c.cancelled())return R::failure(Error::cancelled);
