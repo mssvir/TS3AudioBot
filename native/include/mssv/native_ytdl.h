@@ -70,7 +70,8 @@ struct NativeYtdlPlaylistDump {
     }
     return best;
 }
-[[nodiscard]] inline const NativeYtdlFormat* native_filter_best_enhanced(std::span<const NativeYtdlFormat> formats)noexcept{
+template<class Admit>
+[[nodiscard]] inline const NativeYtdlFormat* native_filter_best_enhanced(std::span<const NativeYtdlFormat> formats,Admit&& admit){
     const NativeYtdlFormat* best=nullptr;
     // Direct URLs outrank HLS; direct audio-only outranks combined direct.
     // Remaining ordering follows the managed stable sort.
@@ -80,8 +81,11 @@ struct NativeYtdlPlaylistDump {
             -native_video_resolution(f),f.abr.value_or(0)};
     };
     for(const auto& f:formats)
-        if(native_usable_format(f)&&(!best||rank(f)>rank(*best)))best=&f;
+        if(native_usable_format(f)&&admit(f)&&(!best||rank(f)>rank(*best)))best=&f;
     return best;
+}
+[[nodiscard]] inline const NativeYtdlFormat* native_filter_best_enhanced(std::span<const NativeYtdlFormat> formats)noexcept{
+    return native_filter_best_enhanced(formats,[](const auto&)noexcept{return true;});
 }
 [[nodiscard]] inline NativeSongInfo native_ytdl_song_info(const NativeYtdlDump& d){
     NativeSongInfo result{d.title,d.track,d.artist,{}};

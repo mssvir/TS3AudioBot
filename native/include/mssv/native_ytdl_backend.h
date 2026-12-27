@@ -128,10 +128,19 @@ inline std::optional<NativeYtdlDump> single(std::string_view bytes,std::u16strin
     }
     return out;
 }
-inline std::optional<NativeYtdlPlaylistDump> list(std::string_view bytes,std::size_t cap){
+inline std::optional<NativeYtdlPlaylistDump> list(std::string_view bytes,std::size_t cap,
+    NativeYtdlOperation operation,std::optional<std::u16string_view> expected){
     auto root=parse(bytes);NativeYtdlPlaylistDump out;
+    std::optional<ResourceText> kind;
     if(!root||!object(*root)||!text(*root,"id",out.id,4096)||!text(*root,"title",out.title)||
-        !text(*root,"extractor",out.extractor,128)||!text(*root,"extractor_key",out.extractor_key,128))return {};
+        !text(*root,"extractor",out.extractor,128)||!text(*root,"extractor_key",out.extractor_key,128)||
+        !text(*root,"_type",kind,32)||kind!=u"playlist")return {};
+    if(operation==NativeYtdlOperation::playlist){
+        const bool tab=out.extractor==u"youtube:tab"&&(!out.extractor_key||out.extractor_key==u"YoutubeTab");
+        const bool playlist=out.extractor==u"youtube:playlist"&&(!out.extractor_key||out.extractor_key==u"YoutubePlaylist");
+        if(!expected||out.id!=*expected||(!tab&&!playlist))return {};
+    }else if(operation!=NativeYtdlOperation::search||out.extractor!=u"youtube:search"||
+        (out.extractor_key&&out.extractor_key!=u"YoutubeSearch"))return {};
     const auto* n=root->member("entries");const auto* rows=n?std::get_if<NativeJson::Array>(&n->value):nullptr;
     if(!rows||rows->size()>cap)return {};
     out.entries.emplace();
@@ -152,8 +161,9 @@ class NativeYtdlMetadataBackend final {
 public:
     using Error=NativeResolveError;
     using Thumbnail=decltype(NativeYoutubeBackend::thumbnail);
-    explicit NativeYtdlMetadataBackend(std::string executable,NativeYtdlCaptureRunner runner,Thumbnail thumbnail={})
-        :executable_(std::move(executable)),runner_(std::move(runner)),thumbnail_(std::move(thumbnail)){}
+    using FormatAdmit=std::function<bool(std::u16string_view)>;
+    explicit NativeYtdlMetadataBackend(std::string executable,NativeYtdlCaptureRunner runner,Thumbnail thumbnail={},FormatAdmit format_admit={})
+        :executable_(std::move(executable)),runner_(std::move(runner)),thumbnail_(std::move(thumbnail)),format_admit_(std::move(format_admit)){}
     [[nodiscard]] NativeYoutubeBackend backend()const{
         auto self=*this;
         NativeYoutubeBackend out{};
@@ -169,6 +179,11 @@ public:
             if(c.cancelled())return R::failure(Error::cancelled);
             if(!decoded)return R::failure(Error::provider_error);
             if(!decoded->formats||decoded->formats->empty())return R::failure(Error::not_found);
+            if(self.format_admit_){
+                std::erase_if(*decoded->formats,[&](const auto& format){return !format.url||!self.format_admit_(*format.url);});
+                if(c.cancelled())return R::failure(Error::cancelled);
+                if(decoded->formats->empty())return R::failure(Error::rejected);
+            }
             return R::success(std::move(*decoded));
         };
         out.playlist=[self](const NativeResolveContext& c,std::u16string_view uri){
@@ -177,7 +192,7 @@ public:
             auto url=u"https://www.youtube.com/playlist?list="+*id;
             if(c.cancelled())return R::failure(Error::cancelled);
             if(!c.admit||!c.admit(url))return R::failure(Error::rejected);
-            return self.invoke_list(c,NativeYtdlOperation::playlist,url,1000);
+            return self.invoke_list(c,NativeYtdlOperation::playlist,url,1000,*id);
         };
         out.search=[self](const NativeResolveContext& c,std::u16string_view query){
             using R=NativeResolveResult<NativeYtdlPlaylistDump>;
@@ -215,16 +230,17 @@ private:
         return result;
     }
     NativeResolveResult<NativeYtdlPlaylistDump> invoke_list(const NativeResolveContext& c,
-        NativeYtdlOperation op,std::u16string_view target,std::size_t cap)const{
+        NativeYtdlOperation op,std::u16string_view target,std::size_t cap,std::optional<std::u16string_view> expected={})const{
         using R=NativeResolveResult<NativeYtdlPlaylistDump>;
         auto r=invoke(c,op,target);
         if(r.status!=NativeYtdlStatus::ok)return R::failure(ytdl_backend_detail::error(r.status));
-        auto decoded=ytdl_backend_detail::list(r.json,cap);
+        auto decoded=ytdl_backend_detail::list(r.json,cap,op,expected);
         if(c.cancelled())return R::failure(Error::cancelled);
         return decoded?R::success(std::move(*decoded)):R::failure(Error::provider_error);
     }
     const std::string executable_;
     const NativeYtdlCaptureRunner runner_;
     const Thumbnail thumbnail_;
+    const FormatAdmit format_admit_;
 };
 }

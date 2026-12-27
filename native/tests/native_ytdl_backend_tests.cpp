@@ -36,17 +36,26 @@ void backend(){
     assert(result.ok()&&result.value->play_uri==u"https://audio.example/audio?sig=private");
     assert(result.value->song_info&&result.value->song_info->length==ResourceTicks{125000000});
     assert(targets.back()=="https://www.youtube.com/watch?v=abcdefghijk");
+    reply.json=R"({"id":"abcdefghijk","extractor":"youtube","formats":[{"vcodec":"none","acodec":"opus","url":"https://denied.example/high","abr":320},{"vcodec":"none","acodec":"opus","url":"https://audio.example/audio?sig=private","abr":128}]})";
+    result=resolver.load(context,NativeAudioResource{video,{},u"youtube",{}});
+    assert(result.ok()&&result.value->play_uri==u"https://audio.example/audio?sig=private");
+    reply.json=R"({"id":"abcdefghijk","extractor":"youtube","formats":[{"vcodec":"none","acodec":"opus","url":"https://denied.example/high","abr":320}]})";
+    assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::rejected);
     auto direct=adapter.backend();
     assert(direct.metadata(context,u"--exec").error==NativeResolveError::invalid);
     reply.json=R"({"id":"otherid0000","extractor":"youtube","formats":[]})";
     assert(direct.metadata(context,video).error==NativeResolveError::provider_error);
     reply.json=R"({"id":"abcdefghijk","extractor":"youtube","formats":[{"abr":-1}]})";
     assert(direct.metadata(context,video).error==NativeResolveError::provider_error);
-    reply.json=R"({"entries":[{"id":"abcdefghijk","title":"One","ie_key":"Youtube"},null,{"id":"12345678901","ie_key":"Other"}]})";
+    reply.json=R"({"_type":"playlist","extractor":"youtube:search","extractor_key":"YoutubeSearch","entries":[{"id":"abcdefghijk","title":"One","ie_key":"Youtube"},null,{"id":"12345678901","ie_key":"Other"}]})";
     auto search=resolver.search(context,u"youtube",u"--exec literal");
     assert(search.ok()&&search.value->size()==1&&targets.back()=="ytsearch10:--exec literal");
+    assert(!resolver.load_playlist(context,u"https://www.youtube.com/watch?v=abcdefghijk&list=PLabc").ok());
+    reply.json=R"({"_type":"playlist","id":"PLabc","extractor":"youtube:tab","extractor_key":"YoutubeTab","entries":[{"id":"abcdefghijk","title":"One","ie_key":"Youtube"}]})";
     auto playlist=resolver.load_playlist(context,u"https://www.youtube.com/watch?v=abcdefghijk&list=PLabc");
     assert(playlist.ok()&&targets.back()=="https://www.youtube.com/playlist?list=PLabc");
+    assert(!resolver.load_playlist(context,u"https://www.youtube.com/playlist?list=PLdifferent").ok());
+    assert(!resolver.search(context,u"youtube",u"song").ok());
     auto size=targets.size();
     assert(!direct.search(context,u"bad\nquery").ok()&&targets.size()==size);
     reply={S::overflow};
@@ -104,7 +113,7 @@ void shared_worker(){
             return NativeYtdlCapture{S::cleanup_failed};
         }
         if(invocation.arguments.back().starts_with("ytsearch10:"))return NativeYtdlCapture{S::ok,
-            R"({"entries":[{"id":"abcdefghijk","title":"Track","ie_key":"Youtube"}]})"};
+            R"({"_type":"playlist","extractor":"youtube:search","extractor_key":"YoutubeSearch","entries":[{"id":"abcdefghijk","title":"Track","ie_key":"Youtube"}]})"};
         return NativeYtdlCapture{S::ok,json};
     });
     assert(adapter.register_with(*registry));registry->seal();

@@ -12,7 +12,7 @@ int main(){
     using Http=NativeYoutubeHttp;
     using E=NativeWebError;
     using R=NativeResolveError;
-    constexpr auto audio_url=u"https://r1.googlevideo.com/videoplayback?sig=fixture%2Fprivate&expire=123";
+    constexpr auto audio_url=u"https://r1.googlevideo.com/videoplayback?sig=fixture%2Fprivate&expire=4102444800";
     constexpr auto image_url=u"https://i.ytimg.com/vi/abcdefghijk/mqdefault.jpg";
     const std::string audio_bytes("\x00\x00\x00\x10" "ftypM4A fixture!",16);
     const std::string webm("\x1a\x45\xdf\xa3" "data",8);
@@ -47,7 +47,9 @@ int main(){
     for(auto invalid:{u"https://127.0.0.1/videoplayback?sig=x",u"https://r2.googlevideo.com/videoplayback?sig=x",
         u"https://r1.googlevideo.com.evil/videoplayback?sig=x",u"https://r1.googlevideo.com@evil/videoplayback?x",
         u"https://r1.googlevideo.com:443/videoplayback?x",u"http://r1.googlevideo.com/videoplayback?x",
-        u"https://r1.googlevideo.com/videoplayback?x#fragment",u"https://r1.googlevideo.com/other?x"})
+        u"https://r1.googlevideo.com/videoplayback?x#fragment",u"https://r1.googlevideo.com/other?x",
+        u"https://r1.googlevideo.com/videoplayback?expire=1",u"https://r1.googlevideo.com/videoplayback?expire=invalid",
+        u"https://r1.googlevideo.com/videoplayback?expire=4102444800&expire=4102444800"})
         assert(http->prepare_audio(c,invalid,fetch).error==E::denied&&calls==0);
     auto result=http->prepare_audio(c,audio_url,fetch);
     assert(result.ok()&&result.format==FfmpegFileFormat::m4a&&calls==1);
@@ -90,8 +92,8 @@ int main(){
     NativeYtdlMetadataBackend audio_backend("/trusted/yt-dlp",[](const auto& invocation,auto,auto){
         assert(invocation.arguments.back()=="https://www.youtube.com/watch?v=abcdefghijk");
         return NativeYtdlCapture{NativeYtdlStatus::ok,
-            R"({"id":"abcdefghijk","extractor":"youtube","title":"Track","formats":[{"vcodec":"none","acodec":"opus","url":"https://r1.googlevideo.com/videoplayback?sig=fixture%2Fprivate&expire=123","ext":"webm"}]})"};
-    });
+            R"({"id":"abcdefghijk","extractor":"youtube","title":"Track","formats":[{"vcodec":"none","acodec":"opus","url":"https://r2.googlevideo.com/videoplayback?sig=not-pinned","ext":"webm","abr":320},{"vcodec":"none","acodec":"opus","url":"https://r1.googlevideo.com/videoplayback?sig=fixture%2Fprivate&expire=4102444800","ext":"webm","abr":128}]})"};
+    },{},[http](auto uri){return http->admitted_audio_uri(uri);});
     reply={E::none,200,webm,"audio/webm"};
     auto resolved=http->resolve_audio(audio_backend,c,resource.resource,fetch);
     assert(resolved.ok()&&resolved.media.format==FfmpegFileFormat::webm&&

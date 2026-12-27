@@ -133,12 +133,17 @@ public:
                 return Play::failure(data.error);
             return downloaded(c,std::move(r));
         }
-        const auto* fmt=data.value->formats?native_filter_best_enhanced(*data.value->formats):nullptr;
-        if(!fmt){
+        const auto* available=data.value->formats?native_filter_best_enhanced(*data.value->formats):nullptr;
+        if(!available){
             if(!backend_.download||!backend_.discard_download)return Play::failure(NativeResolveError::not_found);
             return downloaded(c,std::move(r),&*data.value);
         }
-        if(!c.admit||!c.admit(*fmt->url))return Play::failure(NativeResolveError::rejected);
+        if(!c.admit)return Play::failure(NativeResolveError::rejected);
+        const auto* fmt=native_filter_best_enhanced(*data.value->formats,[&](const auto& candidate){
+            return !c.cancelled()&&c.admit(*candidate.url);
+        });
+        if(c.cancelled())return Play::failure(NativeResolveError::cancelled);
+        if(!fmt)return Play::failure(NativeResolveError::rejected);
         r.title=data.value->auto_title().value_or(u"Youtube-"+r.resource_id);
         return Play::success({std::move(r),*fmt->url,{},native_ytdl_song_info(*data.value),false,{}});
     }

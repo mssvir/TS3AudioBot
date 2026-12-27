@@ -162,12 +162,13 @@ public:
     }
 
     [[nodiscard]] static std::optional<NativeYtdlMetadataBackend> metadata_backend(
-        std::shared_ptr<const NativeYtdlTrustedLaunch> launch,NativeYtdlMetadataBackend::Thumbnail thumbnail={}){
+        std::shared_ptr<const NativeYtdlTrustedLaunch> launch,NativeYtdlMetadataBackend::Thumbnail thumbnail={},
+        NativeYtdlMetadataBackend::FormatAdmit format_admit={}){
         if(!launch)return {};
         const auto executable=launch->program_.path();
         return NativeYtdlMetadataBackend(executable,[launch=std::move(launch)](const auto& invocation,auto stop,auto deadline){
             return (*launch)(invocation,stop,deadline);
-        },std::move(thumbnail));
+        },std::move(thumbnail),std::move(format_admit));
     }
     [[nodiscard]] static bool register_with(NativeResourceResolver& resolver,
         std::shared_ptr<const NativeYtdlTrustedLaunch> launch,NativeYtdlMetadataBackend::Thumbnail thumbnail={}){

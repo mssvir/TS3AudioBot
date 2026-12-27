@@ -3,6 +3,7 @@
 #pragma once
 #include "mssv/native_remote_media.h"
 #include "mssv/native_ytdl_backend.h"
+#include <charconv>
 #include <map>
 
 namespace mssv {
@@ -43,6 +44,26 @@ private:
         constexpr std::string_view prefix="/videoplayback?";
         return media_host(host)&&path.starts_with(prefix)&&path.size()>prefix.size();
     }
+    // Signed query is never modified. If the extractor supplies a literal
+    // expiry, reject duplicate, malformed or already expired timestamps.
+    // An absent expiry has no reusable cache meaning; each job resolves fresh.
+    static bool current_expiry(std::string_view url)noexcept{
+        const auto start=url.find('?');if(start==url.npos)return false;
+        auto query=url.substr(start+1);bool seen=false;
+        while(!query.empty()){
+            const auto amp=query.find('&');auto field=query.substr(0,amp);auto eq=field.find('=');
+            if(field.substr(0,eq)=="expire"){
+                if(seen||eq==field.npos)return false;
+                seen=true;auto value=field.substr(eq+1);std::uint64_t stamp=0;
+                auto parsed=std::from_chars(value.data(),value.data()+value.size(),stamp);
+                const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                if(value.empty()||parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||now<0||stamp<=static_cast<std::uint64_t>(now))return false;
+            }
+            if(amp==query.npos)break;
+            query.remove_prefix(amp+1);
+        }
+        return true;
+    }
     static bool thumbnail_path(std::string_view url,std::string_view host)noexcept{
         if(host!="i.ytimg.com")return false;
         auto path=url.substr(8+host.size());
@@ -79,7 +100,7 @@ private:
         if(Clock::now()>=deadline)return {E::timeout};
         if(!c.admit||!fetch||requested.size()>8192)return {E::denied};
         auto url=native_utf16_to_utf8(requested);if(!url)return {E::denied};
-        auto host=authority(*url);if(!host||!(image?thumbnail_path(*url,*host):direct_path(*url,*host)))return {E::denied};
+        auto host=authority(*url);if(!host||!(image?thumbnail_path(*url,*host):direct_path(*url,*host)&&current_expiry(*url)))return {E::denied};
         const auto pin=pins_.find(*host);
         if(pin==pins_.end()||!c.admit(requested))return {E::denied};
         const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
@@ -124,7 +145,13 @@ public:
         if(requested.size()>8192)return false;
         auto url=native_utf16_to_utf8(requested);if(!url)return false;
         auto host=authority(*url);
-        return host&&pins_.contains(*host)&&(direct_path(*url,*host)||thumbnail_path(*url,*host));
+        return host&&pins_.contains(*host)&&((direct_path(*url,*host)&&current_expiry(*url))||thumbnail_path(*url,*host));
+    }
+    [[nodiscard]] bool admitted_audio_uri(std::u16string_view requested)const{
+        if(requested.size()>8192)return false;
+        auto url=native_utf16_to_utf8(requested);if(!url)return false;
+        auto host=authority(*url);
+        return host&&pins_.contains(*host)&&direct_path(*url,*host)&&current_expiry(*url);
     }
 
     [[nodiscard]] Media::Prepared prepare_audio(const NativeResolveContext& c,std::u16string_view uri,

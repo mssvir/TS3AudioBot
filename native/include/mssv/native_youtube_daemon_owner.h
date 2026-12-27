@@ -87,7 +87,8 @@ public:
         auto plan=NativeYoutubeOwnerPlan::parse(input);if(!plan)return {};
         auto http=NativeYoutubeHttp::admit(plan->media);if(!http)return {};
         auto launch=NativeYtdlTrustedLaunch::admit(plan->program,plan->interpreter,plan->dependencies,plan->helper,std::move(plan->sandbox));
-        auto backend=NativeYtdlTrustedLaunch::metadata_backend(std::move(launch),NativeYoutubeHttp::thumbnail_callback(http));
+        auto backend=NativeYtdlTrustedLaunch::metadata_backend(std::move(launch),NativeYoutubeHttp::thumbnail_callback(http),
+            [http](auto uri){return http->admitted_audio_uri(uri);});
         if(!backend)return {};
         auto registry=std::make_shared<NativeResourceResolver>();
         if(!backend->register_with(*registry))return {};

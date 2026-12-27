@@ -26,6 +26,8 @@ void cases(){
         format(u"1",u"mp4a.40.5",u"none",u"https://example.com/he.m4a"),
         format(u"2",u"mp4a.40.2",u"none",u"https://example.com/lc.m4a")};
     assert(native_filter_best_enhanced(codecs)==&codecs[1]);
+    assert(native_filter_best_enhanced(codecs,[](const auto& f){return f.format_id==u"1";})==&codecs[0]);
+    assert(!native_filter_best_enhanced(codecs,[](const auto&){return false;}));
     assert(native_codec_quality(ResourceText(u"opus"))==native_codec_quality(ResourceText(u"mp4a.40.2")));
     direct[1].acodec=u"none";assert(native_filter_best_enhanced(direct)==&direct[0]);
     direct[0].url.reset();assert(!native_filter_best_enhanced(direct));
