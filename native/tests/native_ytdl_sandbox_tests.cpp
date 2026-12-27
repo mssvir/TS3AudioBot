@@ -34,6 +34,19 @@ void policy(){
     auto inv=ytdl_backend_detail::metadata_invocation("/usr/bin/true",NativeYtdlOperation::search,"literal query");
     assert(inv);auto args=make_plan(profile,*inv,{});assert(parse_plan(args));
     args.insert(args.begin()+1,"--read=/etc");assert(!parse_plan(args));
+    profile.node_runtime="/opt/mssv-ytdl/node";
+    assert(!parse_plan(make_plan(profile,*inv,{})));
+    profile.executable_dependencies={profile.node_runtime};
+    assert(!parse_plan(make_plan(profile,*inv,{})));
+    profile.read_paths.push_back(profile.node_runtime);
+    auto runtime=parse_plan(make_plan(profile,*inv,{}));assert(runtime);
+    auto command=extractor_command(*runtime,12345);
+    const auto enabled=std::ranges::find(command,"--js-runtimes");
+    assert(enabled!=command.end()&&enabled+1!=command.end()&&*(enabled+1)=="node:/opt/mssv-ytdl/node");
+    assert(std::ranges::find(command,"--no-js-runtimes")<enabled&&
+        std::ranges::find(command,"--no-remote-components")!=command.end()&&
+        std::ranges::find(command,"--no-cookies")!=command.end()&&command.back()==inv->arguments.back());
+    profile.node_runtime="/opt/mssv-ytdl/node:evil";assert(!parse_plan(make_plan(profile,*inv,{})));
 }
 
 void timeouts(int fd){
@@ -82,6 +95,8 @@ void denied_capabilities(){
     Fd private_file(open("/etc/passwd",O_RDONLY|O_CLOEXEC));assert(!private_file&&errno==EACCES);
     Fd writable(open("/dev/null",O_WRONLY|O_CLOEXEC));assert(!writable&&errno==EACCES);
     Fd permitted(open("/dev/null",O_RDONLY|O_CLOEXEC));assert(permitted);
+    Fd listing(open("/usr/lib",O_RDONLY|O_DIRECTORY|O_CLOEXEC));assert(listing);
+    Fd unpinned(open("/usr/lib/os-release",O_RDONLY|O_CLOEXEC));assert(!unpinned&&errno==EACCES);
     assert(unshare(CLONE_NEWNET)==-1&&errno==EPERM);
     assert(setsid()==-1&&errno==EPERM);
 }
@@ -133,7 +148,7 @@ void isolated_fixture(std::span<const Rule> rules){
 int main(){
     policy();
     if(getuid()==0)return 77; // qualification must use an authorized non-root runner
-    Plan plan;plan.program="/usr/bin/true";plan.reads={"/dev/null"};auto rules=runtime_rules(plan);assert(rules);
+    Plan plan;plan.program="/usr/bin/true";plan.reads={"/dev/null","/usr/lib"};auto rules=runtime_rules(plan);assert(rules);
     const auto outer=fork();assert(outer>=0);
     if(!outer){
         if(!isolate_namespaces())_exit(77); // kernel configuration does not permit rootless namespaces

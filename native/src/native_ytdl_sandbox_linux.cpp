@@ -39,7 +39,9 @@ bool add_rule(std::vector<Rule>& rules,const std::string& path,bool exec){
     std::uint64_t access=read_file;
     if(S_ISDIR(status.st_mode)){
         if(exec||(status.st_mode&(S_IWGRP|S_IWOTH)))return false;
-        access|=read_dir;
+        // Directory listing is needed for runtime import discovery. Never
+        // infer permission to open every file below a declared directory.
+        access=read_dir;
     }else if(S_ISREG(status.st_mode)){
         if(status.st_mode&(S_IWGRP|S_IWOTH))return false;
         if(exec){

@@ -15,11 +15,7 @@ using namespace mssv::ytdl_sandbox_detail;
 namespace {
 [[noreturn]] void extractor(const Plan& plan,std::span<const Rule> rules,std::uint16_t port){
     try{
-        const auto& executable=plan.interpreter.empty()?plan.program:plan.interpreter;
-        std::vector<std::string> command{executable};
-        if(!plan.interpreter.empty())command.insert(command.end(),{"-I","-B",plan.program});
-        command.insert(command.end(),plan.arguments.begin(),plan.arguments.end()-2);
-        command.insert(command.end(),{"--proxy","http://127.0.0.1:"+std::to_string(port),"--",plan.arguments.back()});
+        auto command=extractor_command(plan,port);
         std::vector<char*> argv;argv.reserve(command.size()+1);
         for(auto& argument:command)argv.push_back(argument.data());
         argv.push_back(nullptr);
@@ -34,7 +30,7 @@ namespace {
         // survives exec. A confinement setup error is never a fallback.
         if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||!mount_private_proc()||!restrict_extractor(rules)||!close_extra_descriptors())
             _exit(ytdl_sandbox_unavailable);
-        execve(executable.c_str(),argv.data(),envp.data());
+        execve(command.front().c_str(),argv.data(),envp.data());
     }catch(...){}
     _exit(ytdl_sandbox_unavailable);
 }

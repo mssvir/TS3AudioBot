@@ -13,6 +13,7 @@ struct NativeYtdlSandboxProfile {
     std::vector<NativeYtdlEgressPin> pins;
     std::vector<std::string> read_paths;
     std::vector<std::string> executable_dependencies;
+    std::string node_runtime; // explicit pinned Node binary, empty by default
 };
 
 namespace ytdl_sandbox_detail {
@@ -57,10 +58,16 @@ inline bool runtime_exec_path(std::string_view path) noexcept {
     return runtime_read_path(path)&&(path.starts_with("/usr/lib/")||path.starts_with("/usr/lib64/")||
         path.starts_with("/usr/bin/")||path.starts_with("/usr/local/bin/")||path.starts_with("/opt/mssv-ytdl/"));
 }
+inline bool node_runtime_path(std::string_view path) noexcept {
+    return runtime_exec_path(path)&&path.ends_with("/node")&&path.find(':')==path.npos;
+}
+inline bool readable_device(std::string_view path) noexcept {
+    return path=="/dev/null"||path=="/dev/urandom";
+}
 
 struct Plan {
     Pins pins;
-    std::string program,interpreter;
+    std::string program,interpreter,node_runtime;
     std::vector<std::string> reads,execs,arguments;
 };
 
@@ -96,9 +103,16 @@ inline std::optional<Plan> parse_plan(std::span<const std::string> args){
             auto path=option.substr(9);
             if(!out.interpreter.empty()||!runtime_exec_path(path))return {};
             out.interpreter=path;
+        }else if(option.starts_with("--node=")){
+            auto path=option.substr(7);
+            if(!out.node_runtime.empty()||!node_runtime_path(path))return {};
+            out.node_runtime=path;
         }else return {};
     }
     if(i==args.size()||out.program.empty()||out.program==out.interpreter)return {};
+    if(!out.node_runtime.empty()&&(out.node_runtime==out.program||out.node_runtime==out.interpreter||
+        std::ranges::find(out.execs,out.node_runtime)==out.execs.end()||
+        std::ranges::find(out.reads,out.node_runtime)==out.reads.end()))return {};
     auto endpoints=admitted_pins(pins);if(!endpoints)return {};
     out.pins=std::move(*endpoints);out.arguments.assign(args.begin()+static_cast<std::ptrdiff_t>(i+1),args.end());
     if(!ytdl_backend_detail::valid_metadata_invocation({out.program,out.arguments}))return {};
@@ -109,11 +123,25 @@ inline std::vector<std::string> make_plan(const NativeYtdlSandboxProfile& profil
     const NativeYtdlInvocation& invocation,std::string_view interpreter){
     std::vector<std::string> args{"--mssv-ytdl-sandbox-v1","--program="+invocation.executable};
     if(!interpreter.empty())args.push_back("--python="+std::string(interpreter));
+    if(!profile.node_runtime.empty())args.push_back("--node="+profile.node_runtime);
     for(const auto& pin:profile.pins)args.push_back("--pin="+pin.host+"="+pin.ipv4);
     for(const auto& path:profile.read_paths)args.push_back("--read="+path);
     for(const auto& path:profile.executable_dependencies)args.push_back("--execute="+path);
     args.emplace_back("--");args.insert(args.end(),invocation.arguments.begin(),invocation.arguments.end());
     return args;
+}
+
+// Only the trusted, parsed owner plan can add the one runtime selection.
+// The original metadata argv remains exact, including disabled remote EJS,
+// cookies, plugins, updates and default JavaScript runtime discovery.
+inline std::vector<std::string> extractor_command(const Plan& plan,std::uint16_t port){
+    const auto& executable=plan.interpreter.empty()?plan.program:plan.interpreter;
+    std::vector<std::string> command{executable};
+    if(!plan.interpreter.empty())command.insert(command.end(),{"-I","-B",plan.program});
+    command.insert(command.end(),plan.arguments.begin(),plan.arguments.end()-2);
+    if(!plan.node_runtime.empty())command.insert(command.end(),{"--js-runtimes","node:"+plan.node_runtime});
+    command.insert(command.end(),{"--proxy","http://127.0.0.1:"+std::to_string(port),"--",plan.arguments.back()});
+    return command;
 }
 
 // Proxy request parsing is deliberately CONNECT-only. The listening socket

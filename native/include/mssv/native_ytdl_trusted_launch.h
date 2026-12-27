@@ -36,6 +36,14 @@ inline bool immutable_parents(std::string_view path){
     return true;
 }
 
+inline bool immutable_listing_directory(std::string_view path){
+    if(!immutable_parents(path))return false;
+    const std::string name(path);
+    audio::FfmpegDescriptor fd(open(name.c_str(),O_PATH|O_CLOEXEC|O_NOFOLLOW));
+    struct stat status{};
+    return fd&&fstat(fd.get(),&status)==0&&immutable_directory(status);
+}
+
 inline bool regular_unprivileged(const struct stat& st)noexcept{
     return native_pinned_detail::admitted(st,true)&&!(st.st_mode&(S_ISUID|S_ISGID));
 }
@@ -120,6 +128,13 @@ public:
             auto verified=File::open(*interpreter,true);
             if(!verified)return {};
             python.emplace(std::move(*verified));
+        }
+        // An explicitly listed directory enables only directory enumeration
+        // in Landlock. Regular read/execute artifacts need independent pins.
+        for(const auto& path:profile.read_paths){
+            if(!runtime_read_path(path))return {};
+            const bool pinned_read=std::ranges::any_of(dependencies,[&](const auto& file){return file.path==path;});
+            if(!readable_device(path)&&!pinned_read&&!ytdl_trust_detail::immutable_listing_directory(path))return {};
         }
         std::vector<File> files;files.reserve(dependencies.size());
         for(const auto& dependency:dependencies){

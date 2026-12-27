@@ -20,6 +20,18 @@ int main(){
     auto plan=NativeYoutubeOwnerPlan::parse(manifest);
     assert(plan&&plan->sandbox.pins.size()==1&&plan->media.size()==2&&!plan->interpreter);
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":2")));
+    auto version2=change("\"version\":1","\"version\":2,\"node_runtime\":null");
+    auto v2=NativeYoutubeOwnerPlan::parse(version2);assert(v2&&v2->sandbox.node_runtime.empty());
+    auto node=change("\"version\":1","\"version\":2,\"node_runtime\":\"/opt/mssv-ytdl/node\"");
+    assert(!NativeYoutubeOwnerPlan::parse(node));
+    const auto dep=node.find("\"dependencies\":[]");assert(dep!=node.npos);
+    node.replace(dep,std::string_view("\"dependencies\":[]").size(),
+        R"("dependencies":[{"path":"/opt/mssv-ytdl/node","sha256":"0000000000000000000000000000000000000000000000000000000000000000"}])");
+    assert(!NativeYoutubeOwnerPlan::parse(node));
+    const auto exe=node.find("\"executables\":[]");assert(exe!=node.npos);
+    node.replace(exe,std::string_view("\"executables\":[]").size(),R"("executables":["/opt/mssv-ytdl/node"])");
+    auto runtime=NativeYoutubeOwnerPlan::parse(node);assert(runtime&&runtime->sandbox.node_runtime=="/opt/mssv-ytdl/node");
+    assert(!NativeYoutubeDaemonOwner::load(node)); // artificial pins, no install or launch
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":1,\"version\":1")));
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":1,\"cookies\":\"secret\"")));
     assert(!NativeYoutubeOwnerPlan::parse(change("93.184.216.34","127.0.0.1")));

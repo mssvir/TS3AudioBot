@@ -16,12 +16,13 @@ struct NativeYoutubeOwnerPlan {
     [[nodiscard]] static std::optional<NativeYoutubeOwnerPlan> parse(std::string_view input){
         auto document=NativeJsonParser::parse(input,{max_bytes,4096,8,4096});if(!document)return {};
         const auto* root=std::get_if<NativeJson::Object>(&document->value);
-        if(!root||root->size()!=9)return {};
+        if(!root)return {};
         const auto* version=document->member("version");
         if(!version)return {};
         const auto* unsigned_version=std::get_if<std::uint64_t>(&version->value);
         const auto* signed_version=std::get_if<std::int64_t>(&version->value);
-        if(!(unsigned_version&&*unsigned_version==1)&&!(signed_version&&*signed_version==1))return {};
+        const auto schema=unsigned_version?*unsigned_version:signed_version&&*signed_version>=0?static_cast<std::uint64_t>(*signed_version):0;
+        if((schema!=1&&schema!=2)||root->size()!=(schema==1?9u:10u))return {};
         NativeYoutubeOwnerPlan out;
         if(!file(document->member("helper"),out.helper)||!file(document->member("program"),out.program))return {};
         const auto* python=document->member("python");if(!python)return {};
@@ -38,6 +39,16 @@ struct NativeYoutubeOwnerPlan {
         for(const auto& row:*deps){NativeYtdlFilePin dependency;if(!file(&row,dependency))return {};out.dependencies.push_back(std::move(dependency));}
         for(const auto& row:*reads){auto path=text(&row);if(!path||!ytdl_sandbox_detail::runtime_read_path(*path))return {};out.sandbox.read_paths.push_back(*path);}
         for(const auto& row:*execs){auto path=text(&row);if(!path||!ytdl_sandbox_detail::runtime_exec_path(*path))return {};out.sandbox.executable_dependencies.push_back(*path);}
+        if(schema==2){
+            const auto* node=document->member("node_runtime");if(!node)return {};
+            if(!std::holds_alternative<std::nullptr_t>(node->value)){
+                auto path=text(node);
+                if(!path||!ytdl_sandbox_detail::node_runtime_path(*path)||
+                    std::ranges::find(out.sandbox.executable_dependencies,*path)==out.sandbox.executable_dependencies.end()||
+                    !std::ranges::any_of(out.dependencies,[&](const auto& file){return file.path==*path;}))return {};
+                out.sandbox.node_runtime=*path;
+            }
+        }
         for(const auto& row:*endpoints){NativeYtdlEgressPin pin;if(!endpoint(row,pin))return {};out.sandbox.pins.push_back(std::move(pin));}
         for(const auto& row:*media){NativeYoutubeHttp::Pin pin;if(!endpoint(row,pin))return {};out.media.push_back(std::move(pin));}
         auto pins=ytdl_sandbox_detail::admitted_pins(out.sandbox.pins);
