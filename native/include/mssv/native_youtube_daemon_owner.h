@@ -2,6 +2,7 @@
 #pragma once
 #include "mssv/native_ytdl_trusted_launch.h"
 #include "mssv/native_youtube_http.h"
+#include "mssv/native_resolver_jobs.h"
 
 namespace mssv {
 struct NativeYoutubeOwnerPlan {
@@ -108,6 +109,9 @@ public:
     }
     [[nodiscard]] NativeYoutubeHttp::PlaybackPrepare playback_prepare(NativeAudioResource resource)const{
         return NativeYoutubeHttp::playback_prepare(http_,backend_,std::move(resource),admission());
+    }
+    [[nodiscard]] NativeResolverAudioPrepare resolver_prepare()const{
+        return [http=http_](const NativeResolveContext& c,const NativePlayResource& resource){return http->prepare_resolved(c,resource);};
     }
 };
 }

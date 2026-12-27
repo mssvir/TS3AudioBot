@@ -2,10 +2,13 @@
 #pragma once
 #include "mssv/native_local_named_playlists.h"
 #include "mssv/native_transport_playback.h"
+#include "mssv/native_resolver_jobs.h"
+#include "mssv/native_youtube_provider.h"
 #include "mssv/ts_text_message.h"
 #include <deque>
 
 namespace mssv::ts {
+using YoutubeResolverJobs=NativeResolverJobs<1,8>;
 struct LocalPlaybackRequest {
     enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek,volume,invalid_volume};
     struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
@@ -16,6 +19,7 @@ struct LocalPlaybackRequest {
     std::int64_t offset_ms=0;
     std::optional<int> volume{};
     bool relative_volume=false;
+    std::optional<ResourceText> youtube{};
 };
 
 // The caller passes only authenticated application messages. This checks
@@ -64,10 +68,26 @@ struct LocalPlaybackRequest {
         return request;
     }
     constexpr std::string_view add="!add ";
+    const auto youtube_id=[](std::string_view raw,bool bare)->std::optional<ResourceText>{
+        auto value=native_utf8_to_utf16(raw);if(!value)return {};
+        if(bare&&provider_detail::video_id(*value))return value;
+        if(!value->starts_with(u"https://"))return {};
+        return provider_detail::yt_id(*value);
+    };
+    if(value=="!yt"||value.starts_with("!yt ")){
+        LocalPlaybackRequest request{text->invoker_id,Action::invalid_file,{}};
+        if(value.size()>4)request.youtube=youtube_id(value.substr(4),true);
+        if(request.youtube)request.action=Action::play;
+        return request;
+    }
     const auto prefix=value.starts_with(play)?play:value.starts_with(add)?add:std::string_view{};
     if(!prefix.empty()){
-        auto file=audio::LocalMediaFile::parse(value.substr(prefix.size()));
         const auto action=prefix==play?Action::play:Action::add;
+        const auto source=value.substr(prefix.size());
+        if(auto id=youtube_id(source,false)){
+            LocalPlaybackRequest request{text->invoker_id,action,{}};request.youtube=std::move(id);return request;
+        }
+        auto file=audio::LocalMediaFile::parse(source);
         return LocalPlaybackRequest{text->invoker_id,file?action:Action::invalid_file,std::move(file)};
     }
     const LocalPlaybackRequest invalid{text->invoker_id,Action::invalid_list,{}};
@@ -175,12 +195,13 @@ public:
     using Time=typename Lifecycle::Time;
     // The optional service-wide playlist worker outlives its controllers.
     NativeLocalPlaybackCommands(Lifecycle& bots,BotRegistration bot,std::string controller,std::uint64_t channel,
-        std::shared_ptr<const audio::LocalMediaRoot> root,std::string executable,LocalPlaylistJobs* playlists=nullptr)
+        std::shared_ptr<const audio::LocalMediaRoot> root,std::string executable,LocalPlaylistJobs* playlists=nullptr,
+        YoutubeResolverJobs* youtube=nullptr,std::function<bool(std::u16string_view)> youtube_admit={})
         :bots_(bots),bot_(bot),controller_(std::move(controller)),channel_(channel),root_(std::move(root)),
-         playback_(bots,bot,play_,std::move(executable)),playlists_(playlists){}
+         playback_(bots,bot,play_,std::move(executable)),playlists_(playlists),youtube_(youtube),youtube_admit_(std::move(youtube_admit)){}
     NativeLocalPlaybackCommands(const NativeLocalPlaybackCommands&)=delete;
     NativeLocalPlaybackCommands& operator=(const NativeLocalPlaybackCommands&)=delete;
-    ~NativeLocalPlaybackCommands(){cancel_playlist();}
+    ~NativeLocalPlaybackCommands(){cancel_playlist();cancel_youtube();}
 
     void accept_playlist(LocalPlaylistJobs::Result result)
     {
@@ -195,6 +216,18 @@ public:
         load_.reset();
     }
 
+    void accept_youtube(YoutubeResolverJobs::Result result){
+        if(youtube_load_&&result.route==playlist_route()&&result.token==youtube_load_->token&&!youtube_load_->result){
+            youtube_load_->deadline=Time::clock::now()+std::chrono::seconds{15};
+            youtube_load_->result.emplace(std::move(result));
+        }
+    }
+    void cancel_youtube() noexcept {
+        if(!youtube_load_)return;
+        if(!youtube_load_->result)(void)youtube_->cancel(youtube_load_->token,playlist_route());
+        youtube_load_.reset();
+    }
+
     void observe(const ConnectionPollItem& item,Type lane,std::uint16_t self,
         const CommandSessionMessage& message,std::string_view wire) noexcept
     {
@@ -202,7 +235,7 @@ public:
             item.plan.phase!=ReconnectPhase::connected)return;
         command_detail::skip_spaces(wire);
         const auto kind=notification_kind(wire.substr(0,wire.find(' ')));
-        if(intent_||launch_||replies_[0]||!grants_.empty()||load_||deletion_){
+        if(intent_||launch_||replies_[0]||!grants_.empty()||load_||youtube_load_||deletion_){
             if(client_event_detail::kind(kind))invalidate_clients(wire);
             if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request){
                 const auto& result=*message.response;
@@ -232,7 +265,7 @@ public:
                 intent_.emplace(Intent{request->action,std::move(request->file),std::move(request->playlist),
                     {{item.handle,item.plan.epoch,item.plan.transport->attempt,request->client},
                     Time::clock::now()+std::chrono::seconds{15},{},false},attachment,request->offset_ms,
-                    request->volume,request->relative_volume});
+                    request->volume,request->relative_volume,std::move(request->youtube)});
             }
         }catch(...){intent_.reset();}
     }
@@ -286,6 +319,7 @@ private:
         std::int64_t offset_ms=0;
         std::optional<int> volume{};
         bool relative_volume=false;
+        std::optional<ResourceText> youtube{};
     };
     struct Seek {
         NativePlayManager::Ticket ticket;
@@ -293,6 +327,13 @@ private:
         Time deadline;
         std::int64_t offset_ms;
         bool valid=true;
+    };
+    struct YoutubeLoad {
+        std::uint64_t token;
+        NativePlayManager::Ticket ticket;
+        Session session;
+        Time deadline;
+        std::optional<YoutubeResolverJobs::Result> result{};
     };
     struct PlaylistLoad {
         std::uint64_t token;
@@ -383,6 +424,7 @@ private:
             if(!load_->result)(void)playlists_->cancel(load_->token,playlist_route());
         }
         if(launch_&&invalidated(launch_->session.client))launch_->valid=false;
+        if(youtube_load_&&invalidated(youtube_load_->session.client))cancel_youtube();
         if(seek_&&invalidated(seek_->session.client))seek_->valid=false;
         for(auto& grant:grants_)if(grant.valid&&invalidated(grant.session.client))grant.valid=false;
         if(replies_[1]&&invalidated(replies_[1]->proof.session.client))replies_[1].reset();
@@ -502,12 +544,12 @@ private:
 
     void clear_queue() noexcept
     {
-        advance_.reset();seek_.reset();grants_.clear();queue_.clear();
+        cancel_youtube();advance_.reset();seek_.reset();grants_.clear();queue_.clear();
     }
 
     [[nodiscard]] bool select_after_failure()
     {
-        advance_.reset();seek_.reset();
+        cancel_youtube();advance_.reset();seek_.reset();
         if(selected_grant()&&static_cast<std::size_t>(queue_.index())+1<grants_.size()){
             const NativeInvokerData actor{catalog::Uid{controller_}};
             if(play_.move(actor,PlaylistMove::next,false)==NativePlayManager::Outcome::accepted)return true;
@@ -686,6 +728,9 @@ private:
         const bool seeking=intent.action==Action::seek;
         const bool forward=intent.action==Action::next;
         const auto index=static_cast<std::size_t>(queue_.index());
+        if(seeking&&queue_.current_list().at(index).resource.audio_type==u"youtube"){
+            enqueue_reply(session,now,"Seek is unavailable for finite YouTube playback.");return true;
+        }
         if(seeking&&outcome->state==State::paused){
             enqueue_reply(session,now,"Resume playback before seeking.");
             return true;
@@ -722,8 +767,9 @@ private:
         const auto& session=intent.proof.session;
         if(intent.action==Action::stop){
             const bool loading=load_&&!load_->editing;
-            const bool playing=play_.playing()||launch_||!grants_.empty()||loading;
+            const bool playing=play_.playing()||launch_||!grants_.empty()||loading||youtube_load_.has_value();
             if(loading)cancel_playlist();
+            cancel_youtube();
             if(!playback_.stop(now))return false;
             finish_launch(now,"Playback cancelled.");
             clear_queue();
@@ -753,6 +799,12 @@ private:
             enqueue_reply(session,now,"Playback is busy. Use !add or !stop.");
             return true;
         }
+        if(intent.youtube){
+            if(!youtube_||!youtube_admit_){enqueue_reply(session,now,"YouTube playback is not configured.");return true;}
+            NativePlaylistItem track{{*intent.youtube,{},u"youtube",{}},{}};
+            enqueue_tracks(std::span(&track,1),intent.proof,now,"Queued for playback.");return true;
+        }
+        if(!intent.file)return true;
         auto name=native_utf8_to_utf16(intent.file->path());
         if(!name)return true;
         NativePlaylistItem item{{*name,*name,u"local",{}},{}};
@@ -785,9 +837,24 @@ private:
     [[nodiscard]] bool service_queue(typename Lifecycle::Owner& owner,const ConnectionPollItem& item,Time now)
     {
         const auto* request=play_.request();
+        if(youtube_load_&&(!request||request->ticket!=youtube_load_->ticket||
+            !current(youtube_load_->session,now)||now>=youtube_load_->deadline)){
+            const bool was_current=request&&request->ticket==youtube_load_->ticket;
+            if(was_current&&now>=youtube_load_->deadline)enqueue_reply(youtube_load_->session,now,"YouTube resolution timed out.");
+            cancel_youtube();
+            if(was_current)return select_after_failure();
+        }
         if(!request||!owner.media_can_start(now)||(intent_&&intent_->action==Action::stop))return true;
         auto* grant=selected_grant();
         if(!grant){clear_queue();return playback_.stop(now);}
+        if(youtube_load_){
+            if(!grant->valid||grant->session!=youtube_load_->session){
+                cancel_youtube();return select_after_failure();
+            }
+            if(!youtube_load_->result)return true;
+            // A resolved media descriptor may be held briefly while a fresh
+            // private client/channel proof is obtained before publication.
+        }
         if(seek_&&(!seek_->valid||seek_->ticket!=request->ticket||
             seek_->session!=grant->session||now>=seek_->deadline||!current(seek_->session,now))){
             enqueue_reply(seek_->session,now,"Seek cancelled.");
@@ -804,6 +871,31 @@ private:
         const auto deadline=advance_->deadline;
         const auto session=grant->session;
         const auto ticket=request->ticket;
+        if(request->item.resource.audio_type==u"youtube"){
+            if(!youtube_||!youtube_admit_||seek_){
+                enqueue_reply(session,now,"YouTube playback is unavailable.");return select_after_failure();
+            }
+            if(!youtube_load_){
+                YoutubeResolverJobs::Request job;
+                job.route=playlist_route();job.kind=YoutubeResolverJobs::Kind::by_id;job.resource=request->item.resource;
+                job.admit=youtube_admit_;job.deadline=now+std::chrono::seconds{35};job.prepare_audio=true;
+                const auto until=job.deadline;auto token=youtube_->submit(std::move(job));
+                advance_.reset();
+                if(!token){enqueue_reply(session,now,"YouTube resolver is busy or unavailable.");return select_after_failure();}
+                youtube_load_=YoutubeLoad{*token,ticket,session,until};return true;
+            }
+            auto result=std::move(*youtube_load_->result);youtube_load_.reset();advance_.reset();
+            launch_=Launch{session,deadline,true};
+            if(!result.ok()||!result.play||!result.audio||!result.audio->input||
+                result.play->resource!=request->item.resource||
+                play_.resolved(ticket,*result.play)!=NativePlayManager::Outcome::accepted)return fail_playback(now);
+            using Result=typename NativeTransportPlayback<Lifecycle>::Result;
+            const auto started=playback_.begin(ticket,now,deadline,std::move(result.audio->input),result.audio->format,[this,session]{
+                return launch_&&launch_->valid&&launch_->session==session&&current(session,Time::clock::now());
+            });
+            if(started==Result::pending)return true;
+            return started!=Result::cleanup_failed&&fail_playback(now);
+        }
         auto path=native_utf16_to_utf8(request->item.resource.resource_id);
         auto input=path?audio::LocalMediaFile::parse(*path):std::nullopt;
         NativePlayResource file{};
@@ -831,8 +923,11 @@ private:
     NativePlayManager play_{queue_};
     NativeTransportPlayback<Lifecycle> playback_;
     LocalPlaylistJobs* const playlists_;
+    YoutubeResolverJobs* const youtube_;
+    const std::function<bool(std::u16string_view)> youtube_admit_;
     std::optional<Intent> intent_;
     std::optional<PlaylistLoad> load_;
+    std::optional<YoutubeLoad> youtube_load_;
     std::optional<DeleteConfirmation> deletion_;
     std::optional<Launch> launch_;
     std::deque<QueuedGrant> grants_;

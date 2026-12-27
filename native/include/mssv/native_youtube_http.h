@@ -137,6 +137,18 @@ public:
         return Media::seal_payload(response.body,*format,c.stop,limit);
     }
 
+    // Shared resolver-worker continuation for an actual resolved resource.
+    // No repeat extractor call and no URL leaves the worker's ownership.
+    [[nodiscard]] NativeResolveResult<audio::PreparedMediaFile> prepare_resolved(const NativeResolveContext& c,
+        const NativePlayResource& play,const Fetch& fetch=NativeWebWrapper::send)const{
+        using Result=NativeResolveResult<audio::PreparedMediaFile>;
+        if(play.resource.audio_type!=u"youtube"||!provider_detail::video_id(play.resource.resource_id)||
+            play.temporary_file||play.temporary_file_path||play.icy_stream)return Result::failure(NativeResolveError::rejected);
+        auto media=prepare_audio(c,play.play_uri,fetch);
+        if(!media.ok())return Result::failure(error(media.error));
+        return Result::success({std::move(media.input),media.format,0});
+    }
+
     // Execute on the owner's existing media startup worker. Resolve a fresh
     // canonical ID, then consume the transient signed URI inside this call.
     // The returned data can enter start_file_media using only fd and format.

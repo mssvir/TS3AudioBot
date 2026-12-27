@@ -3,11 +3,13 @@
 // cancel/shutdown owner; provider and admission callbacks must be thread-safe.
 #pragma once
 #include "mssv/native_resource_resolver.h"
+#include "mssv/native_ffmpeg_process.h"
 #include "mssv/shared_worker_pool.h"
 #include "mssv/linux_worker_wake.h"
 #include <map>
 #include <limits>
 namespace mssv {
+using NativeResolverAudioPrepare=std::function<NativeResolveResult<audio::PreparedMediaFile>(const NativeResolveContext&,const NativePlayResource&)>;
 template<std::size_t Workers=2,std::size_t Capacity=32>
 class NativeResolverJobs {
 public:
@@ -22,6 +24,7 @@ public:
         std::function<bool(std::u16string_view)> admit;
         Clock::time_point deadline;
         bool metadata_only=false;
+        bool prepare_audio=false;
     };
     struct Result{
         std::uint64_t token=0,route=0;
@@ -30,9 +33,11 @@ public:
         std::optional<NativePlaylist> playlist;
         bool cleanup_failed=false;
         std::optional<std::vector<NativeAudioResource>> search;
+        std::optional<audio::PreparedMediaFile> audio;
         [[nodiscard]] bool ok()const noexcept{
             return error==NativeResolveError::none&&!cleanup_failed&&
-                (unsigned(play.has_value())+unsigned(playlist.has_value())+unsigned(search.has_value())==1);
+                (unsigned(play.has_value())+unsigned(playlist.has_value())+unsigned(search.has_value())==1)&&
+                (!audio||(play&&audio->input&&!audio->error));
         }
     };
     // Receives sole scratch custody, including on failure. Must either
@@ -47,6 +52,7 @@ private:
         std::shared_ptr<const NativeResourceResolver> resolver;
         Retire retire;
         void* retirement_context;
+        NativeResolverAudioPrepare prepare;
         std::stop_source stop;
         static void run(void* opaque,std::stop_token pool_stop)noexcept{
             auto& j=*static_cast<Job*>(opaque);
@@ -92,30 +98,54 @@ private:
                         j.result.play->temporary_file_path.reset();
                         j.result.play->embedded_image.reset();
                     }
+                    if(j.request.prepare_audio&&j.result.play&&j.result.error==NativeResolveError::none){
+                        auto& play=*j.result.play;
+                        auto prepared=j.prepare(c,play);
+                        // A signed media URL is worker-private, including on
+                        // failure. Publish a stable restore link only after
+                        // the descriptor and its real metadata are ready.
+                        play.play_uri.clear();
+                        if(!prepared.ok()||!prepared.value->input||prepared.value->error){
+                            j.result.error=prepared.ok()?NativeResolveError::internal_error:prepared.error;
+                            j.result.play.reset();
+                        }else{
+                            auto link=j.resolver->restore(c,play.resource);
+                            if(!link.ok()||!c.admit(*link.value)){
+                                j.result.error=link.ok()?NativeResolveError::rejected:link.error;
+                                j.result.play.reset();
+                            }else{
+                                play.play_uri=std::move(*link.value);
+                                j.result.audio.emplace(std::move(*prepared.value));
+                            }
+                        }
+                    }
                 }
                 if(j.result.error==NativeResolveError::cleanup_failed)j.result.cleanup_failed=true;
                 if(c.cancelled()){
-                    j.result.play.reset();j.result.playlist.reset();j.result.search.reset();
+                    j.result.play.reset();j.result.playlist.reset();j.result.search.reset();j.result.audio.reset();
                     if(!j.result.cleanup_failed)j.result.error=NativeResolveError::cancelled;
                 }
             }catch(...){
                 if(j.result.play&&j.result.play->temporary_file)
                     j.result.cleanup_failed=!j.retire(j.retirement_context,std::move(*j.result.play));
-                j.result.play.reset();j.result.playlist.reset();j.result.search.reset();j.result.error=NativeResolveError::internal_error;
+                j.result.play.reset();j.result.playlist.reset();j.result.search.reset();j.result.audio.reset();j.result.error=NativeResolveError::internal_error;
             }
         }
     };
     std::shared_ptr<const NativeResourceResolver> resolver_;
     Retire retire_;
     void* retirement_context_;
+    NativeResolverAudioPrepare prepare_;
     LinuxWorkerWake wake_;
     std::map<std::uint64_t,std::unique_ptr<Job>> jobs_;
     std::uint64_t serial_=0;
+    bool preparing_=false;
     bool closed_=false,cleanup_failed_=false;
     SharedWorkerPool<Workers,Capacity> pool_; // joined before job contexts die
 public:
-    NativeResolverJobs(std::shared_ptr<const NativeResourceResolver> resolver,Retire retire,void* context=nullptr)
-        :resolver_(std::move(resolver)),retire_(retire),retirement_context_(context),
+    NativeResolverJobs(std::shared_ptr<const NativeResourceResolver> resolver,Retire retire,void* context=nullptr,
+        NativeResolverAudioPrepare prepare={})
+        :resolver_(std::move(resolver)),retire_(retire),retirement_context_(context),prepare_(std::move(prepare)),
          pool_(LinuxWorkerWake::notify,&wake_){}
     NativeResolverJobs(const NativeResolverJobs&)=delete;
     NativeResolverJobs& operator=(const NativeResolverJobs&)=delete;
@@ -127,14 +157,17 @@ public:
         if(closed_||cleanup_failed_||!resolver_||!retire_||wake_.fd()<0||!request.route||!request.admit||
             request.deadline<=Clock::now()||serial_==UINT64_MAX||jobs_.size()>=Capacity||
             request.link.size()>NativeResourceResolver::max_input||
+            (request.prepare_audio&&(!prepare_||preparing_||request.metadata_only||request.kind!=Kind::by_id))||
             (request.kind==Kind::search&&(!request.type||request.type->empty()||request.link.empty()))||
             (request.type&&request.type->size()>64))return {};
         auto token=++serial_;
         auto job=std::make_unique<Job>();
         job->request=std::move(request);job->result.token=token;job->result.route=job->request.route;
         job->resolver=resolver_;job->retire=retire_;job->retirement_context=retirement_context_;
+        if(job->request.prepare_audio)job->prepare=prepare_;
         auto [it,inserted]=jobs_.emplace(token,std::move(job));if(!inserted)return {};
         if(!pool_.submit({token,&Job::run,it->second.get()})){jobs_.erase(it);return {};}
+        if(it->second->request.prepare_audio)preparing_=true;
         return token;
     }
     [[nodiscard]] bool cancel(std::uint64_t token,std::uint64_t route){
@@ -146,10 +179,11 @@ public:
         auto it=jobs_.find(completion->token);if(it==jobs_.end())return {};
         auto& job=*it->second;
         auto result=std::move(job.result);
+        if(job.request.prepare_audio)preparing_=false;
         if(result.cleanup_failed)cleanup_failed_=true;
         if(completion->state==WorkerCompletionState::cancelled||job.stop.stop_requested()||
             Clock::now()>=job.request.deadline){
-            result.play.reset();result.playlist.reset();result.search.reset();
+            result.play.reset();result.playlist.reset();result.search.reset();result.audio.reset();
             if(!result.cleanup_failed)result.error=NativeResolveError::cancelled;
         }
         jobs_.erase(it);return result;

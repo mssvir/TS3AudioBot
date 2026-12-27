@@ -232,7 +232,7 @@ struct Autoplay {
     std::optional<Time> icy_launch_deadline;
     Time icy_retry_at{};
     unsigned icy_attempt=0;
-    [[nodiscard]] bool has_remote_profile()const noexcept{return remote_media||icy_media||hls_media||youtube_resource.has_value();}
+    [[nodiscard]] bool has_remote_profile()const noexcept{return remote_media||icy_media||hls_media||youtube_owner;}
 #endif
     // The same public identity may be used on separate servers, but never
     // start two profiles with that identity on the same numeric endpoint.
@@ -342,10 +342,11 @@ struct Autoplay {
     bool prepare(int fd,Lifecycle& bots,const char* decoder,
         std::span<const Autoplay> previous,PreparedAutoplay& prepared,
         const std::shared_ptr<const mssv::audio::LocalMediaRoot>& media_root,LocalPlaylistJobs* playlists,
-        const std::shared_ptr<const mssv::NativeYoutubeDaemonOwner>& youtube)
+        const std::shared_ptr<const mssv::NativeYoutubeDaemonOwner>& youtube,std::unique_ptr<YoutubeResolverJobs>& youtube_jobs)
     {
 #if !defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
         (void)youtube;
+        (void)youtube_jobs;
 #endif
         if(!decoder)return false;
         ffmpeg=decoder;
@@ -386,8 +387,10 @@ struct Autoplay {
         PublicPoint pin{};
         const bool modern=profile=="modern";
         constexpr std::string_view command_prefix="commands ";
-        const bool command_mode=source.starts_with(command_prefix);
-        const auto controller=command_mode?source.substr(command_prefix.size()):std::string_view{};
+        constexpr std::string_view youtube_command_prefix="commands-youtube ";
+        const bool youtube_command=source.starts_with(youtube_command_prefix);
+        const bool command_mode=source.starts_with(command_prefix)||youtube_command;
+        const auto controller=command_mode?source.substr(youtube_command?youtube_command_prefix.size():command_prefix.size()):std::string_view{};
         if((!modern&&profile!="legacy")||!positive_number(port,port_number)||
             !positive_number(channel,channel_id)||!decode_server_pin(pin_text,pin)||
             address.size()>=INET_ADDRSTRLEN)
@@ -395,6 +398,17 @@ struct Autoplay {
         if(command_mode){
             if(!modern||!media_root||!remaining.empty()||controller.size()!=28||
                 !catalog::Uid{std::string(controller)}.valid())return false;
+            if(youtube_command){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+                if(!youtube||std::ranges::any_of(previous,[](const auto& other){return other.has_remote_profile();}))return false;
+                youtube_owner=youtube;
+                if(!youtube_jobs)youtube_jobs=std::make_unique<YoutubeResolverJobs>(youtube->registry(),
+                    [](void*,mssv::NativePlayResource&&)noexcept{return false;},nullptr,youtube->resolver_prepare());
+                if(youtube_jobs->fd()<0)return false;
+#else
+                return false;
+#endif
+            }
         }else if(source.starts_with("youtube ")){
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
             if(!modern||!remaining.empty()||!youtube||std::ranges::any_of(previous,
@@ -480,8 +494,14 @@ struct Autoplay {
         const auto now=Time::clock::now();
         bot=bots.create(std::move(identity),pin,ReconnectConfig{},channel_id,name,
             std::string_view(display.data(),static_cast<std::size_t>(display_size)),now,modern);
-        if(bot&&command_mode)
+        if(bot&&command_mode){
+#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+            if(youtube_command)commands=std::make_unique<Commands>(bots,*bot,std::string(controller),channel_id,media_root,
+                ffmpeg,playlists,youtube_jobs.get(),youtube_owner->admission());
+            else
+#endif
             commands=std::make_unique<Commands>(bots,*bot,std::string(controller),channel_id,media_root,ffmpeg,playlists);
+        }
         return bot.has_value();
     }
 
@@ -508,7 +528,7 @@ struct Autoplay {
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
         icy.reset();
 #endif
-        if(commands)commands->cancel_playlist();
+        if(commands){commands->cancel_playlist();commands->cancel_youtube();}
         const auto stopped=bots.erase(*bot,now);
         if(stopped==Lifecycle::Stop::pending||stopped==Lifecycle::Stop::busy)return true;
         if(stopped!=Lifecycle::Stop::stopped)return false;
@@ -606,6 +626,7 @@ struct Autoplay {
         if((deadline&&now>=*deadline)||(plan&&plan->phase==ReconnectPhase::stopped))
             return finish(bots,now);
         if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport){
+            if(commands)commands->cancel_youtube();
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
             if(icy_attempt)return finish(bots,now);
 #endif
@@ -617,6 +638,7 @@ struct Autoplay {
         }
         auto& owner=*bots.playback(*bot);
         if(!owner.guard().permits(plan->epoch)){
+            if(commands)commands->cancel_youtube();
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
             if(icy_attempt)return finish(bots,now);
 #endif
@@ -702,6 +724,19 @@ bool collect_local_playlists(LocalPlaylistJobs* jobs,short events,const CommandR
     return true;
 }
 
+bool collect_youtube(YoutubeResolverJobs* jobs,short events,const CommandRoutes& routes)
+{
+    if(!jobs||!events)return true;
+    if((events&(POLLERR|POLLHUP|POLLNVAL))||!jobs->drain_wake())return false;
+    while(auto result=jobs->take()){
+        if(result->cleanup_failed)return false; // uncertain child cleanup fences the service
+        if(!result->route||result->route>routes.size())continue;
+        const auto* profile=routes[result->route-1];
+        if(profile&&profile->bot&&profile->commands)profile->commands->accept_youtube(std::move(*result));
+    }
+    return true;
+}
+
 int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int media_dir_fd,int playlist_dir_fd,int youtube_fd,
     std::span<const int> autoplay_fds,bool persistent_store,bool playlist_writable)
 {
@@ -778,6 +813,7 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
     }
 #endif
     std::unique_ptr<LocalPlaylistJobs> playlists;
+    std::unique_ptr<YoutubeResolverJobs> youtube_jobs;
     if(playlist_store){
         playlists=std::make_unique<LocalPlaylistJobs>(std::move(playlist_store),playlist_writable);
         if(!playlists->ready())return 2;
@@ -795,7 +831,7 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
         // Admit every profile before opening any voice transport.
         for(std::size_t i=0;i<active.size();++i){
             if(!active[i].prepare(playback[i].value,runtime->bots,decoder,active.first(i),(*prepared)[i],
-                media_root,playlists.get(),youtube)){
+                media_root,playlists.get(),youtube,youtube_jobs)){
                 std::fputs("Invalid local daemon autoplay configuration\n",stderr);
                 return runtime->bots.shutdown()?2:3;
             }
@@ -820,8 +856,10 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
             now.time_since_epoch()).count());
         int wait_ms=1000;
         std::span<pollfd> external;
+        pollfd youtube_wake{youtube_jobs?youtube_jobs->fd():-1,POLLIN,0};
+        if(youtube_jobs)external=std::span{&youtube_wake,1};
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
-        for(auto& profile:active)if(profile.icy_media){
+        else for(auto& profile:active)if(profile.icy_media){
             external=profile.prepare_icy_poll(now,wait_ms);break;
         }
 #endif
@@ -835,6 +873,7 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
         }
         if(!runtime->bots.drive_transport(round,nullptr,nullptr,media_root?&observe_local_command:nullptr,&command_routes)||
             !collect_local_playlists(playlists.get(),runtime->poll.resolver_events(),command_routes)||
+            !collect_youtube(youtube_jobs.get(),youtube_wake.revents,command_routes)||
             !std::ranges::all_of(active,[&](auto& bot){
                 return !bot.commands||bot.service(runtime->bots,Http::Time::clock::now());
         })||!runtime->bots.run_audio(Http::Time::clock::now())||!std::ranges::all_of(active,[&](auto& bot){
@@ -851,6 +890,8 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
     }
     runtime->poll.discard_http();
     runtime->http.shutdown();
+    for(auto& profile:active)if(profile.commands)profile.commands->cancel_youtube();
+    if(youtube_jobs)youtube_jobs->shutdown();
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
     for(auto& profile:active)profile.icy.reset();
 #endif
@@ -878,6 +919,7 @@ int main(int argc,char** argv)
         std::puts("Alternatively use 'icy HTTPS_MP3_URL HOST IPV4' for pinned live ICY with at most three connection attempts.");
         std::puts("Or 'hls HTTPS_M3U8_URL HOST IPV4' for finite unencrypted MPEG-TS HLS (4 MiB total, no redirects).");
         std::puts("Or 'youtube VIDEO_ID' with --youtube-profile-fd FD for a pinned, kernel-sandboxed finite YouTube source.");
+        std::puts("Or 'commands-youtube CONTROLLER_UID' with --youtube-profile-fd and --media-dir-fd for private !yt ID / !play or !add YouTube HTTPS links.");
 #else
         std::puts("Pinned remote media startup profiles are disabled in this build.");
 #endif

@@ -397,6 +397,59 @@ void local_command_admission(){
     assert(port.connection_port.replies.size()==2&&port.connection_port.replies.back()=="Could not start playback.");
 }
 
+void youtube_command_admission(){
+    using YJobs=ts::YoutubeResolverJobs;
+    constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    constexpr std::string_view play=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!yt\sabcdefghijk)";
+    constexpr std::string_view add=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!add\shttps://youtu.be/abcdefghijk)";
+    constexpr std::string_view row="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    auto parsed=ts::parse_local_playback_request(play,uid,7);assert(parsed&&parsed->youtube==u"abcdefghijk"&&!parsed->file);
+    parsed=ts::parse_local_playback_request(add,uid,7);assert(parsed&&parsed->youtube==u"abcdefghijk"&&parsed->action==ts::LocalPlaybackRequest::Action::add);
+    assert(!ts::parse_local_playback_request(play,"BBBBBBBBBBBBBBBBBBBBBBA=",7));
+    Directory dir;auto root=audio::LocalMediaRoot::adopt(dir.fd);assert(root);
+    assert(native_config_io_detail::write_file(dir.fd,"fixture.wav","offline bytes",false)==NativeConfigIo::ok);
+    auto registry=std::make_shared<NativeResourceResolver>();NativeResolver provider;provider.resolver_for=u"youtube";
+    unsigned calls=0;
+    provider.by_id=[&](const auto&,const auto& item){
+        ++calls;NativePlayResource resource{};resource.resource=item;resource.resource.title=u"Fixture Track";
+        resource.play_uri=u"https://r1.googlevideo.com/videoplayback?sig=secret";
+        return NativeResolveResult<NativePlayResource>::success(std::move(resource));
+    };
+    provider.restore_link=[](const auto&,const auto& item){return NativeResolveResult<ResourceText>::success(u"https://youtu.be/"+item.resource_id);};
+    assert(registry->add(std::move(provider)));registry->seal();
+    YJobs jobs(registry,[](void*,NativePlayResource&&)noexcept{return false;},nullptr,[&](const auto&,const auto& resource){
+        assert(resource.play_uri==u"https://r1.googlevideo.com/videoplayback?sig=secret");
+        auto fd=root->open_file(*audio::LocalMediaFile::parse("fixture.wav"));assert(fd);
+        return NativeResolveResult<audio::PreparedMediaFile>::success({std::move(fd),audio::FfmpegFileFormat::wav,0});
+    });
+    LocalCommandPortFixture port;auto& plan=port.connection_port.plan;
+    plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();
+    plan.transport->attempt=1;plan.transport->phase=ts::OwnedConnectionPhase::connected;
+    const ts::ConnectionPollItem session{{0,1},plan};
+    ts::NativeLocalPlaybackCommands controller(port,ts::BotRegistration{0,1},std::string(uid),42,root,"/trusted/ffmpeg",nullptr,
+        &jobs,[](auto){return true;});
+    const auto service=[&]{assert(controller.service(session,YJobs::Clock::now()));};
+    const auto submit=[&](auto wire){
+        controller.observe(session,ts::Type::command,7,{ts::SessionGateOutput::application,0,{}},wire);service();
+    };
+    const auto prove=[&](std::uint64_t token,std::string_view body){
+        auto request=*port.connection_port.tracking;assert(request.token==token);port.connection_port.tracking.reset();
+        ts::ResponseResult response{ts::ResponseInput::completed,request,ts::CommandErrorView{},body};
+        controller.observe(session,ts::Type::command,7,{ts::SessionGateOutput::application,0,response},"error id=0 msg=ok");service();
+    };
+    submit(play);assert(calls==0&&!port.queued);prove(2,row);
+    auto result=take(jobs);assert(calls==1&&result.ok()&&result.audio&&result.audio->input&&result.play&&
+        result.play->resource.title==u"Fixture Track"&&result.play->play_uri==u"https://youtu.be/abcdefghijk");
+    controller.accept_youtube(std::move(result));service();assert(!port.queued);
+    prove(5,"clid=8 cid=43 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");assert(!port.queued); // revoked channel proof
+    submit(play);prove(2,row);result=take(jobs);assert(calls==2&&result.ok());
+    controller.accept_youtube(std::move(result));service();assert(!port.queued);
+    prove(5,row);assert(port.queued==1&&!port.owner.attached);service();assert(port.owner.attached);
+    port.audio_port.packets=1;service();prove(3,row);
+    assert(port.connection_port.replies.back()=="Playback started.");prove(4,{});
+    jobs.shutdown();
+}
+
 void local_queue_continuation(){
     Directory dir;
     auto root=audio::LocalMediaRoot::adopt(dir.fd);assert(root);
@@ -865,4 +918,4 @@ void local_seek(){
 }
 
 }
-int main(){fixture();routing();local_command_admission();local_queue_continuation();local_queue_navigation();local_seek();}
+int main(){fixture();routing();local_command_admission();youtube_command_admission();local_queue_continuation();local_queue_navigation();local_seek();}
