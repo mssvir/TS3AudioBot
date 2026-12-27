@@ -34,13 +34,13 @@ inline bool immutable_listing_directory(std::string_view path){
 
 inline audio::FfmpegDescriptor open_cookie_source(std::string_view path){
     using namespace ytdl_sandbox_detail;
-    if(geteuid()==0||!cookie_source_path(path)||!immutable_parents(path))return {};
+    if(geteuid()==0||!cookie_source_path(path)||!immutable_parents(path))return audio::FfmpegDescriptor{};
     const std::string name(path);
     audio::FfmpegDescriptor fd(open(name.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
     struct stat status{};
     if(!fd||fstat(fd.get(),&status)!=0||!S_ISREG(status.st_mode)||status.st_uid!=geteuid()||status.st_nlink!=1||
         ((status.st_mode&07777)!=0400&&(status.st_mode&07777)!=0600)||status.st_size<=0||
-        static_cast<std::uintmax_t>(status.st_size)>max_cookie_bytes)return {};
+        static_cast<std::uintmax_t>(status.st_size)>max_cookie_bytes)return audio::FfmpegDescriptor{};
     return fd;
 }
 
