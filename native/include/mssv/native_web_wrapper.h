@@ -12,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <limits>
+#include <span>
 #include <atomic>
 namespace mssv {
 struct NativeWebRequest {
@@ -42,6 +43,7 @@ public:
     // port and scheme. Every redirect is independently re-admitted; DNS
     // rebinding is prevented by pinning the chosen address in CURLOPT_RESOLVE.
     using Resolve=std::function<std::optional<std::string>(std::string_view,unsigned,std::string_view)>;
+    using BodySink=std::function<bool(std::span<const char>)>;
 private:
     using Curl=std::unique_ptr<CURL,decltype(&curl_easy_cleanup)>;
     using Url=std::unique_ptr<CURLU,decltype(&curl_url_cleanup)>;
@@ -54,6 +56,9 @@ private:
         const std::atomic_bool* cancel=nullptr;
         bool redirect_body=false;
         std::size_t redirect_bytes=0;
+        const BodySink* sink=nullptr;
+        std::size_t received=0;
+        long response_status=0;
     };
     static bool redirect_status(long status)noexcept{return status==301||status==302||status==303||status==307||status==308;}
     static std::size_t header(char* data,std::size_t size,std::size_t count,void* context)noexcept{
@@ -69,6 +74,7 @@ private:
                 if(parsed.ec!=std::errc{}||parsed.ptr!=code.data()+code.size())status=0;
             }
             transfer.redirect_body=redirect_status(status);
+            transfer.response_status=status;
         }
         return n;
     }
@@ -79,9 +85,13 @@ private:
             if(size&&count>(limit-t.redirect_bytes)/size){t.too_large=true;return 0;}
             const auto n=size*count;t.redirect_bytes+=n;return n;
         }
-        if(size&&count>(t.limit-t.body.size())/size){t.too_large=true;return 0;}
+        if(size&&count>(t.limit-t.received)/size){t.too_large=true;return 0;}
         auto n=size*count;
-        try{t.body.append(data,n);return n;}catch(...){return 0;}
+        try{
+            if(t.sink){if(t.response_status==200&&!(*t.sink)({data,n}))return 0;}
+            else t.body.append(data,n);
+            t.received+=n;return n;
+        }catch(...){return 0;}
     }
     static int progress(void* context,curl_off_t,curl_off_t,curl_off_t,curl_off_t)noexcept{
         auto& t=*static_cast<Transfer*>(context);return t.cancel&&t.cancel->load(std::memory_order_relaxed)?1:0;
@@ -111,9 +121,16 @@ public:
         if(!proxy_port||request.max_redirects!=0)return {NativeWebError::denied};
         return send_impl(request,resolve,cancel,proxy_port);
     }
+    // The trusted owner consumes only a final HTTP 200 body. Redirect/error
+    // payload is never written to its media sink and no automatic hop follows.
+    static NativeWebResponse send_stream(const NativeWebRequest& request,const Resolve& resolve,
+        const std::atomic_bool* cancel,const BodySink& sink,std::uint16_t proxy_port=0){
+        if(!sink||request.method!="GET"||!request.capture_redirect||request.max_redirects!=0||!request.body.empty())return {NativeWebError::denied};
+        return send_impl(request,resolve,cancel,proxy_port,&sink);
+    }
 private:
     static NativeWebResponse send_impl(const NativeWebRequest& request,const Resolve& resolve,
-        const std::atomic_bool* cancel,std::uint16_t proxy_port){
+        const std::atomic_bool* cancel,std::uint16_t proxy_port,const BodySink* sink=nullptr){
         using E=NativeWebError;using Clock=std::chrono::steady_clock;
         if(!resolve||request.url.empty()||request.url.size()>16384||request.url.find('\0')!=request.url.npos||
             request.timeout_ms<1||request.timeout_ms>60000||request.max_body>16*1024*1024||request.max_redirects>5||
@@ -149,6 +166,7 @@ private:
             // Do not forward arbitrary authorization/cookies on redirects.
             if(!redirect)for(auto& [k,v]:request.headers)if(!headers.add(k+": "+v))return {E::network};
             Transfer transfer{{},request.max_body,false,cancel};
+            transfer.sink=sink;
             auto* c=curl.get();
             auto set=[&](CURLoption option,auto value){return curl_easy_setopt(c,option,value)==CURLE_OK;};
             auto method=redirect?std::string("GET"):request.method;

@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <linux/memfd.h>
 #include <stop_token>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 
 namespace mssv::audio {
@@ -139,6 +140,19 @@ public:
             if(n<=0)return {FfmpegDescriptor{},format,E::network};
             offset+=static_cast<std::size_t>(n);
         }
+        return seal_descriptor(std::move(scratch),format,stop,limit);
+    }
+
+    // The caller owns an unpublished memfd, already validated as a complete
+    // media container. Recheck the bounded inode and seal before publication.
+    [[nodiscard]] static Prepared seal_descriptor(FfmpegDescriptor scratch,FfmpegFileFormat format,
+        std::stop_token stop,Clock::time_point limit){
+        using E=NativeWebError;
+        if(stop.stop_requested())return {FfmpegDescriptor{},format,E::cancelled};
+        if(Clock::now()>=limit)return {FfmpegDescriptor{},format,E::timeout};
+        struct stat st{};
+        if(!scratch||fstat(scratch.get(),&st)!=0||!S_ISREG(st.st_mode)||st.st_size<=0)return {FfmpegDescriptor{},format,E::invalid};
+        if(static_cast<std::uintmax_t>(st.st_size)>max_sealed_bytes)return {FfmpegDescriptor{},format,E::too_large};
         if(fcntl(scratch.get(),F_ADD_SEALS,F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)<0)
             return {FfmpegDescriptor{},format,E::network};
         const auto proc="/proc/self/fd/"+std::to_string(scratch.get());

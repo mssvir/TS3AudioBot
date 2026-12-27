@@ -1,10 +1,66 @@
 // Licensed under OSL-3.0. Offline remote media policy and descriptor fixtures.
 #include "mssv/native_remote_media.h"
 #include <cassert>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <thread>
 using namespace mssv;
 using namespace mssv::audio;
 using namespace std::chrono_literals;
+namespace {
+template<class Request>
+NativeWebResponse loopback_http(std::string response,Request request){
+    FfmpegDescriptor listener(socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0));assert(listener);
+    sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    assert(bind(listener.get(),reinterpret_cast<const sockaddr*>(&local),sizeof local)==0&&listen(listener.get(),1)==0);
+    socklen_t address_size=sizeof local;assert(getsockname(listener.get(),reinterpret_cast<sockaddr*>(&local),&address_size)==0);
+    std::jthread peer([&]{
+        pollfd ready{listener.get(),POLLIN,0};assert(poll(&ready,1,3000)==1);
+        FfmpegDescriptor client(accept4(listener.get(),nullptr,nullptr,SOCK_CLOEXEC));assert(client);
+        timeval timeout{2,0};assert(setsockopt(client.get(),SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof timeout)==0);
+        std::string header;
+        while(header.find("\r\n\r\n")==header.npos){
+            std::array<char,1024> buffer{};const auto n=recv(client.get(),buffer.data(),buffer.size(),0);
+            assert(n>0&&header.size()+static_cast<std::size_t>(n)<=8192);header.append(buffer.data(),static_cast<std::size_t>(n));
+        }
+        assert(header.starts_with("GET /fixture HTTP/"));
+        for(std::size_t offset=0;offset<response.size();){
+            const auto sent=send(client.get(),response.data()+offset,response.size()-offset,MSG_NOSIGNAL);
+            if(sent<0&&errno==EINTR)continue;
+            if(sent<=0)break;
+            offset+=static_cast<std::size_t>(sent);
+        }
+    });
+    return request(ntohs(local.sin_port));
+}
+void stream_fixture(){
+    using E=NativeWebError;
+    assert(curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK);
+    std::string received;
+    std::size_t cap=32;
+    const auto request=[&](unsigned port){
+        NativeWebRequest req{};req.url="http://127.0.0.1:"+std::to_string(port)+"/fixture";
+        req.max_redirects=0;req.capture_redirect=true;req.max_body=cap;req.timeout_ms=2000;
+        const NativeWebWrapper::Resolve resolve=[&](auto host,auto number,auto scheme)->std::optional<std::string>{
+            if(host!="127.0.0.1"||number!=port||scheme!="http")return {};
+            return "127.0.0.1";
+        };
+        return NativeWebWrapper::send_stream(req,resolve,nullptr,[&](std::span<const char> bytes){
+            received.append(bytes.data(),bytes.size());return true;
+        });
+    };
+    auto response=loopback_http("HTTP/1.1 200 OK\r\nContent-Type: audio/mp4\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture",request);
+    assert(response.error==E::none&&response.body.empty()&&received=="fixture");
+    received.clear();
+    response=loopback_http("HTTP/1.1 302 Found\r\nLocation: /another\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture",request);
+    assert(response.error==E::redirect&&response.redirect_location&&response.body.empty()&&received.empty());
+    cap=4;
+    response=loopback_http("HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: close\r\n\r\nfixture",request);
+    assert(response.error==E::too_large&&received.size()<=cap);
+    curl_global_cleanup();
+}
+}
 int main(){
     using Media=NativeRemoteMedia;
     using E=NativeWebError;
@@ -79,4 +135,5 @@ int main(){
     stop.request_stop();
     const auto previous=calls;
     assert(media->prepare(url,stop.get_token(),deadline(),fetch).error==E::cancelled&&calls==previous);
+    stream_fixture();
 }

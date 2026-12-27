@@ -141,7 +141,21 @@ private:
         }
         return false;
     }
-    static std::optional<Format> audio_format(std::string_view mime,std::string_view bytes)noexcept{
+    static bool read_at(int fd,std::size_t offset,std::span<char> bytes)noexcept{
+        std::size_t done=0;
+        while(done<bytes.size()){
+            const auto n=pread(fd,bytes.data()+done,bytes.size()-done,static_cast<off_t>(offset+done));
+            if(n<0&&errno==EINTR)continue;
+            if(n<=0)return false;
+            done+=static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+    static std::optional<Format> audio_format(std::string_view mime,int fd,std::size_t total)noexcept{
+        std::array<char,16> initial{};
+        const auto count=std::min(total,initial.size());
+        if(!count||!read_at(fd,0,std::span(initial).first(count)))return {};
+        const std::string_view bytes(initial.data(),count);
         mime=mime.substr(0,mime.find(';'));
         const auto type=[&](std::string_view expected){
             return std::ranges::equal(mime,expected,[](unsigned char a,unsigned char b){return (a>='A'&&a<='Z'?a+32:a)==b;});
@@ -150,7 +164,7 @@ private:
             bytes.size()>=16&&bytes.substr(4,4)=="ftyp"){
             std::uint32_t size=0;
             for(unsigned i=0;i<4;++i)size=(size<<8)|static_cast<unsigned char>(bytes[i]);
-            if(size>=16&&size<=bytes.size())return Format::m4a;
+            if(size>=16&&size<=total)return Format::m4a;
         }
         if((type("audio/webm")||type("video/webm"))&&bytes.size()>=5&&bytes.starts_with("\x1a\x45\xdf\xa3"))return Format::webm;
         if(type("video/x-flv")&&bytes.size()>=13&&bytes.starts_with("FLV")&&bytes[3]==1){
@@ -158,7 +172,8 @@ private:
             if(!(flags&4)||(flags&~5u))return {};
             std::uint32_t offset=0;
             for(unsigned i=5;i<9;++i)offset=(offset<<8)|static_cast<unsigned char>(bytes[i]);
-            if(offset>=9&&offset<=bytes.size()-4&&bytes.substr(offset,4)==std::string_view("\0\0\0\0",4))return Format::flv;
+            std::array<char,4> tag{};
+            if(offset>=9&&offset<=total-4&&read_at(fd,offset,tag)&&tag==std::array<char,4>{})return Format::flv;
         }
         return {};
     }
@@ -177,7 +192,7 @@ private:
         }
     }
     [[nodiscard]] NativeWebResponse fetch_asset(const NativeResolveContext& c,std::u16string_view requested,
-        Asset kind,std::size_t cap,Clock::time_point deadline,const Fetch& fetch)const{
+        Asset kind,std::size_t cap,Clock::time_point deadline,const Fetch& fetch,const NativeWebWrapper::BodySink* sink=nullptr)const{
         if(c.stop.stop_requested())return {E::cancelled};
         if(Clock::now()>=deadline)return {E::timeout};
         if(!c.admit||requested.size()>8192)return {E::denied};
@@ -203,9 +218,11 @@ private:
                 if(name!=pin->first||port!=443||scheme!="https")return {};
                 return pin->second;
             };
-            auto response=fetch?fetch(req,resolve,&cancelled):upstream_proxy_port_?
-                NativeWebWrapper::send_via_loopback_connect(req,resolve,&cancelled,upstream_proxy_port_):
-                NativeWebWrapper::send(req,resolve,&cancelled);
+            NativeWebResponse response;
+            if(fetch)response=fetch(req,resolve,&cancelled);
+            else if(sink)response=NativeWebWrapper::send_stream(req,resolve,&cancelled,*sink,upstream_proxy_port_);
+            else if(upstream_proxy_port_)response=NativeWebWrapper::send_via_loopback_connect(req,resolve,&cancelled,upstream_proxy_port_);
+            else response=NativeWebWrapper::send(req,resolve,&cancelled);
             if(c.stop.stop_requested())return {E::cancelled};
             if(Clock::now()>=deadline)return {E::timeout};
             if(response.error==E::redirect){
@@ -217,6 +234,10 @@ private:
             if(response.error!=E::none)return {response.error};
             if(response.status!=200)return {E::status};
             if(response.body.size()>cap)return {E::too_large};
+            if(sink&&fetch){
+                if(!(*sink)({response.body.data(),response.body.size()}))return {c.stop.stop_requested()?E::cancelled:Clock::now()>=deadline?E::timeout:E::network};
+                std::string{}.swap(response.body);
+            }
             response.redirect_location.reset();return response;
         }
         return {E::redirect};
@@ -254,6 +275,9 @@ public:
     [[nodiscard]] Media::Prepared prepare_audio(const NativeResolveContext& c,std::u16string_view uri,
         const Fetch& fetch={})const{
         auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
+        if(c.stop.stop_requested())return {audio::FfmpegDescriptor{},Format::m4a,E::cancelled};
+        if(Clock::now()>=limit)return {audio::FfmpegDescriptor{},Format::m4a,E::timeout};
+        if(uri.size()>8192)return {audio::FfmpegDescriptor{},Format::m4a,E::denied};
         auto url=native_utf16_to_utf8(uri);
         auto host=url?authority(*url):std::optional<std::string_view>{};
         if(host&&asset_path(*url,*host,Asset::manifest)){
@@ -276,11 +300,26 @@ public:
             },max_audio,2*1024*1024);
             return {std::move(prepared.input),Format::mpegts,prepared.error};
         }
-        auto response=fetch_asset(c,uri,Asset::audio,max_audio,limit,fetch);
+        if(!host||!asset_path(*url,*host,Asset::audio)||!pins_.contains(*host))return {audio::FfmpegDescriptor{},Format::m4a,E::denied};
+        audio::FfmpegDescriptor scratch(static_cast<int>(syscall(SYS_memfd_create,"mssv-youtube-audio",MFD_CLOEXEC|MFD_ALLOW_SEALING)));
+        if(!scratch)return {audio::FfmpegDescriptor{},Format::m4a,E::network};
+        std::size_t total=0;
+        const NativeWebWrapper::BodySink sink=[&](std::span<const char> bytes){
+            if(bytes.size()>max_audio-total)return false;
+            for(std::size_t offset=0;offset<bytes.size();){
+                if(c.stop.stop_requested()||Clock::now()>=limit)return false;
+                const auto n=write(scratch.get(),bytes.data()+offset,bytes.size()-offset);
+                if(n<0&&errno==EINTR)continue;
+                if(n<=0)return false;
+                offset+=static_cast<std::size_t>(n);
+            }
+            total+=bytes.size();return true;
+        };
+        auto response=fetch_asset(c,uri,Asset::audio,max_audio,limit,fetch,&sink);
         if(response.error!=E::none)return {audio::FfmpegDescriptor{},Format::m4a,response.error};
-        auto format=audio_format(response.content_type,response.body);
+        auto format=audio_format(response.content_type,scratch.get(),total);
         if(!format)return {audio::FfmpegDescriptor{},Format::m4a,E::invalid};
-        return Media::seal_payload(response.body,*format,c.stop,limit);
+        return Media::seal_descriptor(std::move(scratch),*format,c.stop,limit);
     }
 
     // Shared resolver-worker continuation for an actual resolved resource.
