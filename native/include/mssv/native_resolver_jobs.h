@@ -10,6 +10,12 @@
 #include <limits>
 namespace mssv {
 using NativeResolverAudioPrepare=std::function<NativeResolveResult<audio::PreparedMediaFile>(const NativeResolveContext&,const NativePlayResource&)>;
+struct NativeResolvedMedia {
+    NativeAudioResource resource;
+    std::optional<NativeSongInfo> song_info;
+    audio::PreparedMediaFile audio;
+};
+using NativeResolverAudioLoad=std::function<NativeResolveResult<NativeResolvedMedia>(const NativeResolveContext&,const NativeAudioResource&)>;
 template<std::size_t Workers=2,std::size_t Capacity=32>
 class NativeResolverJobs {
 public:
@@ -53,6 +59,7 @@ private:
         Retire retire;
         void* retirement_context;
         NativeResolverAudioPrepare prepare;
+        NativeResolverAudioLoad load_audio;
         std::stop_source stop;
         static void run(void* opaque,std::stop_token pool_stop)noexcept{
             auto& j=*static_cast<Job*>(opaque);
@@ -68,6 +75,24 @@ private:
                     if(!type){j.result.error=NativeResolveError::invalid;return;}
                     auto r=j.resolver->search(c,*type,j.request.link);
                     j.result.error=r.error;j.result.search=std::move(r.value);
+                }else if(j.request.prepare_audio&&j.load_audio){
+                    auto loaded=j.load_audio(c,j.request.resource);
+                    j.result.error=loaded.error;
+                    if(loaded.ok()){
+                        auto& media=*loaded.value;
+                        if(media.resource!=j.request.resource||!media.audio.input||media.audio.error){
+                            j.result.error=NativeResolveError::rejected;
+                        }else{
+                            auto link=j.resolver->restore(c,media.resource);
+                            if(!link.ok()||!c.admit(*link.value))j.result.error=link.ok()?NativeResolveError::rejected:link.error;
+                            else{
+                                NativePlayResource play{};
+                                play.resource=std::move(media.resource);play.song_info=std::move(media.song_info);
+                                play.play_uri=std::move(*link.value);
+                                j.result.play.emplace(std::move(play));j.result.audio.emplace(std::move(media.audio));
+                            }
+                        }
+                    }else if(j.result.error==NativeResolveError::none)j.result.error=NativeResolveError::internal_error;
                 }else{
                     auto r=j.request.kind==Kind::by_id?j.resolver->load(c,j.request.resource):
                         j.resolver->load(c,j.request.link,type);
@@ -136,6 +161,7 @@ private:
     Retire retire_;
     void* retirement_context_;
     NativeResolverAudioPrepare prepare_;
+    NativeResolverAudioLoad load_audio_;
     LinuxWorkerWake wake_;
     std::map<std::uint64_t,std::unique_ptr<Job>> jobs_;
     std::uint64_t serial_=0;
@@ -144,8 +170,8 @@ private:
     SharedWorkerPool<Workers,Capacity> pool_; // joined before job contexts die
 public:
     NativeResolverJobs(std::shared_ptr<const NativeResourceResolver> resolver,Retire retire,void* context=nullptr,
-        NativeResolverAudioPrepare prepare={})
-        :resolver_(std::move(resolver)),retire_(retire),retirement_context_(context),prepare_(std::move(prepare)),
+        NativeResolverAudioPrepare prepare={},NativeResolverAudioLoad load_audio={})
+        :resolver_(std::move(resolver)),retire_(retire),retirement_context_(context),prepare_(std::move(prepare)),load_audio_(std::move(load_audio)),
          pool_(LinuxWorkerWake::notify,&wake_){}
     NativeResolverJobs(const NativeResolverJobs&)=delete;
     NativeResolverJobs& operator=(const NativeResolverJobs&)=delete;
@@ -157,14 +183,14 @@ public:
         if(closed_||cleanup_failed_||!resolver_||!retire_||wake_.fd()<0||!request.route||!request.admit||
             request.deadline<=Clock::now()||serial_==UINT64_MAX||jobs_.size()>=Capacity||
             request.link.size()>NativeResourceResolver::max_input||
-            (request.prepare_audio&&(!prepare_||preparing_||request.metadata_only||request.kind!=Kind::by_id))||
+            (request.prepare_audio&&((!prepare_&&!load_audio_)||preparing_||request.metadata_only||request.kind!=Kind::by_id))||
             (request.kind==Kind::search&&(!request.type||request.type->empty()||request.link.empty()))||
             (request.type&&request.type->size()>64))return {};
         auto token=++serial_;
         auto job=std::make_unique<Job>();
         job->request=std::move(request);job->result.token=token;job->result.route=job->request.route;
         job->resolver=resolver_;job->retire=retire_;job->retirement_context=retirement_context_;
-        if(job->request.prepare_audio)job->prepare=prepare_;
+        if(job->request.prepare_audio){job->prepare=prepare_;job->load_audio=load_audio_;}
         auto [it,inserted]=jobs_.emplace(token,std::move(job));if(!inserted)return {};
         if(!pool_.submit({token,&Job::run,it->second.get()})){jobs_.erase(it);return {};}
         if(it->second->request.prepare_audio)preparing_=true;

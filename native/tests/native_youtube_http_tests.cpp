@@ -166,6 +166,25 @@ int main(){
     manifest=valid_manifest;hls_calls=0;
     auto hls_resolved=http->resolve_audio(hls_backend,c,resource.resource,hls_fetch);
     assert(hls_resolved.ok()&&hls_resolved.media.format==FfmpegFileFormat::mpegts&&hls_calls==3);
+    unsigned metadata_calls=0,direct_calls=0;
+    NativeYtdlMetadataBackend fallback_backend("/trusted/yt-dlp",[&](const auto&,auto,auto){
+        ++metadata_calls;
+        return NativeYtdlCapture{NativeYtdlStatus::ok,
+            R"({"id":"abcdefghijk","extractor":"youtube","formats":[{"vcodec":"none","acodec":"opus","url":"https://r1.googlevideo.com/videoplayback?sig=fixture%2Fprivate&expire=4102444800","ext":"webm","abr":128},{"vcodec":"none","acodec":"mp4a.40.2","url":"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/4102444800/id/fixture","ext":"mp4"}]})"};
+    },{},[http](auto uri){return http->admitted_audio_uri(uri);});
+    auto direct_failure=E::status;hls_calls=0;
+    const Http::Fetch fallback_fetch=[&](const auto& req,const auto& resolve,const auto* cancel){
+        if(req.url==*native_utf16_to_utf8(audio_url)){
+            ++direct_calls;assert(resolve(pins[0].host,443,"https")==pins[0].ipv4);
+            return NativeWebResponse{direct_failure,503};
+        }
+        return hls_fetch(req,resolve,cancel);
+    };
+    auto fallback=http->resolve_audio(fallback_backend,c,resource.resource,fallback_fetch);
+    assert(fallback.ok()&&fallback.media.format==FfmpegFileFormat::mpegts&&metadata_calls==1&&direct_calls==1&&hls_calls==3);
+    direct_failure=E::redirect;hls_calls=0;
+    fallback=http->resolve_audio(fallback_backend,c,resource.resource,fallback_fetch);
+    assert(!fallback.ok()&&fallback.error==R::rejected&&metadata_calls==2&&direct_calls==2&&hls_calls==0);
     allowed=false;const auto before=calls;
     assert(http->prepare_audio(c,audio_url,fetch).error==E::denied&&calls==before);
     allowed=true;std::stop_source during;c.stop=during.get_token();

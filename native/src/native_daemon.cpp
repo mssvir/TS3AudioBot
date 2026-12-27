@@ -403,7 +403,7 @@ struct Autoplay {
                 if(!youtube||std::ranges::any_of(previous,[](const auto& other){return other.has_remote_profile();}))return false;
                 youtube_owner=youtube;
                 if(!youtube_jobs)youtube_jobs=std::make_unique<YoutubeResolverJobs>(youtube->registry(),
-                    [](void*,mssv::NativePlayResource&&)noexcept{return false;},nullptr,youtube->resolver_prepare());
+                    [](void*,mssv::NativePlayResource&&)noexcept{return false;},nullptr,mssv::NativeResolverAudioPrepare{},youtube->resolver_load());
                 if(youtube_jobs->fd()<0)return false;
 #else
                 return false;

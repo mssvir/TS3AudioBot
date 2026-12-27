@@ -269,7 +269,7 @@ public:
     }
 
     // Execute on the owner's existing media startup worker. Resolve a fresh
-    // canonical ID, then consume the transient signed URI inside this call.
+    // canonical ID, then consume transient signed candidates inside this call.
     // The returned data can enter start_file_media using only fd and format.
     // This finite audio lane accepts only a metadata-only provider.
     [[nodiscard]] ResolvedAudio resolve_audio(const NativeYtdlMetadataBackend& backend,const NativeResolveContext& c,
@@ -279,17 +279,43 @@ public:
         if(resource.audio_type!=u"youtube"||!provider_detail::video_id(resource.resource_id)){
             out.error=R::invalid;return out;
         }
-        // This typed backend cannot produce an owned named temporary file;
-        // arbitrary registry providers require a separate retirement owner.
-        auto resolved=NativeYoutubeProvider(backend.backend()).by_id(c,resource);
-        if(!resolved.ok()){out.error=resolved.error;return out;}
-        auto& play=*resolved.value;
-        if(play.temporary_file||play.resource!=resource){out.error=R::rejected;return out;}
-        out.media=prepare_audio(c,play.play_uri,fetch);
-        out.error=error(out.media.error);
-        if(!out.media.ok())return out;
-        out.resource=std::move(play.resource);
-        out.song_info=std::move(play.song_info);
+        // One metadata call per job. All alternatives stay inside worker
+        // ownership; the descriptor and canonical metadata alone can return.
+        auto data=backend.backend().metadata(c,resource.resource_id);
+        if(!data.ok()){out.error=data.error;return out;}
+        if(c.cancelled()){out.error=R::cancelled;return out;}
+        if(!data.value->formats||data.value->formats->empty()){out.error=R::no_playable_format;return out;}
+        if(!c.admit||!fetch){out.error=R::rejected;return out;}
+        const auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
+        NativeResolveContext transfer{c.stop,limit,c.admit};
+        constexpr std::size_t max_attempts=3;
+        std::array<std::u16string_view,max_attempts> attempted{};
+        const auto admitted=[&](const NativeYtdlFormat& format){
+            return !transfer.cancelled()&&admitted_audio_uri(*format.url)&&transfer.admit(*format.url)&&
+                std::ranges::find(attempted,std::u16string_view(*format.url))==attempted.end();
+        };
+        out.error=R::rejected;
+        for(std::size_t attempt=0;attempt<max_attempts;++attempt){
+            if(transfer.cancelled()){out.error=c.stop.stop_requested()?R::cancelled:R::provider_timeout;return out;}
+            const NativeYtdlFormat* selected=nullptr;
+            // Reserve the final credit for a pinned finite HLS alternative
+            // if both of the previous admitted transfer attempts failed.
+            if(attempt+1==max_attempts)selected=native_filter_best_enhanced(*data.value->formats,[&](const auto& format){
+                return native_is_hls_manifest(*format.url)&&admitted(format);
+            });
+            if(!selected)selected=native_filter_best_enhanced(*data.value->formats,admitted);
+            if(!selected)return out;
+            attempted[attempt]=*selected->url;
+            out.media=prepare_audio(transfer,*selected->url,fetch);
+            out.error=error(out.media.error);
+            if(out.media.ok()){
+                out.resource=resource;
+                out.resource.title=data.value->auto_title().value_or(u"Youtube-"+resource.resource_id);
+                out.song_info=native_ytdl_song_info(*data.value);
+                return out;
+            }
+            if(out.media.error!=E::status&&out.media.error!=E::invalid&&out.media.error!=E::network&&out.media.error!=E::too_large)return out;
+        }
         return out;
     }
 

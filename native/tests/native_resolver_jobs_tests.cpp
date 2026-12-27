@@ -415,10 +415,9 @@ void youtube_command_admission(){
     assert(native_config_io_detail::write_file(dir.fd,"fixture.wav","offline bytes",false)==NativeConfigIo::ok);
     auto registry=std::make_shared<NativeResourceResolver>();NativeResolver provider;provider.resolver_for=u"youtube";
     unsigned calls=0;
-    provider.by_id=[&](const auto&,const auto& item){
-        ++calls;NativePlayResource resource{};resource.resource=item;resource.resource.title=u"Fixture Track";
-        resource.play_uri=u"https://r1.googlevideo.com/videoplayback?sig=secret";
-        return NativeResolveResult<NativePlayResource>::success(std::move(resource));
+    provider.by_id=[](const auto&,const auto&){
+        assert(false); // combined owner load must perform metadata/media in one continuation
+        return NativeResolveResult<NativePlayResource>::failure(NativeResolveError::internal_error);
     };
     provider.restore_link=[](const auto&,const auto& item){return NativeResolveResult<ResourceText>::success(u"https://youtu.be/"+item.resource_id);};
     provider.search=[](const auto&,auto query){
@@ -435,10 +434,13 @@ void youtube_command_admission(){
         return NativeResolveResult<NativePlaylist>::success(std::move(list));
     };
     assert(registry->add(std::move(provider)));registry->seal();
-    YJobs jobs(registry,[](void*,NativePlayResource&&)noexcept{return false;},nullptr,[&](const auto&,const auto& resource){
-        assert(resource.play_uri==u"https://r1.googlevideo.com/videoplayback?sig=secret");
+    YJobs jobs(registry,[](void*,NativePlayResource&&)noexcept{return false;},nullptr,{},[&](const auto&,const auto& resource){
+        assert(resource.resource_id==u"abcdefghijk"&&resource.audio_type==u"youtube");
+        ++calls;
         auto fd=root->open_file(*audio::LocalMediaFile::parse("fixture.wav"));assert(fd);
-        return NativeResolveResult<audio::PreparedMediaFile>::success({std::move(fd),audio::FfmpegFileFormat::wav,0});
+        auto metadata=resource;metadata.title=u"Fixture Track";
+        return NativeResolveResult<NativeResolvedMedia>::success({std::move(metadata),{},
+            {std::move(fd),audio::FfmpegFileFormat::wav,0}});
     });
     LocalCommandPortFixture port;auto& plan=port.connection_port.plan;
     plan.epoch=1;plan.phase=ts::ReconnectPhase::connected;plan.transport.emplace();

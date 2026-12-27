@@ -132,5 +132,14 @@ public:
     [[nodiscard]] NativeResolverAudioPrepare resolver_prepare()const{
         return [http=http_](const NativeResolveContext& c,const NativePlayResource& resource){return http->prepare_resolved(c,resource);};
     }
+    [[nodiscard]] NativeResolverAudioLoad resolver_load()const{
+        return [http=http_,backend=backend_](const NativeResolveContext& c,const NativeAudioResource& resource){
+            using Result=NativeResolveResult<NativeResolvedMedia>;
+            auto prepared=http->resolve_audio(backend,c,resource);
+            if(!prepared.ok())return Result::failure(prepared.error);
+            return Result::success({std::move(prepared.resource),std::move(prepared.song_info),
+                {std::move(prepared.media.input),prepared.media.format,0}});
+        };
+    }
 };
 }
