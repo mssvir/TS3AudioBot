@@ -112,7 +112,7 @@ int main(int argc,char** argv){
         child_end.reset();rules.reset();credential.reset();diagnostic_write.reset();
         auto listener=receive_listener(parent.get(),deadline);parent.reset();
         int result=ytdl_sandbox_unavailable;
-        if(listener)result=serve_connect_proxy(listener.get(),plan->pins,child,deadline,diagnostic_read.get());
+        if(listener)result=serve_connect_proxy(listener.get(),plan->pins,child,deadline,diagnostic_read.get(),plan->upstream_proxy_port);
         stop_bootstrap(child);
         return result;
     }catch(...){return ytdl_sandbox_failed;}

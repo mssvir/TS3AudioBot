@@ -27,7 +27,9 @@ public:
 private:
     enum class Asset { audio,thumbnail,manifest,segment };
     std::map<std::string,std::string,std::less<>> pins_;
-    explicit NativeYoutubeHttp(std::map<std::string,std::string,std::less<>> pins):pins_(std::move(pins)){}
+    std::uint16_t upstream_proxy_port_;
+    explicit NativeYoutubeHttp(std::map<std::string,std::string,std::less<>> pins,std::uint16_t proxy_port)
+        :pins_(std::move(pins)),upstream_proxy_port_(proxy_port){}
 
     static bool media_host(std::string_view host)noexcept{
         return host.ends_with(".googlevideo.com")&&host.size()>std::string_view(".googlevideo.com").size();
@@ -167,7 +169,7 @@ private:
         Asset kind,std::size_t cap,Clock::time_point deadline,const Fetch& fetch)const{
         if(c.stop.stop_requested())return {E::cancelled};
         if(Clock::now()>=deadline)return {E::timeout};
-        if(!c.admit||!fetch||requested.size()>8192)return {E::denied};
+        if(!c.admit||requested.size()>8192)return {E::denied};
         auto url=native_utf16_to_utf8(requested);if(!url)return {E::denied};
         auto host=authority(*url);if(!host||!asset_path(*url,*host,kind))return {E::denied};
         const auto pin=pins_.find(*host);
@@ -179,14 +181,16 @@ private:
         if(cancelled.load(std::memory_order_relaxed))return {E::cancelled};
         NativeWebRequest req{};req.url=std::move(*url);req.max_body=cap;
         req.max_redirects=0;req.timeout_ms=static_cast<long>(remaining);
-        // Exact endpoint pin and TLS name; libcurl uses no proxy or redirect
-        // here and no extractor-provided headers or credentials are forwarded.
+        // Exact destination pin and TLS name apply on either egress route.
+        // No extractor-provided headers or credentials are forwarded.
         const NativeWebWrapper::Resolve resolve=[&pin](std::string_view name,unsigned port,std::string_view scheme)
             ->std::optional<std::string>{
             if(name!=pin->first||port!=443||scheme!="https")return {};
             return pin->second;
         };
-        auto response=fetch(req,resolve,&cancelled);
+        auto response=fetch?fetch(req,resolve,&cancelled):upstream_proxy_port_?
+            NativeWebWrapper::send_via_loopback_connect(req,resolve,&cancelled,upstream_proxy_port_):
+            NativeWebWrapper::send(req,resolve,&cancelled);
         if(c.stop.stop_requested())return {E::cancelled};
         if(Clock::now()>=deadline)return {E::timeout};
         if(response.error!=E::none)return {response.error};
@@ -197,7 +201,7 @@ private:
 public:
     // Administrator-controlled immutable exact public IPv4 pins. No wildcard
     // pin, DNS lookup, user-selected IP, alternate port or origin fallback.
-    [[nodiscard]] static std::shared_ptr<const NativeYoutubeHttp> admit(std::span<const Pin> pins){
+    [[nodiscard]] static std::shared_ptr<const NativeYoutubeHttp> admit(std::span<const Pin> pins,std::uint16_t proxy_port=0){
         if(pins.empty()||pins.size()>max_pins)return {};
         std::map<std::string,std::string,std::less<>> admitted;
         for(const auto& pin:pins){
@@ -205,7 +209,7 @@ public:
                 !Media::admitted_https_path("https://"+pin.host+"/probe",pin.host,pin.ipv4)||
                 !admitted.emplace(pin.host,pin.ipv4).second)return {};
         }
-        return std::shared_ptr<const NativeYoutubeHttp>(new NativeYoutubeHttp(std::move(admitted)));
+        return std::shared_ptr<const NativeYoutubeHttp>(new NativeYoutubeHttp(std::move(admitted),proxy_port));
     }
 
     // Pure URI and exact endpoint admission for the resolver owner. The
@@ -225,7 +229,7 @@ public:
     }
 
     [[nodiscard]] Media::Prepared prepare_audio(const NativeResolveContext& c,std::u16string_view uri,
-        const Fetch& fetch=NativeWebWrapper::send)const{
+        const Fetch& fetch={})const{
         auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
         auto url=native_utf16_to_utf8(uri);
         auto host=url?authority(*url):std::optional<std::string_view>{};
@@ -259,7 +263,7 @@ public:
     // Shared resolver-worker continuation for an actual resolved resource.
     // No repeat extractor call and no URL leaves the worker's ownership.
     [[nodiscard]] NativeResolveResult<audio::PreparedMediaFile> prepare_resolved(const NativeResolveContext& c,
-        const NativePlayResource& play,const Fetch& fetch=NativeWebWrapper::send)const{
+        const NativePlayResource& play,const Fetch& fetch={})const{
         using Result=NativeResolveResult<audio::PreparedMediaFile>;
         if(play.resource.audio_type!=u"youtube"||!provider_detail::video_id(play.resource.resource_id)||
             play.temporary_file||play.temporary_file_path||play.icy_stream)return Result::failure(NativeResolveError::rejected);
@@ -273,7 +277,7 @@ public:
     // The returned data can enter start_file_media using only fd and format.
     // This finite audio lane accepts only a metadata-only provider.
     [[nodiscard]] ResolvedAudio resolve_audio(const NativeYtdlMetadataBackend& backend,const NativeResolveContext& c,
-        const NativeAudioResource& resource,const Fetch& fetch=NativeWebWrapper::send)const{
+        const NativeAudioResource& resource,const Fetch& fetch={})const{
         using R=NativeResolveError;
         ResolvedAudio out;
         if(resource.audio_type!=u"youtube"||!provider_detail::video_id(resource.resource_id)){
@@ -285,7 +289,7 @@ public:
         if(!data.ok()){out.error=data.error;return out;}
         if(c.cancelled()){out.error=R::cancelled;return out;}
         if(!data.value->formats||data.value->formats->empty()){out.error=R::no_playable_format;return out;}
-        if(!c.admit||!fetch){out.error=R::rejected;return out;}
+        if(!c.admit){out.error=R::rejected;return out;}
         const auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
         NativeResolveContext transfer{c.stop,limit,c.admit};
         constexpr std::size_t max_attempts=3;
@@ -320,7 +324,7 @@ public:
     }
 
     [[nodiscard]] NativeResolveError thumbnail(const NativeResolveContext& c,std::u16string_view uri,
-        const NativeResolver::ThumbnailConsumer& consumer,const Fetch& fetch=NativeWebWrapper::send)const{
+        const NativeResolver::ThumbnailConsumer& consumer,const Fetch& fetch={})const{
         if(!consumer)return NativeResolveError::invalid;
         const auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
         auto response=fetch_asset(c,uri,Asset::thumbnail,max_thumbnail,limit,fetch);
@@ -346,8 +350,8 @@ public:
     using PlaybackPrepare=std::function<audio::PreparedMediaFile(std::stop_token,Clock::time_point)>;
     [[nodiscard]] static PlaybackPrepare playback_prepare(std::shared_ptr<const NativeYoutubeHttp> owner,
         const NativeYtdlMetadataBackend& backend,NativeAudioResource resource,
-        std::function<bool(std::u16string_view)> admit,Fetch fetch=NativeWebWrapper::send){
-        if(!owner||!admit||!fetch||resource.audio_type!=u"youtube"||!provider_detail::video_id(resource.resource_id))return {};
+        std::function<bool(std::u16string_view)> admit,Fetch fetch={}){
+        if(!owner||!admit||resource.audio_type!=u"youtube"||!provider_detail::video_id(resource.resource_id))return {};
         return [owner=std::move(owner),backend,resource=std::move(resource),admit=std::move(admit),fetch=std::move(fetch)]
             (std::stop_token stop,Clock::time_point deadline){
             NativeResolveContext context{stop,deadline,admit};

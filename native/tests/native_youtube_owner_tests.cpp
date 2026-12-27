@@ -38,6 +38,14 @@ int main(){
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":3,\"node_runtime\":null,\"cookie_file\":\"/home/user/cookies.txt\"")));
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":3,\"node_runtime\":null,\"cookie_file\":\"/var/lib/mssv-ytdl/../cookies.txt\"")));
     assert(!NativeYoutubeDaemonOwner::load(v3)); // no real credentials or pinned artifacts used
+    auto v4=change("\"version\":1","\"version\":4,\"node_runtime\":null,\"cookie_file\":null,\"upstream_proxy_port\":10809");
+    auto routed=NativeYoutubeOwnerPlan::parse(v4);assert(routed&&routed->sandbox.upstream_proxy_port==10809);
+    for(auto invalid:{"0","65536","-1","\"10809\"","{\"host\":\"127.0.0.1\",\"port\":10809}"}){
+        auto candidate=v4;const auto where=candidate.find("10809");assert(where!=candidate.npos);
+        candidate.replace(where,5,invalid);assert(!NativeYoutubeOwnerPlan::parse(candidate));
+    }
+    auto direct=change("\"version\":1","\"version\":4,\"node_runtime\":null,\"cookie_file\":null,\"upstream_proxy_port\":null");
+    auto direct_plan=NativeYoutubeOwnerPlan::parse(direct);assert(direct_plan&&direct_plan->sandbox.upstream_proxy_port==0);
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":1,\"version\":1")));
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":1,\"cookies\":\"secret\"")));
     assert(!NativeYoutubeOwnerPlan::parse(change("93.184.216.34","127.0.0.1")));

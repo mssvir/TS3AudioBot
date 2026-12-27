@@ -19,6 +19,7 @@ struct NativeYtdlSandboxProfile {
     std::vector<std::string> executable_dependencies;
     std::string node_runtime; // explicit pinned Node binary, empty by default
     std::string cookie_file; // explicit owner-private Netscape jar, empty by default
+    std::uint16_t upstream_proxy_port=0; // optional administrator-owned HTTP CONNECT on 127.0.0.1
 };
 
 namespace ytdl_sandbox_detail {
@@ -136,6 +137,7 @@ struct Plan {
     Pins pins;
     std::string program,interpreter,node_runtime,cookie_file;
     std::vector<std::string> reads,execs,arguments;
+    std::uint16_t upstream_proxy_port=0;
 };
 
 // Used on both sides of the launch boundary. No user request can choose a
@@ -178,6 +180,11 @@ inline std::optional<Plan> parse_plan(std::span<const std::string> args){
             auto path=option.substr(9);
             if(!out.cookie_file.empty()||!cookie_source_path(path))return {};
             out.cookie_file=path;
+        }else if(option.starts_with("--upstream-proxy-port=")){
+            auto value=option.substr(std::string_view("--upstream-proxy-port=").size());
+            unsigned port=0;const auto parsed=std::from_chars(value.data(),value.data()+value.size(),port);
+            if(out.upstream_proxy_port||value.empty()||parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||!port||port>65535)return {};
+            out.upstream_proxy_port=static_cast<std::uint16_t>(port);
         }else return {};
     }
     if(i==args.size()||out.program.empty()||out.program==out.interpreter)return {};
@@ -196,11 +203,45 @@ inline std::vector<std::string> make_plan(const NativeYtdlSandboxProfile& profil
     if(!interpreter.empty())args.push_back("--python="+std::string(interpreter));
     if(!profile.node_runtime.empty())args.push_back("--node="+profile.node_runtime);
     if(!profile.cookie_file.empty())args.push_back("--cookie="+profile.cookie_file);
+    if(profile.upstream_proxy_port)args.push_back("--upstream-proxy-port="+std::to_string(profile.upstream_proxy_port));
     for(const auto& pin:profile.pins)args.push_back("--pin="+pin.host+"="+pin.ipv4);
     for(const auto& path:profile.read_paths)args.push_back("--read="+path);
     for(const auto& path:profile.executable_dependencies)args.push_back("--execute="+path);
     args.emplace_back("--");args.insert(args.end(),invocation.arguments.begin(),invocation.arguments.end());
     return args;
+}
+
+// The outer relay sees only an independently admitted numeric target. No
+// child-controlled hostname, proxy credentials, or request headers escape.
+inline std::optional<std::string> upstream_connect_request(std::string_view ip){
+    if(!native_public_ipv4(ip))return {};
+    const auto authority=std::string(ip)+":443";
+    return "CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\n\r\n";
+}
+inline bool upstream_connect_accepted(std::string_view response)noexcept{
+    if(response.size()>8192||!response.ends_with("\r\n\r\n")||response.find('\0')!=response.npos)return false;
+    const auto end=response.find("\r\n");const auto status=response.substr(0,end);
+    if(!(status=="HTTP/1.1 200"||status=="HTTP/1.0 200"||status.starts_with("HTTP/1.1 200 ")||status.starts_with("HTTP/1.0 200 "))||
+        !std::ranges::all_of(status,[](unsigned char ch){return ch>=32&&ch<127;}))return false;
+    auto fields=response.substr(end+2);bool length_seen=false;
+    while(!fields.empty()){
+        const auto nl=fields.find("\r\n");if(nl==fields.npos)return false;
+        const auto line=fields.substr(0,nl);fields.remove_prefix(nl+2);
+        if(line.empty())return fields.empty();
+        const auto colon=line.find(':');
+        if(colon==line.npos||colon==0||!std::ranges::all_of(line,[](unsigned char ch){return ch>=32&&ch<127;}))return false;
+        const auto name=line.substr(0,colon);
+        const auto same=[](unsigned char a,unsigned char b){return (a>='A'&&a<='Z'?a+32:a)==b;};
+        if(std::ranges::equal(name,std::string_view("transfer-encoding"),same))return false;
+        if(std::ranges::equal(name,std::string_view("content-length"),same)){
+            auto value=line.substr(colon+1);
+            while(value.starts_with(' '))value.remove_prefix(1);
+            while(value.ends_with(' '))value.remove_suffix(1);
+            if(length_seen||value!="0")return false;
+            length_seen=true;
+        }
+    }
+    return false;
 }
 
 // Only the trusted, parsed owner plan can add the one runtime selection.

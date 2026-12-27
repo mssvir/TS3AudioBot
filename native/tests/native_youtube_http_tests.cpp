@@ -20,6 +20,17 @@ int main(){
     const std::array<Http::Pin,3> pins{{{"r1.googlevideo.com","93.184.216.34"},{"i.ytimg.com","93.184.216.35"},
         {"manifest.googlevideo.com","93.184.216.36"}}};
     auto http=Http::admit(pins);assert(http);
+    // Proxy configuration must not relax host or destination admission.
+    auto routed=Http::admit(pins,10809);assert(routed&&routed->admitted_audio_uri(audio_url));
+    assert(!routed->admitted_audio_uri(u"https://r2.googlevideo.com/videoplayback?sig=fixture"));
+    assert(curl_global_init(CURL_GLOBAL_DEFAULT)==CURLE_OK);
+    NativeWebRequest blocked{};blocked.url="https://r1.googlevideo.com/videoplayback?sig=fixture";
+    const NativeWebWrapper::Resolve local=[](auto,auto,auto){return std::optional<std::string>{"127.0.0.1"};};
+    assert(NativeWebWrapper::send_via_loopback_connect(blocked,local,nullptr,10809).error==E::denied); // redirects forbidden
+    blocked.max_redirects=0;
+    assert(NativeWebWrapper::send_via_loopback_connect(blocked,local,nullptr,10809).error==E::denied); // no private CONNECT target
+    assert(NativeWebWrapper::send_via_loopback_connect(blocked,local,nullptr,0).error==E::denied);
+    curl_global_cleanup();
     for(auto invalid:{"127.0.0.1","10.0.0.1","169.254.169.254","100.64.0.1","192.168.1.1","::1"}){
         auto bad=pins;bad[0].ipv4=invalid;assert(!Http::admit(bad));
     }

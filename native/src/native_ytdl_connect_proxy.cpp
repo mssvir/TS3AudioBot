@@ -79,12 +79,14 @@ struct Buffer {
     }
 };
 
-enum class Phase {header,connecting,reply,relay};
+enum class Phase {header,connecting,proxy_request,proxy_response,reply,relay};
 struct Tunnel {
     Fd client{},upstream{};
     Phase phase=Phase::header;
     std::array<char,8192> header{};
     std::size_t header_size=0,reply_sent=0;
+    std::string proxy_request;
+    std::size_t proxy_sent=0;
     Buffer to_server,to_client;
     [[nodiscard]] short client_events()const noexcept {
         if(!client)return 0;
@@ -95,26 +97,32 @@ struct Tunnel {
     }
     [[nodiscard]] short upstream_events()const noexcept {
         if(!upstream)return 0;
-        if(phase==Phase::connecting)return POLLOUT;
+        if(phase==Phase::connecting||phase==Phase::proxy_request)return POLLOUT;
+        if(phase==Phase::proxy_response)return POLLIN;
         if(phase!=Phase::relay)return 0;
         return static_cast<short>((!to_client.eof&&to_client.empty()?POLLIN:0)|(!to_server.empty()?POLLOUT:0));
     }
 
-    bool open_target(const Pins& pins) {
+    bool open_target(const Pins& pins,std::uint16_t proxy_port) {
         const auto request=std::string_view(header.data(),header_size);
         auto ip=connect_target(request,pins);if(!ip||!native_public_ipv4(*ip))return false;
         sockaddr_in remote{};remote.sin_family=AF_INET;remote.sin_port=htons(443);
         if(inet_pton(AF_INET,ip->c_str(),&remote.sin_addr)!=1)return false;
+        if(proxy_port){
+            auto next=upstream_connect_request(*ip);if(!next)return false;
+            proxy_request=std::move(*next);
+            remote.sin_addr.s_addr=htonl(INADDR_LOOPBACK);remote.sin_port=htons(proxy_port);
+        }
         // This socket is created by the broker after it receives the
         // listener. The broker never enters the child network namespace.
         upstream=Fd(socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0));if(!upstream)return false;
         const auto result=connect(upstream.get(),reinterpret_cast<const sockaddr*>(&remote),sizeof remote);
-        if(result==0){phase=Phase::reply;return true;}
+        if(result==0){phase=proxy_request.empty()?Phase::reply:Phase::proxy_request;return true;}
         if(errno!=EINPROGRESS)return false;
         phase=Phase::connecting;return true;
     }
 
-    bool receive_header(const Pins& pins,std::size_t& budget){
+    bool receive_header(const Pins& pins,std::size_t& budget,std::uint16_t proxy_port){
         if(header_size==header.size()||!budget)return false;
         const auto n=recv(client.get(),header.data()+header_size,std::min(header.size()-header_size,budget),0);
         if(n<0)return retry_io();
@@ -122,14 +130,14 @@ struct Tunnel {
         header_size+=static_cast<std::size_t>(n);budget-=static_cast<std::size_t>(n);
         const auto value=std::string_view(header.data(),header_size);
         const auto end=value.find("\r\n\r\n");
-        if(end!=value.npos)return end+4==value.size()&&open_target(pins);
+        if(end!=value.npos)return end+4==value.size()&&open_target(pins,proxy_port);
         return header_size<header.size();
     }
 
-    bool step(short from_client,short from_upstream,const Pins& pins,std::size_t& budget){
+    bool step(short from_client,short from_upstream,const Pins& pins,std::size_t& budget,std::uint16_t proxy_port){
         if((from_client|from_upstream)&POLLNVAL)return false;
         if(phase==Phase::header)return !(from_client&POLLERR)&&
-            (!(from_client&(POLLIN|POLLHUP))||receive_header(pins,budget));
+            (!(from_client&(POLLIN|POLLHUP))||receive_header(pins,budget,proxy_port));
         if(from_client&(POLLERR|POLLHUP)){
             if(phase!=Phase::relay)return false;
         }
@@ -137,9 +145,32 @@ struct Tunnel {
             if(!(from_upstream&(POLLOUT|POLLERR|POLLHUP)))return true;
             int status=0;socklen_t size=sizeof status;
             if(getsockopt(upstream.get(),SOL_SOCKET,SO_ERROR,&status,&size)!=0||status!=0)return false;
-            phase=Phase::reply;return true;
+            phase=proxy_request.empty()?Phase::reply:Phase::proxy_request;return true;
         }
         if(from_upstream&POLLERR)return false;
+        if(phase==Phase::proxy_request){
+            if(from_upstream&POLLHUP)return false;
+            if(!(from_upstream&POLLOUT))return true;
+            const auto sent=send(upstream.get(),proxy_request.data()+proxy_sent,proxy_request.size()-proxy_sent,MSG_NOSIGNAL);
+            if(sent<0)return retry_io();
+            if(sent==0)return false;
+            proxy_sent+=static_cast<std::size_t>(sent);
+            if(proxy_sent==proxy_request.size()){header_size=0;phase=Phase::proxy_response;}
+            return true;
+        }
+        if(phase==Phase::proxy_response){
+            if(!(from_upstream&(POLLIN|POLLHUP)))return true;
+            if(header_size==header.size()||!budget)return false;
+            const auto n=recv(upstream.get(),header.data()+header_size,std::min(header.size()-header_size,budget),0);
+            if(n<0)return retry_io();
+            if(n==0)return false;
+            header_size+=static_cast<std::size_t>(n);budget-=static_cast<std::size_t>(n);
+            const std::string_view value(header.data(),header_size);
+            const auto end=value.find("\r\n\r\n");
+            if(end==value.npos)return header_size<header.size();
+            if(end+4!=value.size()||!upstream_connect_accepted(value))return false;
+            phase=Phase::reply;return true;
+        }
         if(phase==Phase::reply){
             if(from_upstream&POLLHUP)return false;
             if(!(from_client&POLLOUT))return true;
@@ -168,7 +199,8 @@ int child_result(int status) noexcept {
 }
 }
 
-int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_point deadline,int diagnostics) noexcept {
+int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_point deadline,int diagnostics,
+    std::uint16_t upstream_proxy_port) noexcept {
     std::array<Tunnel,concurrent> tunnels{};
     ProviderDiagnostics provider;
     std::size_t attempts=0,budget=max_proxy_bytes;
@@ -199,7 +231,7 @@ int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_po
             if(ready<0||(pollset[0].revents&(POLLERR|POLLHUP|POLLNVAL)))return ytdl_sandbox_failed;
             for(std::size_t i=0;i<tunnels.size();++i){
                 auto& t=tunnels[i];
-                if(t.client&&!t.step(pollset[1+2*i].revents,pollset[2+2*i].revents,pins,budget))t=Tunnel{};
+                if(t.client&&!t.step(pollset[1+2*i].revents,pollset[2+2*i].revents,pins,budget,upstream_proxy_port))t=Tunnel{};
             }
             if(pollset[0].revents&POLLIN){
                 if(attempts==max_attempts)return ytdl_sandbox_denied;

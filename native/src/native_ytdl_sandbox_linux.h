@@ -18,6 +18,7 @@ bool restrict_extractor(std::span<const Rule> rules,bool writable_cookie=false);
 Fd loopback_listener(std::uint16_t& port) noexcept;
 bool send_listener(int channel,int listener) noexcept;
 Fd receive_listener(int channel,Clock::time_point deadline) noexcept;
-int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_point deadline,int diagnostics=-1) noexcept;
+int serve_connect_proxy(int listener,const Pins& pins,pid_t child,Clock::time_point deadline,int diagnostics=-1,
+    std::uint16_t upstream_proxy_port=0) noexcept;
 bool close_extra_descriptors() noexcept;
 }

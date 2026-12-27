@@ -3,6 +3,7 @@
 // or network access on construction; launcher owns curl_global_init/cleanup.
 #pragma once
 #include "mssv/native_json.h"
+#include "mssv/native_https_pin.h"
 #include <curl/curl.h>
 #include <arpa/inet.h>
 #include <algorithm>
@@ -74,6 +75,18 @@ private:
 public:
     static NativeWebResponse send(const NativeWebRequest& request,const Resolve& resolve,
         const std::atomic_bool* cancel=nullptr){
+        return send_impl(request,resolve,cancel,0);
+    }
+    // Explicit owner-operated loopback HTTP CONNECT relay. The connection
+    // target is the admitted numeric IPv4, while TLS verifies the URL host.
+    static NativeWebResponse send_via_loopback_connect(const NativeWebRequest& request,const Resolve& resolve,
+        const std::atomic_bool* cancel,std::uint16_t proxy_port){
+        if(!proxy_port||request.max_redirects!=0)return {NativeWebError::denied};
+        return send_impl(request,resolve,cancel,proxy_port);
+    }
+private:
+    static NativeWebResponse send_impl(const NativeWebRequest& request,const Resolve& resolve,
+        const std::atomic_bool* cancel,std::uint16_t proxy_port){
         using E=NativeWebError;using Clock=std::chrono::steady_clock;
         if(!resolve||request.url.empty()||request.url.size()>16384||request.url.find('\0')!=request.url.npos||
             request.timeout_ms<1||request.timeout_ms>60000||request.max_body>16*1024*1024||request.max_redirects>5||
@@ -89,6 +102,7 @@ public:
             unsigned number=0;auto parsed=std::from_chars(port->data(),port->data()+port->size(),number);
             if(parsed.ec!=std::errc{}||parsed.ptr!=port->data()+port->size()||!number||number>65535)return {E::invalid};
             auto ip=resolve(*host,number,*scheme);if(!ip)return {E::denied};
+            if(proxy_port&&(*scheme!="https"||number!=443||!native_https_dns_host(*host)||!native_public_ipv4(*ip)))return {E::denied};
             std::array<unsigned char,16> address{};
             bool v6=inet_pton(AF_INET6,ip->c_str(),address.data())==1;
             if(!v6&&inet_pton(AF_INET,ip->c_str(),address.data())!=1)return {E::denied};
@@ -100,21 +114,26 @@ public:
             if(family&&((family==AF_INET6)!=v6||!std::equal(literal.begin(),literal.begin()+(v6?16:4),address.begin())))return {E::denied};
             auto remain=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
             if(remain<=0)return {E::timeout};
-            Curl curl(curl_easy_init(),&curl_easy_cleanup);List pins,headers;
+            Curl curl(curl_easy_init(),&curl_easy_cleanup);List pins,headers,connect_to;
             if(!curl)return {E::network};
             if(!family&&!pins.add(*host+":"+*port+":"+(v6?"["+*ip+"]":*ip)))return {E::network};
+            if(proxy_port&&!connect_to.add(*host+":"+*port+":"+*ip+":"+*port))return {E::network};
             // Do not forward arbitrary authorization/cookies on redirects.
             if(!redirect)for(auto& [k,v]:request.headers)if(!headers.add(k+": "+v))return {E::network};
             Transfer transfer{{},request.max_body,false,cancel};
             auto* c=curl.get();
             auto set=[&](CURLoption option,auto value){return curl_easy_setopt(c,option,value)==CURLE_OK;};
             auto method=redirect?std::string("GET"):request.method;
+            const auto proxy=proxy_port?"http://127.0.0.1:"+std::to_string(proxy_port):std::string{};
             if(!set(CURLOPT_CURLU,url.get())||!set(CURLOPT_RESOLVE,pins.value)||!set(CURLOPT_HTTPHEADER,headers.value)||
-                !set(CURLOPT_PROXY,"")||!set(CURLOPT_FOLLOWLOCATION,0L)||!set(CURLOPT_NOSIGNAL,1L)||
+                !set(CURLOPT_PROXY,proxy.c_str())||!set(CURLOPT_FOLLOWLOCATION,0L)||!set(CURLOPT_NOSIGNAL,1L)||
                 !set(CURLOPT_TIMEOUT_MS,static_cast<long>(remain))||!set(CURLOPT_SSL_VERIFYPEER,1L)||!set(CURLOPT_SSL_VERIFYHOST,2L)||
                 !set(CURLOPT_USERAGENT,"TS3AudioBot/native")||!set(CURLOPT_CUSTOMREQUEST,method.c_str())||
                 !set(CURLOPT_WRITEFUNCTION,&write)||!set(CURLOPT_WRITEDATA,&transfer)||!set(CURLOPT_NOPROGRESS,0L)||
                 !set(CURLOPT_XFERINFOFUNCTION,&progress)||!set(CURLOPT_XFERINFODATA,&transfer))return {E::network};
+            if(proxy_port&&(!set(CURLOPT_NOPROXY,"")||!set(CURLOPT_HTTPPROXYTUNNEL,1L)||
+                !set(CURLOPT_SUPPRESS_CONNECT_HEADERS,1L)||!set(CURLOPT_PROXYAUTH,static_cast<long>(CURLAUTH_NONE))||
+                !set(CURLOPT_CONNECT_TO,connect_to.value)))return {E::network};
             if(method=="HEAD"&&!set(CURLOPT_NOBODY,1L))return {E::network};
             if(!redirect&&!request.body.empty()&&(!set(CURLOPT_POSTFIELDS,request.body.data())||
                 !set(CURLOPT_POSTFIELDSIZE_LARGE,static_cast<curl_off_t>(request.body.size()))))return {E::network};

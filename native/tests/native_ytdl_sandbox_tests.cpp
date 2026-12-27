@@ -65,6 +65,15 @@ void policy(){
     assert(classify_provider_error("ERROR: Network timed out") == ytdl_provider_timeout);
     assert(classify_provider_error("ERROR: HTTP error fixture") == ytdl_provider_network);
     assert(classify_provider_error("WARNING: Sign in fixture") == 0);
+    profile.upstream_proxy_port=10809;
+    auto routed=parse_plan(make_plan(profile,*inv,{}));assert(routed&&routed->upstream_proxy_port==10809);
+    auto invalid_route=make_plan(profile,*inv,{});invalid_route.insert(invalid_route.begin()+1,"--upstream-proxy-port=80");
+    assert(!parse_plan(invalid_route));
+    assert(upstream_connect_request(synthetic_ip)=="CONNECT 93.184.216.34:443 HTTP/1.1\r\nHost: 93.184.216.34:443\r\n\r\n");
+    assert(!upstream_connect_request("127.0.0.1"));
+    assert(upstream_connect_accepted("HTTP/1.1 200 Connection established\r\nContent-Length: 0\r\n\r\n"));
+    assert(!upstream_connect_accepted("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"));
+    assert(!upstream_connect_accepted("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n"));
 }
 
 int diagnostic_result(int exit_code,std::string_view message){
@@ -166,11 +175,18 @@ void extractor_test(std::uint16_t port,std::vector<Rule>& rules){
     write_all(client.get(),"ping");assert(read_exact(client.get(),4)=="pong");
 }
 
-void isolated_fixture(std::vector<Rule>& rules){
-    auto origin=local_origin();
+void isolated_fixture(std::vector<Rule>& rules,bool proxy_route=false){
+    std::uint16_t proxy_port=0;
+    auto origin=proxy_route?loopback_listener(proxy_port):local_origin();assert(origin);
+    if(proxy_route){const auto flags=fcntl(origin.get(),F_GETFL);assert(flags>=0&&fcntl(origin.get(),F_SETFL,flags&~O_NONBLOCK)==0);}
     const auto source=fork();assert(source>=0);
     if(!source){
         Fd peer(accept4(origin.get(),nullptr,nullptr,SOCK_CLOEXEC));assert(peer);timeouts(peer.get());
+        if(proxy_route){
+            const auto request=upstream_connect_request(synthetic_ip);assert(request);
+            assert(read_exact(peer.get(),request->size())==*request);
+            write_all(peer.get(),"HTTP/1.1 200 Connection Established\r\nContent-Length: 0\r\n\r\n");
+        }
         assert(read_exact(peer.get(),4)=="ping");write_all(peer.get(),"pong");_exit(0);
     }
     origin.reset();int channels[2]{};assert(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,channels)==0);
@@ -186,7 +202,7 @@ void isolated_fixture(std::vector<Rule>& rules){
     child_end.reset();const auto deadline=Clock::now()+8s;auto listener=receive_listener(parent.get(),deadline);
     assert(listener);parent.reset();
     Pins pins{{"www.youtube.com",std::string(synthetic_ip)}};
-    assert(serve_connect_proxy(listener.get(),pins,bootstrap,deadline)==0);assert(wait_child(source)==0);
+    assert(serve_connect_proxy(listener.get(),pins,bootstrap,deadline,-1,proxy_port)==0);assert(wait_child(source)==0);
 }
 }
 
@@ -202,7 +218,7 @@ int main(){
     if(!outer){
         if(!isolate_namespaces())_exit(77); // kernel configuration does not permit rootless namespaces
         const auto init=fork();assert(init>=0);
-        if(!init){assert(mount_private_proc());isolated_fixture(*rules);_exit(0);}
+        if(!init){assert(mount_private_proc());isolated_fixture(*rules);isolated_fixture(*rules,true);_exit(0);}
         _exit(wait_child(init));
     }
     return wait_child(outer);

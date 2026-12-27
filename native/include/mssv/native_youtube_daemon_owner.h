@@ -22,7 +22,7 @@ struct NativeYoutubeOwnerPlan {
         const auto* unsigned_version=std::get_if<std::uint64_t>(&version->value);
         const auto* signed_version=std::get_if<std::int64_t>(&version->value);
         const auto schema=unsigned_version?*unsigned_version:signed_version&&*signed_version>=0?static_cast<std::uint64_t>(*signed_version):0;
-        if(schema<1||schema>3||root->size()!=8+schema)return {};
+        if(schema<1||schema>4||root->size()!=8+schema)return {};
         NativeYoutubeOwnerPlan out;
         if(!file(document->member("helper"),out.helper)||!file(document->member("program"),out.program))return {};
         const auto* python=document->member("python");if(!python)return {};
@@ -49,11 +49,21 @@ struct NativeYoutubeOwnerPlan {
                 out.sandbox.node_runtime=*path;
             }
         }
-        if(schema==3){
+        if(schema>=3){
             const auto* cookie=document->member("cookie_file");if(!cookie)return {};
             if(!std::holds_alternative<std::nullptr_t>(cookie->value)){
                 auto path=text(cookie);if(!path||!ytdl_sandbox_detail::cookie_source_path(*path))return {};
                 out.sandbox.cookie_file=*path;
+            }
+        }
+        if(schema==4){
+            const auto* proxy=document->member("upstream_proxy_port");if(!proxy)return {};
+            if(!std::holds_alternative<std::nullptr_t>(proxy->value)){
+                const auto* u=std::get_if<std::uint64_t>(&proxy->value);
+                const auto* s=std::get_if<std::int64_t>(&proxy->value);
+                const auto port=u?*u:s&&*s>0?static_cast<std::uint64_t>(*s):0;
+                if(!port||port>65535)return {};
+                out.sandbox.upstream_proxy_port=static_cast<std::uint16_t>(port);
             }
         }
         for(const auto& row:*endpoints){NativeYtdlEgressPin pin;if(!endpoint(row,pin))return {};out.sandbox.pins.push_back(std::move(pin));}
@@ -103,7 +113,7 @@ class NativeYoutubeDaemonOwner final {
 public:
     [[nodiscard]] static std::shared_ptr<const NativeYoutubeDaemonOwner> load(std::string_view input){
         auto plan=NativeYoutubeOwnerPlan::parse(input);if(!plan)return {};
-        auto http=NativeYoutubeHttp::admit(plan->media);if(!http)return {};
+        auto http=NativeYoutubeHttp::admit(plan->media,plan->sandbox.upstream_proxy_port);if(!http)return {};
         auto launch=NativeYtdlTrustedLaunch::admit(plan->program,plan->interpreter,plan->dependencies,plan->helper,std::move(plan->sandbox));
         auto backend=NativeYtdlTrustedLaunch::metadata_backend(std::move(launch),NativeYoutubeHttp::thumbnail_callback(http),
             [http](auto uri){return http->admitted_audio_uri(uri);});
