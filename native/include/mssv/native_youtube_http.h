@@ -118,6 +118,15 @@ public:
         return std::shared_ptr<const NativeYoutubeHttp>(new NativeYoutubeHttp(std::move(admitted)));
     }
 
+    // Pure URI and exact endpoint admission for the resolver owner. The
+    // actual fetch independently repeats these checks and applies the pin.
+    [[nodiscard]] bool admitted_uri(std::u16string_view requested)const{
+        if(requested.size()>8192)return false;
+        auto url=native_utf16_to_utf8(requested);if(!url)return false;
+        auto host=authority(*url);
+        return host&&pins_.contains(*host)&&(direct_path(*url,*host)||thumbnail_path(*url,*host));
+    }
+
     [[nodiscard]] Media::Prepared prepare_audio(const NativeResolveContext& c,std::u16string_view uri,
         const Fetch& fetch=NativeWebWrapper::send)const{
         auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
