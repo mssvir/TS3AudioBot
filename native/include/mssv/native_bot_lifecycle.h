@@ -87,12 +87,22 @@ public:
     // startup worker. Return an exclusively owned, read-only regular fd;
     // the existing process ABI validates it before FFmpeg receives stdin.
     using PrepareFile=std::function<audio::FfmpegDescriptor(std::stop_token,Time)>;
+    using PrepareTypedFile=std::function<audio::PreparedMediaFile(std::stop_token,Time)>;
     [[nodiscard]] typename Owner::Start start_prepared_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,audio::FfmpegFileFormat format,PrepareFile prepare)
     {
         auto args=audio::ffmpeg_file_pipe_args(format);
         if(!args||!prepare)return Owner::Start::decoder_failed;
         return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},std::move(prepare));
+    }
+
+    // The existing startup worker resolves the source and container together.
+    // Only its typed descriptor can select a pipe-only decoder profile.
+    [[nodiscard]] typename Owner::Start start_prepared_media(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,PrepareTypedFile prepare)
+    {
+        if(!prepare)return Owner::Start::decoder_failed;
+        return queue_media(bot,now,deadline,executable,{},audio::FfmpegDescriptor{},{},{},0,std::move(prepare));
     }
 
     // Only the trusted prepared HLS adapter supplies MPEG-TS bytes.
@@ -260,7 +270,8 @@ public:
 private:
     [[nodiscard]] typename Owner::Start queue_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,audio::FfmpegArgs args,audio::FfmpegDescriptor input,
-        std::optional<audio::LocalMediaInput> local={},PrepareFile prepare={},unsigned icy_interval=0)
+        std::optional<audio::LocalMediaInput> local={},PrepareFile prepare={},unsigned icy_interval=0,
+        PrepareTypedFile prepare_typed={})
     {
         using Start=typename Owner::Start;
         auto* owner=playback(bot);
@@ -268,7 +279,7 @@ private:
         if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args))return Start::decoder_failed;
         auto& slot=*slots_[bot.id];
         slot.decoder_start.emplace(DecoderStart{slot.media,std::string(executable),
-            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare),icy_interval});
+            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare),icy_interval,std::move(prepare_typed)});
         const auto result=owner->request_media_start(queue_,now,&DecoderStart::run,&*slot.decoder_start);
         if(result!=Start::pending)slot.decoder_start.reset();
         return result;
@@ -437,6 +448,7 @@ private:
         std::stop_source stop;
         PrepareFile prepare;
         unsigned icy_interval=0;
+        PrepareTypedFile prepare_typed;
 
         static int run(void* context,std::stop_token pool_stop) noexcept
         {
@@ -449,12 +461,22 @@ private:
                 if(pool_stop.stop_requested()||job.stop.stop_requested()||Time::clock::now()>=job.deadline)
                     return ECANCELED;
             }
-            if(job.prepare){
+            if(job.prepare||job.prepare_typed){
                 // Bridge both cancellation domains for the entire fetch.
                 std::stop_source combined;
                 const std::stop_callback pool_cancel(pool_stop,[&]{combined.request_stop();});
                 const std::stop_callback job_cancel(job.stop.get_token(),[&]{combined.request_stop();});
-                try{job.input=job.prepare(combined.get_token(),job.deadline);}
+                try{
+                    if(job.prepare_typed){
+                        auto prepared=job.prepare_typed(combined.get_token(),job.deadline);
+                        if(prepared.error)return prepared.error;
+                        if(!prepared.input)return EACCES;
+                        auto args=audio::ffmpeg_file_pipe_args(prepared.format);
+                        if(!args||!audio::ffmpeg_valid_argv(job.executable,*args))return EINVAL;
+                        job.input=std::move(prepared.input);
+                        job.args=std::move(*args);
+                    }else job.input=job.prepare(combined.get_token(),job.deadline);
+                }
                 catch(...){return EIO;}
                 if(combined.stop_requested()||Time::clock::now()>=job.deadline)return ECANCELED;
                 if(!job.input)return EACCES; // Never fall back to URL or empty stdin.

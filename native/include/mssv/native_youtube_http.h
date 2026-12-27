@@ -173,5 +173,24 @@ public:
             return owner->thumbnail(context,uri,consumer);
         };
     }
+
+    // Directly compatible with NativeBotLifecycle::PrepareTypedFile. The
+    // lifecycle invokes it on its existing startup worker and derives the
+    // decoder argv from the admitted descriptor's actual container format.
+    using PlaybackPrepare=std::function<audio::PreparedMediaFile(std::stop_token,Clock::time_point)>;
+    [[nodiscard]] static PlaybackPrepare playback_prepare(std::shared_ptr<const NativeYoutubeHttp> owner,
+        const NativeYtdlMetadataBackend& backend,NativeAudioResource resource,
+        std::function<bool(std::u16string_view)> admit,Fetch fetch=NativeWebWrapper::send){
+        if(!owner||!admit||!fetch||resource.audio_type!=u"youtube"||!provider_detail::video_id(resource.resource_id))return {};
+        return [owner=std::move(owner),backend,resource=std::move(resource),admit=std::move(admit),fetch=std::move(fetch)]
+            (std::stop_token stop,Clock::time_point deadline){
+            NativeResolveContext context{stop,deadline,admit};
+            auto resolved=owner->resolve_audio(backend,context,resource,fetch);
+            if(resolved.ok())return audio::PreparedMediaFile{std::move(resolved.media.input),resolved.media.format};
+            const auto code=resolved.error==NativeResolveError::cancelled?ECANCELED:
+                resolved.error==NativeResolveError::invalid||resolved.error==NativeResolveError::rejected?EACCES:EIO;
+            return audio::PreparedMediaFile{audio::FfmpegDescriptor{},resolved.media.format,code};
+        };
+    }
 };
 }

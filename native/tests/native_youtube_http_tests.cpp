@@ -98,6 +98,11 @@ int main(){
         resolved.resource.resource_id==resource.resource.resource_id&&resolved.song_info&&
         resolved.resource.title==u"Track");
     resolved.media.input.reset();
+    auto prepare=Http::playback_prepare(http,audio_backend,resource.resource,c.admit,fetch);
+    assert(prepare);
+    auto file=prepare(c.stop,c.deadline);
+    assert(file.input&&file.format==FfmpegFileFormat::webm&&file.error==0);
+    file.input.reset();
     allowed=false;const auto before=calls;
     assert(http->prepare_audio(c,audio_url,fetch).error==E::denied&&calls==before);
     allowed=true;std::stop_source during;c.stop=during.get_token();
@@ -107,4 +112,5 @@ int main(){
     assert(cancelled.error==E::cancelled&&!cancelled.input);
     stop.request_stop();c.stop=stop.get_token();
     assert(http->thumbnail(c,image_url,consumer,fetch)==R::cancelled&&images==2);
+    file=prepare(c.stop,c.deadline);assert(!file.input&&file.error==ECANCELED);
 }

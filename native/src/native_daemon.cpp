@@ -294,10 +294,15 @@ struct Autoplay {
         }
         if(remote_media){
             const auto admitted=remote_media;
-            return bots.start_prepared_media(*bot,now,launch_deadline,ffmpeg,admitted->format(),
+            return bots.start_prepared_media(*bot,now,launch_deadline,ffmpeg,
                 [admitted](std::stop_token stop,Time deadline){
                     auto prepared=admitted->prepare(stop,deadline);
-                    return prepared.ok()?std::move(prepared.input):mssv::audio::FfmpegDescriptor{};
+                    if(!prepared.ok()){
+                        const auto error=prepared.error==mssv::NativeWebError::cancelled||prepared.error==mssv::NativeWebError::timeout?
+                            ECANCELED:EACCES;
+                        return mssv::audio::PreparedMediaFile{mssv::audio::FfmpegDescriptor{},prepared.format,error};
+                    }
+                    return mssv::audio::PreparedMediaFile{std::move(prepared.input),prepared.format};
                 });
         }
 #endif

@@ -26,6 +26,13 @@ public:
     void reset()noexcept{if(fd_>=0)(void)::close(fd_);fd_=-1;}
     explicit operator bool()const noexcept{return fd_>=0;}
 };
+// Exclusive input custody returned by a worker that determines its admitted
+// container only after receiving and checking the bounded media response.
+struct PreparedMediaFile {
+    FfmpegDescriptor input;
+    FfmpegFileFormat format=FfmpegFileFormat::wav;
+    int error=0;
+};
 class NativeFfmpegProcess {
     using Handle=std::unique_ptr<mssv_process_session,decltype(&mssv_session_destroy)>;
     Handle session_{nullptr,&mssv_session_destroy};
