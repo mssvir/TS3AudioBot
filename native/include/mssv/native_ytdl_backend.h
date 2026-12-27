@@ -17,6 +17,43 @@ using NativeYtdlCaptureRunner=std::function<NativeYtdlCapture(const NativeYtdlIn
     std::stop_token,std::chrono::steady_clock::time_point)>;
 
 namespace ytdl_backend_detail {
+inline bool search_query(std::u16string_view query)noexcept{
+    return !query.empty()&&query.size()<=256&&std::ranges::all_of(query,[](char16_t ch){return ch>=32&&ch!=127;});
+}
+inline std::optional<NativeYtdlInvocation> metadata_invocation(std::string_view executable,
+    NativeYtdlOperation op,std::string_view target){
+    if(op==NativeYtdlOperation::download)return {};
+    auto invocation=native_ytdl_invocation({std::string(executable),{},{},{}},op,target);
+    if(!invocation)return {};
+    auto& args=invocation->arguments;
+    // Explicitly disable the default JS runtime and remote component loading.
+    // A compatible pinned extractor/runtime profile is a separate gate.
+    args.insert(args.end()-2,{"--simulate","--no-cache-dir","--no-plugin-dirs","--no-progress",
+        "--no-update","--no-js-runtimes","--no-remote-components","--no-cookies","--no-cookies-from-browser",
+        "--socket-timeout","10","--retries","0","--extractor-retries","0"});
+    if(op==NativeYtdlOperation::playlist)args.insert(args.end()-2,{"--playlist-end","1000"});
+    return invocation;
+}
+
+// Reconstruct the complete invocation at the executable boundary. The last
+// argument is typed and canonical, never an arbitrary URL or option string.
+inline bool valid_metadata_invocation(const NativeYtdlInvocation& invocation){
+    if(invocation.arguments.empty()||invocation.arguments.back().size()>16384)return false;
+    const std::string_view target=invocation.arguments.back();
+    auto utf=native_utf8_to_utf16(target);if(!utf)return false;
+    constexpr std::string_view watch="https://www.youtube.com/watch?v=";
+    constexpr std::string_view playlist="https://www.youtube.com/playlist?list=";
+    constexpr std::string_view search="ytsearch10:";
+    std::optional<NativeYtdlInvocation> expected;
+    if(target.starts_with(watch)&&provider_detail::video_id(std::u16string_view(*utf).substr(watch.size())))
+        expected=metadata_invocation(invocation.executable,NativeYtdlOperation::single,target);
+    else if(target.starts_with(playlist)&&provider_detail::slug(std::u16string_view(*utf).substr(playlist.size()),256))
+        expected=metadata_invocation(invocation.executable,NativeYtdlOperation::playlist,target);
+    else if(target.starts_with(search)&&search_query(std::u16string_view(*utf).substr(search.size())))
+        expected=metadata_invocation(invocation.executable,NativeYtdlOperation::search,target.substr(search.size()));
+    return expected&&expected->arguments==invocation.arguments;
+}
+
 inline NativeResolveError error(NativeYtdlStatus status)noexcept{
     switch(status){
     case NativeYtdlStatus::denied:case NativeYtdlStatus::overflow:return NativeResolveError::rejected;
@@ -115,7 +152,7 @@ class NativeYtdlMetadataBackend final {
 public:
     using Error=NativeResolveError;
     explicit NativeYtdlMetadataBackend(std::string executable,NativeYtdlCaptureRunner runner)
-        :settings_{std::move(executable),{},{},{}},runner_(std::move(runner)){}
+        :executable_(std::move(executable)),runner_(std::move(runner)){}
     [[nodiscard]] NativeYoutubeBackend backend()const{
         auto self=*this;
         NativeYoutubeBackend out{};
@@ -143,7 +180,7 @@ public:
         };
         out.search=[self](const NativeResolveContext& c,std::u16string_view query){
             using R=NativeResolveResult<NativeYtdlPlaylistDump>;
-            if(query.empty()||query.size()>256||!std::ranges::all_of(query,[](char16_t ch){return ch>=32&&ch!=127;}))
+            if(!ytdl_backend_detail::search_query(query))
                 return R::failure(Error::invalid);
             if(c.cancelled())return R::failure(Error::cancelled);
             if(!c.admit||!c.admit(u"https://www.youtube.com/"))return R::failure(Error::rejected);
@@ -154,7 +191,7 @@ public:
         return out;
     }
     [[nodiscard]] bool register_with(NativeResourceResolver& resolver)const{
-        if(settings_.executable.empty()||settings_.executable.front()!='/'||!runner_)return false;
+        if(executable_.empty()||executable_.front()!='/'||!runner_)return false;
         return resolver.add(NativeYoutubeProvider(backend()).resolver());
     }
 private:
@@ -163,14 +200,9 @@ private:
         if(c.cancelled())return {S::cancelled};
         if(!runner_)return {S::unavailable};
         auto utf8=native_utf16_to_utf8(target);if(!utf8)return {S::denied};
-        auto invocation=native_ytdl_invocation(settings_,op,*utf8);
+        auto invocation=ytdl_backend_detail::metadata_invocation(executable_,op,*utf8);
         if(!invocation)return {S::denied};
-        auto& args=invocation->arguments;
-        // Fixed metadata-only profile, no user flags or on-disk cache.
-        // Version compatibility and external sandbox are qualification gates.
-        args.insert(args.end()-2,{"--simulate","--no-cache-dir","--no-plugin-dirs","--no-progress",
-            "--socket-timeout","10","--retries","0","--extractor-retries","0"});
-        if(op==NativeYtdlOperation::playlist)args.insert(args.end()-2,{"--playlist-end","1000"});
+        if(!ytdl_backend_detail::valid_metadata_invocation(*invocation))return {S::denied};
         NativeYtdlCapture result;
         try{result=runner_(*invocation,c.stop,c.deadline);}
         catch(...){return {S::failed};}
@@ -189,7 +221,7 @@ private:
         if(c.cancelled())return R::failure(Error::cancelled);
         return decoded?R::success(std::move(*decoded)):R::failure(Error::provider_error);
     }
-    const NativeYtdlSettings settings_;
+    const std::string executable_;
     const NativeYtdlCaptureRunner runner_;
 };
 }

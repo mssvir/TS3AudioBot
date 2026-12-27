@@ -21,6 +21,8 @@ void backend(){
         const auto& args=invocation.arguments;
         assert(args[args.size()-2]=="--"&&std::ranges::find(args,"--ignore-config")!=args.end());
         assert(std::ranges::find(args,"--simulate")!=args.end()&&std::ranges::find(args,"--cookies")==args.end());
+        assert(ytdl_backend_detail::valid_metadata_invocation(invocation));
+        assert(std::ranges::find(args,"--no-js-runtimes")!=args.end()&&std::ranges::find(args,"--no-remote-components")!=args.end());
         targets.push_back(args.back());return reply;
     });
     NativeResourceResolver resolver;

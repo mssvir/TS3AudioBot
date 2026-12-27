@@ -1,0 +1,153 @@
+// Licensed under OSL-3.0. Owner-pinned executable and dependency admission.
+// Requires a non-root service and an independently enforced egress sandbox.
+#pragma once
+#include "mssv/native_pinned_session_library.h"
+#include "mssv/native_ytdl_capture.h"
+#include <sys/xattr.h>
+
+namespace mssv {
+struct NativeYtdlFilePin {
+    std::string path,sha256;
+};
+
+namespace ytdl_trust_detail {
+inline bool immutable_directory(const struct stat& st)noexcept{
+    return S_ISDIR(st.st_mode)&&st.st_uid==0&&!(st.st_mode&(S_IWGRP|S_IWOTH));
+}
+
+// Resolve each component from its parent without following symlinks. The
+// directory chain and file must be controlled by the system administrator.
+// Root is a trusted writer; this does not defend against root modifying a
+// live installation. The deployment must stage immutable dependencies.
+inline bool immutable_parents(std::string_view path){
+    if(!native_pinned_detail::path_ok(path))return false;
+    audio::FfmpegDescriptor parent(open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC));
+    struct stat st{};
+    if(!parent||fstat(parent.get(),&st)!=0||!immutable_directory(st))return false;
+    path.remove_prefix(1);
+    for(auto slash=path.find('/');slash!=path.npos;slash=path.find('/')){
+        const std::string component(path.substr(0,slash));
+        audio::FfmpegDescriptor next(openat(parent.get(),component.c_str(),
+            O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
+        if(!next||fstat(next.get(),&st)!=0||!immutable_directory(st))return false;
+        parent=std::move(next);
+        path.remove_prefix(slash+1);
+    }
+    return true;
+}
+
+inline bool regular_unprivileged(const struct stat& st)noexcept{
+    return native_pinned_detail::admitted(st,true)&&!(st.st_mode&(S_ISUID|S_ISGID));
+}
+
+inline bool no_file_capabilities(int fd)noexcept{
+    // A present capability xattr is forbidden, including a zero-sized one.
+    const auto size=fgetxattr(fd,"security.capability",nullptr,0);
+    return size<0&&(errno==ENODATA||errno==ENOTSUP);
+}
+
+inline bool executable_elf(int fd,const struct stat& st)noexcept{
+    std::array<unsigned char,4> magic{};
+    return (st.st_mode&(S_IXUSR|S_IXGRP|S_IXOTH))&&
+        pread(fd,magic.data(),magic.size(),0)==static_cast<ssize_t>(magic.size())&&
+        magic==std::array<unsigned char,4>{0x7f,'E','L','F'};
+}
+
+class PinnedFile final {
+    std::string path_;
+    NativeVerifiedSessionImage image_;
+    bool executable_;
+    PinnedFile(std::string path,NativeVerifiedSessionImage image,bool executable)
+        :path_(std::move(path)),image_(std::move(image)),executable_(executable){}
+public:
+    [[nodiscard]] const std::string& path()const noexcept{return path_;}
+    [[nodiscard]] bool unchanged()const{
+        if(geteuid()==0||!image_.unchanged()||!immutable_parents(path_))return false;
+        struct stat held{},named{};
+        return fstat(image_.fd(),&held)==0&&lstat(path_.c_str(),&named)==0&&
+            regular_unprivileged(held)&&native_pinned_detail::same(held,named)&&
+            no_file_capabilities(image_.fd())&&(!executable_||
+                (executable_elf(image_.fd(),held)&&faccessat(AT_FDCWD,path_.c_str(),X_OK,AT_EACCESS)==0));
+    }
+    [[nodiscard]] static std::optional<PinnedFile> open(const NativeYtdlFilePin& pin,bool executable){
+        if(!immutable_parents(pin.path))return {};
+        auto image=NativeVerifiedSessionImage::open(pin.path,pin.sha256,true);
+        if(!image)return {};
+        PinnedFile out(pin.path,std::move(*image),executable);
+        if(!out.unchanged())return {};
+        return std::optional<PinnedFile>(std::move(out));
+    }
+};
+}
+
+// The owner supplies exact trusted manifest pins at service initialization.
+// For a Python zipapp, invoke the pinned ELF interpreter explicitly in
+// isolated mode; the script's shebang and PATH are never used to select it.
+// This validates listed files, not transitive dynamic imports or a sandbox.
+// The launch permit must still establish real descendant egress and filesystem
+// restrictions. Never accept pins or launch permits from a resolver request.
+class NativeYtdlTrustedLaunch final {
+    using File=ytdl_trust_detail::PinnedFile;
+    File program_;
+    std::optional<File> interpreter_;
+    std::vector<File> dependencies_;
+    NativeYtdlProcessCapture capture_;
+
+    NativeYtdlTrustedLaunch(File program,std::optional<File> interpreter,std::vector<File> dependencies,
+        NativeYtdlProcessCapture::Permit permit):program_(std::move(program)),interpreter_(std::move(interpreter)),
+        dependencies_(std::move(dependencies)),capture_(std::move(permit)){}
+public:
+    [[nodiscard]] static std::shared_ptr<const NativeYtdlTrustedLaunch> admit(const NativeYtdlFilePin& program,
+        const std::optional<NativeYtdlFilePin>& interpreter,std::span<const NativeYtdlFilePin> dependencies,
+        NativeYtdlProcessCapture::Permit sandbox){
+        if(!sandbox||dependencies.size()>256||geteuid()==0)return {};
+        auto pinned=File::open(program,!interpreter);
+        if(!pinned)return {};
+        std::optional<File> python;
+        if(interpreter){
+            if(interpreter->path==program.path)return {};
+            auto verified=File::open(*interpreter,true);
+            if(!verified)return {};
+            python.emplace(std::move(*verified));
+        }
+        std::vector<File> files;files.reserve(dependencies.size());
+        for(const auto& dependency:dependencies){
+            if(dependency.path==program.path||(interpreter&&dependency.path==interpreter->path)||
+                std::ranges::any_of(files,[&](const auto& file){return file.path()==dependency.path;}))return {};
+            auto file=File::open(dependency,false);
+            if(!file)return {};
+            files.push_back(std::move(*file));
+        }
+        return std::shared_ptr<const NativeYtdlTrustedLaunch>(new NativeYtdlTrustedLaunch(
+            std::move(*pinned),std::move(python),std::move(files),std::move(sandbox)));
+    }
+
+    [[nodiscard]] NativeYtdlCapture operator()(const NativeYtdlInvocation& invocation,
+        std::stop_token stop,NativeYtdlProcessCapture::Clock::time_point deadline)const{
+        using S=NativeYtdlStatus;
+        if(stop.stop_requested())return {S::cancelled};
+        if(NativeYtdlProcessCapture::Clock::now()>=deadline)return {S::timeout};
+        if(invocation.executable!=program_.path()||!ytdl_backend_detail::valid_metadata_invocation(invocation))return {S::denied};
+        if(!program_.unchanged()||(interpreter_&&!interpreter_->unchanged()))return {S::unavailable};
+        for(const auto& file:dependencies_){
+            if(stop.stop_requested())return {S::cancelled};
+            if(NativeYtdlProcessCapture::Clock::now()>=deadline)return {S::timeout};
+            if(!file.unchanged())return {S::unavailable};
+        }
+        if(!interpreter_)return capture_(invocation,stop,deadline);
+        NativeYtdlInvocation launch{interpreter_->path(),{"-I","-B",program_.path()}};
+        launch.arguments.insert(launch.arguments.end(),invocation.arguments.begin(),invocation.arguments.end());
+        return capture_(launch,stop,deadline);
+    }
+
+    [[nodiscard]] static bool register_with(NativeResourceResolver& resolver,
+        std::shared_ptr<const NativeYtdlTrustedLaunch> launch){
+        if(!launch)return false;
+        const auto executable=launch->program_.path();
+        NativeYtdlMetadataBackend backend(executable,[launch=std::move(launch)](const auto& invocation,auto stop,auto deadline){
+            return (*launch)(invocation,stop,deadline);
+        });
+        return backend.register_with(resolver);
+    }
+};
+}
