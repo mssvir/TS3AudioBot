@@ -36,7 +36,7 @@ inline std::string ffmpeg_seek(std::int64_t ms){
 inline void ffmpeg_pcm_suffix(FfmpegArgs& args){
     args.insert(args.end(),{"-ac","2","-ar","48000","-f","s16le","-acodec","pcm_s16le","pipe:1"});
 }
-enum class FfmpegFileFormat { wav,mp3,flac,ogg };
+enum class FfmpegFileFormat { wav,mp3,flac,ogg,m4a,webm };
 // For a single admitted file descriptor, not a path or a playlist. Force
 // an audio demuxer and restrict FFmpeg to pipe input and output.
 inline constexpr std::int64_t local_seek_max_ms=600'000;
@@ -48,6 +48,8 @@ inline std::optional<FfmpegArgs> ffmpeg_file_pipe_args(FfmpegFileFormat format,s
     case FfmpegFileFormat::mp3:demuxer="mp3";break;
     case FfmpegFileFormat::flac:demuxer="flac";break;
     case FfmpegFileFormat::ogg:demuxer="ogg";break;
+    case FfmpegFileFormat::m4a:demuxer="mov";break;
+    case FfmpegFileFormat::webm:demuxer="matroska";break;
     }
     if(!demuxer)return {};
     FfmpegArgs args={"-hide_banner","-nostdin","-loglevel","error","-threads","1",

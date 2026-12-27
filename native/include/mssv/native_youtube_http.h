@@ -1,0 +1,177 @@
+// Licensed under OSL-3.0. Worker-only pinned native YouTube asset requests.
+// Metadata extraction and descendant process egress are separate boundaries.
+#pragma once
+#include "mssv/native_remote_media.h"
+#include "mssv/native_ytdl_backend.h"
+#include <map>
+
+namespace mssv {
+class NativeYoutubeHttp final {
+public:
+    using Media=audio::NativeRemoteMedia;
+    using Format=audio::FfmpegFileFormat;
+    using E=NativeWebError;
+    using Clock=Media::Clock;
+    using Fetch=Media::Fetch;
+    struct Pin{std::string host,ipv4;};
+    static constexpr std::size_t max_pins=64,max_thumbnail=512*1024,max_audio=Media::max_sealed_bytes;
+    struct ResolvedAudio {
+        NativeResolveError error=NativeResolveError::unavailable;
+        Media::Prepared media;
+        NativeAudioResource resource;
+        std::optional<NativeSongInfo> song_info;
+        [[nodiscard]] bool ok()const noexcept{return error==NativeResolveError::none&&media.ok();}
+    };
+private:
+    std::map<std::string,std::string,std::less<>> pins_;
+    explicit NativeYoutubeHttp(std::map<std::string,std::string,std::less<>> pins):pins_(std::move(pins)){}
+
+    static bool media_host(std::string_view host)noexcept{
+        return host.ends_with(".googlevideo.com")&&host.size()>std::string_view(".googlevideo.com").size();
+    }
+    static std::optional<std::string_view> authority(std::string_view url)noexcept{
+        if(url.size()>8192||!url.starts_with("https://")||
+            !std::ranges::all_of(url,[](unsigned char c){return c>0x20&&c<0x7f&&c!='\\'&&c!='#';}))return {};
+        url.remove_prefix(8);
+        const auto slash=url.find('/');if(slash==url.npos||slash==0)return {};
+        const auto host=url.substr(0,slash);
+        if(host.find_first_of("@:%?[]")!=host.npos)return {};
+        return host;
+    }
+    static bool direct_path(std::string_view url,std::string_view host)noexcept{
+        const auto path=url.substr(8+host.size());
+        constexpr std::string_view prefix="/videoplayback?";
+        return media_host(host)&&path.starts_with(prefix)&&path.size()>prefix.size();
+    }
+    static bool thumbnail_path(std::string_view url,std::string_view host)noexcept{
+        if(host!="i.ytimg.com")return false;
+        auto path=url.substr(8+host.size());
+        if(!path.starts_with("/vi/")||!path.ends_with("/mqdefault.jpg")||path.size()!=29)return false;
+        auto id=path.substr(4,11);
+        return std::ranges::all_of(id,[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+            (c>='0'&&c<='9')||c=='-'||c=='_';});
+    }
+    static std::optional<Format> audio_format(std::string_view mime,std::string_view bytes)noexcept{
+        mime=mime.substr(0,mime.find(';'));
+        if((mime=="audio/mp4"||mime=="audio/x-m4a")&&bytes.size()>=16&&bytes.substr(4,4)=="ftyp"){
+            std::uint32_t size=0;
+            for(unsigned i=0;i<4;++i)size=(size<<8)|static_cast<unsigned char>(bytes[i]);
+            if(size>=16&&size<=bytes.size())return Format::m4a;
+        }
+        if(mime=="audio/webm"&&bytes.size()>=5&&bytes.starts_with("\x1a\x45\xdf\xa3"))return Format::webm;
+        return {};
+    }
+    static bool jpeg(std::string_view mime,std::string_view bytes)noexcept{
+        return mime.substr(0,mime.find(';'))=="image/jpeg"&&bytes.size()>=5&&
+            bytes.starts_with("\xff\xd8\xff")&&bytes.ends_with("\xff\xd9");
+    }
+    static NativeResolveError error(E e)noexcept{
+        switch(e){
+        case E::none:return NativeResolveError::none;
+        case E::cancelled:case E::timeout:return NativeResolveError::cancelled;
+        case E::denied:case E::redirect:case E::too_large:return NativeResolveError::rejected;
+        default:return NativeResolveError::provider_error;
+        }
+    }
+    [[nodiscard]] NativeWebResponse fetch_asset(const NativeResolveContext& c,std::u16string_view requested,
+        bool image,std::size_t cap,Clock::time_point deadline,const Fetch& fetch)const{
+        if(c.stop.stop_requested())return {E::cancelled};
+        if(Clock::now()>=deadline)return {E::timeout};
+        if(!c.admit||!fetch||requested.size()>8192)return {E::denied};
+        auto url=native_utf16_to_utf8(requested);if(!url)return {E::denied};
+        auto host=authority(*url);if(!host||!(image?thumbnail_path(*url,*host):direct_path(*url,*host)))return {E::denied};
+        const auto pin=pins_.find(*host);
+        if(pin==pins_.end()||!c.admit(requested))return {E::denied};
+        const auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
+        if(remaining<=0)return {E::timeout};
+        std::atomic_bool cancelled{false};
+        const std::stop_callback callback(c.stop,[&]{cancelled.store(true,std::memory_order_relaxed);});
+        if(cancelled.load(std::memory_order_relaxed))return {E::cancelled};
+        NativeWebRequest req{};req.url=std::move(*url);req.max_body=cap;
+        req.max_redirects=0;req.timeout_ms=static_cast<long>(remaining);
+        // Exact endpoint pin and TLS name; libcurl uses no proxy or redirect
+        // here and no extractor-provided headers or credentials are forwarded.
+        const NativeWebWrapper::Resolve resolve=[&pin](std::string_view name,unsigned port,std::string_view scheme)
+            ->std::optional<std::string>{
+            if(name!=pin->first||port!=443||scheme!="https")return {};
+            return pin->second;
+        };
+        auto response=fetch(req,resolve,&cancelled);
+        if(c.stop.stop_requested())return {E::cancelled};
+        if(Clock::now()>=deadline)return {E::timeout};
+        if(response.error!=E::none)return {response.error};
+        if(response.status!=200)return {E::status};
+        if(response.body.size()>cap)return {E::too_large};
+        return response;
+    }
+public:
+    // Administrator-controlled immutable exact public IPv4 pins. No wildcard
+    // pin, DNS lookup, user-selected IP, alternate port or origin fallback.
+    [[nodiscard]] static std::shared_ptr<const NativeYoutubeHttp> admit(std::span<const Pin> pins){
+        if(pins.empty()||pins.size()>max_pins)return {};
+        std::map<std::string,std::string,std::less<>> admitted;
+        for(const auto& pin:pins){
+            if((pin.host!="i.ytimg.com"&&!media_host(pin.host))||
+                !Media::admitted_https_path("https://"+pin.host+"/probe",pin.host,pin.ipv4)||
+                !admitted.emplace(pin.host,pin.ipv4).second)return {};
+        }
+        return std::shared_ptr<const NativeYoutubeHttp>(new NativeYoutubeHttp(std::move(admitted)));
+    }
+
+    [[nodiscard]] Media::Prepared prepare_audio(const NativeResolveContext& c,std::u16string_view uri,
+        const Fetch& fetch=NativeWebWrapper::send)const{
+        auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
+        auto response=fetch_asset(c,uri,false,max_audio,limit,fetch);
+        if(response.error!=E::none)return {audio::FfmpegDescriptor{},Format::m4a,response.error};
+        auto format=audio_format(response.content_type,response.body);
+        if(!format)return {audio::FfmpegDescriptor{},Format::m4a,E::invalid};
+        return Media::seal_payload(response.body,*format,c.stop,limit);
+    }
+
+    // Execute on the owner's existing media startup worker. Resolve a fresh
+    // canonical ID, then consume the transient signed URI inside this call.
+    // The returned data can enter start_file_media using only fd and format.
+    // This finite direct-audio lane accepts only a metadata-only provider.
+    [[nodiscard]] ResolvedAudio resolve_audio(const NativeYtdlMetadataBackend& backend,const NativeResolveContext& c,
+        const NativeAudioResource& resource,const Fetch& fetch=NativeWebWrapper::send)const{
+        using R=NativeResolveError;
+        ResolvedAudio out;
+        if(resource.audio_type!=u"youtube"||!provider_detail::video_id(resource.resource_id)){
+            out.error=R::invalid;return out;
+        }
+        // This typed backend cannot produce an owned named temporary file;
+        // arbitrary registry providers require a separate retirement owner.
+        auto resolved=NativeYoutubeProvider(backend.backend()).by_id(c,resource);
+        if(!resolved.ok()){out.error=resolved.error;return out;}
+        auto& play=*resolved.value;
+        if(play.temporary_file||play.resource!=resource){out.error=R::rejected;return out;}
+        out.media=prepare_audio(c,play.play_uri,fetch);
+        out.error=error(out.media.error);
+        if(!out.media.ok())return out;
+        out.resource=std::move(play.resource);
+        out.song_info=std::move(play.song_info);
+        return out;
+    }
+
+    [[nodiscard]] NativeResolveError thumbnail(const NativeResolveContext& c,std::u16string_view uri,
+        const NativeResolver::ThumbnailConsumer& consumer,const Fetch& fetch=NativeWebWrapper::send)const{
+        if(!consumer)return NativeResolveError::invalid;
+        const auto limit=std::min(c.deadline,Clock::now()+Media::max_wait);
+        auto response=fetch_asset(c,uri,true,max_thumbnail,limit,fetch);
+        if(response.error!=E::none)return error(response.error);
+        if(!jpeg(response.content_type,response.body))return NativeResolveError::provider_error;
+        if(c.stop.stop_requested()||Clock::now()>=limit)return NativeResolveError::cancelled;
+        const auto accepted=consumer(std::as_bytes(std::span(response.body.data(),response.body.size())));
+        if(c.stop.stop_requested()||Clock::now()>=limit)return NativeResolveError::cancelled;
+        return accepted?NativeResolveError::none:NativeResolveError::provider_error;
+    }
+
+    [[nodiscard]] static auto thumbnail_callback(std::shared_ptr<const NativeYoutubeHttp> owner)
+        ->decltype(NativeYoutubeBackend::thumbnail){
+        if(!owner)return {};
+        return [owner=std::move(owner)](const auto& context,auto uri,const auto& consumer){
+            return owner->thumbnail(context,uri,consumer);
+        };
+    }
+};
+}

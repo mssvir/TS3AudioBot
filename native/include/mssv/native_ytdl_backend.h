@@ -151,8 +151,9 @@ inline std::optional<NativeYtdlPlaylistDump> list(std::string_view bytes,std::si
 class NativeYtdlMetadataBackend final {
 public:
     using Error=NativeResolveError;
-    explicit NativeYtdlMetadataBackend(std::string executable,NativeYtdlCaptureRunner runner)
-        :executable_(std::move(executable)),runner_(std::move(runner)){}
+    using Thumbnail=decltype(NativeYoutubeBackend::thumbnail);
+    explicit NativeYtdlMetadataBackend(std::string executable,NativeYtdlCaptureRunner runner,Thumbnail thumbnail={})
+        :executable_(std::move(executable)),runner_(std::move(runner)),thumbnail_(std::move(thumbnail)){}
     [[nodiscard]] NativeYoutubeBackend backend()const{
         auto self=*this;
         NativeYoutubeBackend out{};
@@ -186,8 +187,9 @@ public:
             if(!c.admit||!c.admit(u"https://www.youtube.com/"))return R::failure(Error::rejected);
             return self.invoke_list(c,NativeYtdlOperation::search,query,10);
         };
-        // Download and thumbnail are intentionally unset. The provider
-        // cannot fall back to an unconfined path or an unapproved network call.
+        // Only a trusted owner may supply the thumbnail fetch. The download
+        // path remains unset until playback owns admitted descriptors.
+        out.thumbnail=thumbnail_;
         return out;
     }
     [[nodiscard]] bool register_with(NativeResourceResolver& resolver)const{
@@ -223,5 +225,6 @@ private:
     }
     const std::string executable_;
     const NativeYtdlCaptureRunner runner_;
+    const Thumbnail thumbnail_;
 };
 }

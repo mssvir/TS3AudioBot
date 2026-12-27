@@ -140,14 +140,18 @@ public:
         return capture_(launch,stop,deadline);
     }
 
-    [[nodiscard]] static bool register_with(NativeResourceResolver& resolver,
-        std::shared_ptr<const NativeYtdlTrustedLaunch> launch){
-        if(!launch)return false;
+    [[nodiscard]] static std::optional<NativeYtdlMetadataBackend> metadata_backend(
+        std::shared_ptr<const NativeYtdlTrustedLaunch> launch,NativeYtdlMetadataBackend::Thumbnail thumbnail={}){
+        if(!launch)return {};
         const auto executable=launch->program_.path();
-        NativeYtdlMetadataBackend backend(executable,[launch=std::move(launch)](const auto& invocation,auto stop,auto deadline){
+        return NativeYtdlMetadataBackend(executable,[launch=std::move(launch)](const auto& invocation,auto stop,auto deadline){
             return (*launch)(invocation,stop,deadline);
-        });
-        return backend.register_with(resolver);
+        },std::move(thumbnail));
+    }
+    [[nodiscard]] static bool register_with(NativeResourceResolver& resolver,
+        std::shared_ptr<const NativeYtdlTrustedLaunch> launch,NativeYtdlMetadataBackend::Thumbnail thumbnail={}){
+        auto backend=metadata_backend(std::move(launch),std::move(thumbnail));
+        return backend&&backend->register_with(resolver);
     }
 };
 }

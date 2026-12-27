@@ -15,6 +15,7 @@ public:
     using Fetch=std::function<NativeWebResponse(const NativeWebRequest&,
         const NativeWebWrapper::Resolve&,const std::atomic_bool*)>;
     static constexpr std::size_t max_bytes=4*1024*1024;
+    static constexpr std::size_t max_sealed_bytes=16*1024*1024;
     static constexpr auto max_wait=std::chrono::seconds{15};
     struct Prepared {
         FfmpegDescriptor input{};
@@ -111,29 +112,41 @@ public:
         if(response.status!=200)return {FfmpegDescriptor{},format_,E::status};
         if(response.body.size()>max_bytes)return {FfmpegDescriptor{},format_,E::too_large};
         if(!matches(response.content_type,response.body))return {FfmpegDescriptor{},format_,E::invalid};
+        return seal_payload(response.body,format_,stop,limit);
+    }
+
+    // Shared custody boundary for a caller-validated, bounded media response.
+    // No pathname can escape the worker; the decoder gets read-only stdin.
+    [[nodiscard]] static Prepared seal_payload(std::string_view bytes,FfmpegFileFormat format,
+        std::stop_token stop,Clock::time_point limit){
+        using E=NativeWebError;
+        if(stop.stop_requested())return {FfmpegDescriptor{},format,E::cancelled};
+        if(Clock::now()>=limit)return {FfmpegDescriptor{},format,E::timeout};
+        if(bytes.empty())return {FfmpegDescriptor{},format,E::invalid};
+        if(bytes.size()>max_sealed_bytes)return {FfmpegDescriptor{},format,E::too_large};
         // No named scratch file or cleanup path. Sealing precedes opening
         // a read-only file description for the process-session ABI.
         FfmpegDescriptor scratch(static_cast<int>(syscall(SYS_memfd_create,"mssv-remote-audio",
             MFD_CLOEXEC|MFD_ALLOW_SEALING)));
-        if(!scratch)return {FfmpegDescriptor{},format_,E::network};
+        if(!scratch)return {FfmpegDescriptor{},format,E::network};
         std::size_t offset=0;
-        while(offset<response.body.size()){
-            if(stop.stop_requested())return {FfmpegDescriptor{},format_,E::cancelled};
-            if(Clock::now()>=limit)return {FfmpegDescriptor{},format_,E::timeout};
-            const auto n=::write(scratch.get(),response.body.data()+offset,response.body.size()-offset);
+        while(offset<bytes.size()){
+            if(stop.stop_requested())return {FfmpegDescriptor{},format,E::cancelled};
+            if(Clock::now()>=limit)return {FfmpegDescriptor{},format,E::timeout};
+            const auto n=::write(scratch.get(),bytes.data()+offset,bytes.size()-offset);
             if(n<0&&errno==EINTR)continue;
-            if(n<=0)return {FfmpegDescriptor{},format_,E::network};
+            if(n<=0)return {FfmpegDescriptor{},format,E::network};
             offset+=static_cast<std::size_t>(n);
         }
         if(fcntl(scratch.get(),F_ADD_SEALS,F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)<0)
-            return {FfmpegDescriptor{},format_,E::network};
+            return {FfmpegDescriptor{},format,E::network};
         const auto proc="/proc/self/fd/"+std::to_string(scratch.get());
         FfmpegDescriptor input(::open(proc.c_str(),O_RDONLY|O_CLOEXEC));
         if(input&&input.get()<3)input=FfmpegDescriptor(fcntl(input.get(),F_DUPFD_CLOEXEC,3));
-        if(!input)return {FfmpegDescriptor{},format_,E::network};
-        if(stop.stop_requested())return {FfmpegDescriptor{},format_,E::cancelled};
-        if(Clock::now()>=limit)return {FfmpegDescriptor{},format_,E::timeout};
-        return {std::move(input),format_,E::none};
+        if(!input)return {FfmpegDescriptor{},format,E::network};
+        if(stop.stop_requested())return {FfmpegDescriptor{},format,E::cancelled};
+        if(Clock::now()>=limit)return {FfmpegDescriptor{},format,E::timeout};
+        return {std::move(input),format,E::none};
     }
 private:
     NativeRemoteMedia(std::string url,std::string host,std::string ip,FfmpegFileFormat format)
@@ -177,6 +190,7 @@ private:
                 (static_cast<unsigned char>(bytes[1])&0xe0)==0xe0));
         case FfmpegFileFormat::flac:return (mime=="audio/flac"||mime=="audio/x-flac")&&bytes.starts_with("fLaC");
         case FfmpegFileFormat::ogg:return (mime=="audio/ogg"||mime=="application/ogg")&&bytes.starts_with("OggS");
+        case FfmpegFileFormat::m4a:case FfmpegFileFormat::webm:return false; // YouTube-specific admission owns these.
         }
         return false;
     }
