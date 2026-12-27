@@ -173,11 +173,12 @@ bool seccomp_filter(){
 #endif
 }
 
-bool limits() noexcept {
+bool limits(bool writable_cookie) noexcept {
     // Per-process ceilings. The existing session owner supplies the wall
     // deadline and process-group cleanup; whole-tree cgroup budgets are separate.
     for(const auto& item:std::array<std::pair<int,rlim_t>,6>{{
-        {RLIMIT_CORE,0},{RLIMIT_FSIZE,0},{RLIMIT_NOFILE,64},{RLIMIT_AS,768ULL*1024*1024},{RLIMIT_CPU,20},{RLIMIT_NPROC,256}}}){
+        {RLIMIT_CORE,0},{RLIMIT_FSIZE,writable_cookie?static_cast<rlim_t>(cookie_scratch_limit):0},{RLIMIT_NOFILE,64},
+        {RLIMIT_AS,768ULL*1024*1024},{RLIMIT_CPU,20},{RLIMIT_NPROC,256}}}){
         rlimit old{};if(getrlimit(item.first,&old)!=0)return false;
         const auto cap=std::min(item.second,old.rlim_cur);rlimit value{cap,cap};
         if(setrlimit(item.first,&value)!=0)return false;
@@ -218,8 +219,56 @@ bool mount_private_proc() noexcept {
     return getpid()==1&&mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,nullptr)==0;
 }
 
-bool restrict_extractor(std::span<const Rule> rules){
-    return drop_privileges()&&landlock(rules)&&limits()&&seccomp_filter();
+std::optional<Rule> private_cookie_copy(Fd input){
+    if(getpid()!=1||!input)return {};
+    struct stat before{},after{};
+    if(fstat(input.get(),&before)!=0||!S_ISREG(before.st_mode)||before.st_uid!=geteuid()||before.st_nlink!=1||
+        ((before.st_mode&07777)!=0400&&(before.st_mode&07777)!=0600)||before.st_size<=0||
+        static_cast<std::uintmax_t>(before.st_size)>max_cookie_bytes)return {};
+    struct Secret {
+        std::vector<char> bytes;
+        ~Secret(){if(!bytes.empty())OPENSSL_cleanse(bytes.data(),bytes.size());}
+    } cookie{std::vector<char>(static_cast<std::size_t>(before.st_size))};
+    std::size_t offset=0;
+    while(offset<cookie.bytes.size()){
+        const auto n=read(input.get(),cookie.bytes.data()+offset,cookie.bytes.size()-offset);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return {};
+        offset+=static_cast<std::size_t>(n);
+    }
+    if(fstat(input.get(),&after)!=0||!native_pinned_detail::same(before,after))return {};
+    input.reset();
+    return private_cookie_jar({cookie.bytes.data(),cookie.bytes.size()});
+}
+
+std::optional<Rule> private_cookie_jar(std::string_view content){
+#ifdef LANDLOCK_ACCESS_FS_TRUNCATE
+    if(getpid()!=1||!youtube_cookie_jar(content))return {};
+    // This mount exists only in the private child mount namespace. No host
+    // cookie is writable or present in the extractor's admitted rule set.
+    struct stat mountpoint{};
+    if(lstat("/tmp",&mountpoint)!=0||!S_ISDIR(mountpoint.st_mode))return {};
+    const auto options="size=1m,nr_inodes=8,mode=0700,uid="+std::to_string(getuid())+",gid="+std::to_string(getgid());
+    if(mount("tmpfs","/tmp","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,options.c_str())!=0)return {};
+    Fd copy(open(cookie_scratch.data(),O_CREAT|O_EXCL|O_NOFOLLOW|O_WRONLY|O_CLOEXEC,0600));
+    if(!copy)return {};
+    std::size_t offset=0;
+    while(offset<content.size()){
+        const auto n=write(copy.get(),content.data()+offset,content.size()-offset);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return {};
+        offset+=static_cast<std::size_t>(n);
+    }
+    Fd rule(open(cookie_scratch.data(),O_PATH|O_CLOEXEC|O_NOFOLLOW));
+    if(!rule)return {};
+    return Rule{std::move(rule),read_file|LANDLOCK_ACCESS_FS_WRITE_FILE|LANDLOCK_ACCESS_FS_TRUNCATE};
+#else
+    (void)content;return {};
+#endif
+}
+
+bool restrict_extractor(std::span<const Rule> rules,bool writable_cookie){
+    return drop_privileges()&&landlock(rules)&&limits(writable_cookie)&&seccomp_filter();
 }
 
 bool close_extra_descriptors() noexcept {

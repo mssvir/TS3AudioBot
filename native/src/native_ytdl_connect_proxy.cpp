@@ -125,7 +125,8 @@ struct Tunnel {
 int child_result(int status) noexcept {
     if(!WIFEXITED(status))return ytdl_sandbox_failed;
     const auto code=WEXITSTATUS(status);
-    if(code==0||code==ytdl_sandbox_unavailable||code==ytdl_sandbox_denied||code==ytdl_sandbox_timeout)return code;
+    if(code==0||code==ytdl_sandbox_unavailable||code==ytdl_sandbox_denied||code==ytdl_sandbox_timeout||
+        code==ytdl_sandbox_credentials)return code;
     return ytdl_sandbox_failed;
 }
 }

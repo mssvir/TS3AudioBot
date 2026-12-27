@@ -1,6 +1,7 @@
 // Licensed under OSL-3.0. Trusted rootless sandbox entrypoint for yt-dlp.
 // It is launched as the leader of the existing quiet restricted session.
 #include "native_ytdl_sandbox_linux.h"
+#include "mssv/native_ytdl_trusted_launch.h"
 #include <csignal>
 #include <cstring>
 #include <poll.h>
@@ -13,7 +14,7 @@ using namespace mssv;
 using namespace mssv::ytdl_sandbox_detail;
 
 namespace {
-[[noreturn]] void extractor(const Plan& plan,std::span<const Rule> rules,std::uint16_t port){
+[[noreturn]] void extractor(const Plan& plan,std::vector<Rule>& rules,std::uint16_t port,Fd credential){
     try{
         auto command=extractor_command(plan,port);
         std::vector<char*> argv;argv.reserve(command.size()+1);
@@ -28,14 +29,20 @@ namespace {
         // PID 1's exit kills all remaining processes in this private PID
         // namespace. No host network socket, control fd or runtime-rule fd
         // survives exec. A confinement setup error is never a fallback.
-        if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||!mount_private_proc()||!restrict_extractor(rules)||!close_extra_descriptors())
+        if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||!mount_private_proc())_exit(ytdl_sandbox_unavailable);
+        if(!plan.cookie_file.empty()){
+            auto cookie=private_cookie_copy(std::move(credential));
+            if(!cookie)_exit(ytdl_sandbox_credentials);
+            rules.push_back(std::move(*cookie));
+        }
+        if(!restrict_extractor(rules,!plan.cookie_file.empty())||!close_extra_descriptors())
             _exit(ytdl_sandbox_unavailable);
         execve(command.front().c_str(),argv.data(),envp.data());
     }catch(...){}
     _exit(ytdl_sandbox_unavailable);
 }
 
-[[noreturn]] void bootstrap(const Plan& plan,std::span<const Rule> rules,Fd channel,pid_t broker){
+[[noreturn]] void bootstrap(const Plan& plan,std::vector<Rule>& rules,Fd channel,pid_t broker,Fd credential){
     if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||getppid()!=broker||!isolate_namespaces())
         _exit(ytdl_sandbox_unavailable);
     if(prctl(PR_SET_PDEATHSIG,SIGKILL,0L,0L,0L)!=0||getppid()!=broker)_exit(ytdl_sandbox_unavailable);
@@ -46,12 +53,13 @@ namespace {
     // the new PID namespace. It inherits the fresh network/user namespaces.
     const auto init=fork();
     if(init<0)_exit(ytdl_sandbox_unavailable);
-    if(init==0)extractor(plan,rules,port);
+    if(init==0)extractor(plan,rules,port,std::move(credential));
+    credential.reset();
     int status=0;pid_t done;
     do {done=waitpid(init,&status,0);}while(done<0&&errno==EINTR);
     if(done!=init||!WIFEXITED(status))_exit(ytdl_sandbox_failed);
     const auto code=WEXITSTATUS(status);
-    _exit(code==0||code==ytdl_sandbox_unavailable?code:ytdl_sandbox_failed);
+    _exit(code==0||code==ytdl_sandbox_unavailable||code==ytdl_sandbox_credentials?code:ytdl_sandbox_failed);
 }
 
 void stop_bootstrap(pid_t child) noexcept {
@@ -82,13 +90,18 @@ int main(int argc,char** argv){
         }
         auto plan=parse_plan(args);if(!plan)return ytdl_sandbox_denied;
         auto rules=runtime_rules(*plan);if(!rules)return ytdl_sandbox_denied;
+        Fd credential;
+        if(!plan->cookie_file.empty()){
+            credential=ytdl_trust_detail::open_cookie_source(plan->cookie_file);
+            if(!credential)return ytdl_sandbox_credentials;
+        }
         int pair[2]{};
         if(socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)!=0)return ytdl_sandbox_unavailable;
         Fd parent(pair[0]),child_end(pair[1]);
         const auto broker=getpid();const auto deadline=Clock::now()+std::chrono::seconds{20};
         const auto child=fork();if(child<0)return ytdl_sandbox_unavailable;
-        if(child==0){parent.reset();bootstrap(*plan,*rules,std::move(child_end),broker);}
-        child_end.reset();rules.reset();
+        if(child==0){parent.reset();bootstrap(*plan,*rules,std::move(child_end),broker,std::move(credential));}
+        child_end.reset();rules.reset();credential.reset();
         auto listener=receive_listener(parent.get(),deadline);parent.reset();
         int result=ytdl_sandbox_unavailable;
         if(listener)result=serve_connect_proxy(listener.get(),plan->pins,child,deadline);

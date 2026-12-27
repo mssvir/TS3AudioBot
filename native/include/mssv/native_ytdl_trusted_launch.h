@@ -44,6 +44,18 @@ inline bool immutable_listing_directory(std::string_view path){
     return fd&&fstat(fd.get(),&status)==0&&immutable_directory(status);
 }
 
+inline audio::FfmpegDescriptor open_cookie_source(std::string_view path){
+    using namespace ytdl_sandbox_detail;
+    if(geteuid()==0||!cookie_source_path(path)||!immutable_parents(path))return {};
+    const std::string name(path);
+    audio::FfmpegDescriptor fd(open(name.c_str(),O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK));
+    struct stat status{};
+    if(!fd||fstat(fd.get(),&status)!=0||!S_ISREG(status.st_mode)||status.st_uid!=geteuid()||status.st_nlink!=1||
+        ((status.st_mode&07777)!=0400&&(status.st_mode&07777)!=0600)||status.st_size<=0||
+        static_cast<std::uintmax_t>(status.st_size)>max_cookie_bytes)return {};
+    return fd;
+}
+
 inline bool regular_unprivileged(const struct stat& st)noexcept{
     return native_pinned_detail::admitted(st,true)&&!(st.st_mode&(S_ISUID|S_ISGID));
 }
@@ -119,6 +131,7 @@ public:
             !runtime_exec_path(program.path)||!runtime_exec_path(helper.path)||
             !helper.path.ends_with("/mssv_native_ytdl_sandbox")||helper.path==program.path||
             !admitted_pins(profile.pins))return {};
+        if(!profile.cookie_file.empty()&&!ytdl_trust_detail::open_cookie_source(profile.cookie_file))return {};
         auto sandbox=File::open(helper,true);if(!sandbox)return {};
         auto pinned=File::open(program,!interpreter);
         if(!pinned)return {};

@@ -17,6 +17,7 @@ using namespace std::chrono_literals;
 namespace {
 constexpr std::string_view synthetic_ip="93.184.216.34"; // assigned only inside an isolated test namespace
 constexpr std::string_view target="CONNECT www.youtube.com:443 HTTP/1.1\r\nHost: www.youtube.com:443\r\n\r\n";
+constexpr std::string_view synthetic_cookie="# Netscape HTTP Cookie File\n#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t4102444800\tfixture\tsynthetic\n";
 
 void policy(){
     std::array<NativeYtdlEgressPin,1> pins{{{"www.youtube.com",std::string(synthetic_ip)}}};
@@ -47,6 +48,17 @@ void policy(){
         std::ranges::find(command,"--no-remote-components")!=command.end()&&
         std::ranges::find(command,"--no-cookies")!=command.end()&&command.back()==inv->arguments.back());
     profile.node_runtime="/opt/mssv-ytdl/node:evil";assert(!parse_plan(make_plan(profile,*inv,{})));
+    assert(youtube_cookie_jar(synthetic_cookie));
+    assert(!youtube_cookie_jar("# Netscape HTTP Cookie File\n.example.test\tTRUE\t/\tTRUE\t0\tfixture\tsynthetic\n"));
+    assert(!youtube_cookie_jar("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tfixture\n"));
+    assert(!youtube_cookie_jar("# Netscape HTTP Cookie File\n.youtube.com\tFALSE\t/\tTRUE\t0\tfixture\tsynthetic\n"));
+    assert(!cookie_source_path("/home/user/cookies.txt")&&!cookie_source_path("/var/lib/mssv-ytdl/../cookies.txt"));
+    profile.node_runtime.clear();profile.cookie_file="/var/lib/mssv-ytdl/fixture.txt";
+    auto authenticated=parse_plan(make_plan(profile,*inv,{}));assert(authenticated);
+    command=extractor_command(*authenticated,12345);
+    const auto cookies=std::ranges::find(command,"--cookies");
+    assert(cookies!=command.end()&&cookies+1!=command.end()&&*(cookies+1)==cookie_scratch&&
+        std::ranges::find(command,profile.cookie_file)==command.end()&&std::ranges::find(command,"--no-cookies-from-browser")!=command.end());
 }
 
 void timeouts(int fd){
@@ -101,9 +113,17 @@ void denied_capabilities(){
     assert(setsid()==-1&&errno==EPERM);
 }
 
-void extractor_test(std::uint16_t port,std::span<const Rule> rules){
-    assert(mount_private_proc()&&restrict_extractor(rules)&&close_extra_descriptors());
+void extractor_test(std::uint16_t port,std::vector<Rule>& rules){
+    assert(mount_private_proc());
+    auto cookie=private_cookie_jar(synthetic_cookie);assert(cookie);
+    rules.push_back(std::move(*cookie));
+    assert(restrict_extractor(rules,true)&&close_extra_descriptors());
     denied_capabilities();
+    Fd copy(open(cookie_scratch.data(),O_RDWR|O_CLOEXEC));assert(copy);
+    std::string cookie_bytes(synthetic_cookie.size(),'\0');
+    assert(read(copy.get(),cookie_bytes.data(),cookie_bytes.size())==static_cast<ssize_t>(cookie_bytes.size())&&cookie_bytes==synthetic_cookie);
+    assert(ftruncate(copy.get(),0)==0&&write(copy.get(),"fixture",7)==7);copy.reset();
+    Fd other(open("/tmp/unapproved",O_CREAT|O_WRONLY|O_CLOEXEC,0600));assert(!other&&errno==EACCES);
     // Both namespaces and irreversible restrictions are inherited by fork.
     const auto descendant=fork();assert(descendant>=0);
     if(!descendant){denied_capabilities();_exit(0);}
@@ -121,7 +141,7 @@ void extractor_test(std::uint16_t port,std::span<const Rule> rules){
     write_all(client.get(),"ping");assert(read_exact(client.get(),4)=="pong");
 }
 
-void isolated_fixture(std::span<const Rule> rules){
+void isolated_fixture(std::vector<Rule>& rules){
     auto origin=local_origin();
     const auto source=fork();assert(source>=0);
     if(!source){

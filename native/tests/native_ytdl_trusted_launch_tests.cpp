@@ -25,6 +25,7 @@ int main(){
         !immutable_parents("/tmp/fixture")&&!immutable_parents("/proc/self/exe"));
     assert(immutable_listing_directory("/usr/lib")&&!immutable_listing_directory("/usr/bin/true")&&
         !immutable_listing_directory("/tmp"));
+    assert(!open_cookie_source("/etc/passwd")&&!open_cookie_source("/var/lib/mssv-ytdl/../cookies.txt"));
     struct stat mode{};mode.st_uid=0;mode.st_mode=S_IFDIR|0755;
     assert(immutable_directory(mode));mode.st_mode|=S_IWGRP;assert(!immutable_directory(mode));
     mode.st_mode=S_IFREG|0755;mode.st_size=1;assert(regular_unprivileged(mode));

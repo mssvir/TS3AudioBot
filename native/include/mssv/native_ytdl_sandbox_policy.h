@@ -2,11 +2,13 @@
 #pragma once
 #include "mssv/native_https_pin.h"
 #include "mssv/native_ytdl_backend.h"
+#include <array>
+#include <charconv>
 #include <map>
 
 namespace mssv {
 inline constexpr int ytdl_sandbox_unavailable=120,ytdl_sandbox_denied=121,
-    ytdl_sandbox_timeout=122,ytdl_sandbox_failed=123;
+    ytdl_sandbox_timeout=122,ytdl_sandbox_failed=123,ytdl_sandbox_credentials=124;
 
 struct NativeYtdlEgressPin {std::string host,ipv4;};
 struct NativeYtdlSandboxProfile {
@@ -14,6 +16,7 @@ struct NativeYtdlSandboxProfile {
     std::vector<std::string> read_paths;
     std::vector<std::string> executable_dependencies;
     std::string node_runtime; // explicit pinned Node binary, empty by default
+    std::string cookie_file; // explicit owner-private Netscape jar, empty by default
 };
 
 namespace ytdl_sandbox_detail {
@@ -64,10 +67,52 @@ inline bool node_runtime_path(std::string_view path) noexcept {
 inline bool readable_device(std::string_view path) noexcept {
     return path=="/dev/null"||path=="/dev/urandom";
 }
+inline constexpr std::string_view cookie_directory="/var/lib/mssv-ytdl/";
+inline constexpr std::string_view cookie_scratch="/tmp/mssv-ytdl-cookie.txt";
+inline constexpr std::size_t max_cookie_bytes=256*1024,cookie_scratch_limit=512*1024;
+inline bool cookie_source_path(std::string_view path) noexcept {
+    if(!normalized_path(path)||!path.starts_with(cookie_directory))return false;
+    path.remove_prefix(cookie_directory.size());
+    return path.size()>4&&path.size()<=128&&path.ends_with(".txt")&&
+        std::ranges::all_of(path,[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||
+            (c>='0'&&c<='9')||c=='-'||c=='_'||c=='.';});
+}
+inline bool youtube_cookie_jar(std::string_view content) noexcept {
+    if(content.empty()||content.size()>max_cookie_bytes)return false;
+    std::size_t rows=0;bool header=false;
+    while(!content.empty()){
+        const auto newline=content.find('\n');auto line=content.substr(0,newline);
+        content=newline==content.npos?std::string_view{}:content.substr(newline+1);
+        if(line.ends_with('\r'))line.remove_suffix(1);
+        if(line.size()>16384||!std::ranges::all_of(line,[](unsigned char c){return c=='\t'||(c>=32&&c<127);}))return false;
+        if(!header){
+            if(line!="# Netscape HTTP Cookie File"&&line!="# HTTP Cookie File")return false;
+            header=true;continue;
+        }
+        if(line.empty()||(line.starts_with('#')&&!line.starts_with("#HttpOnly_")))continue;
+        if(++rows>1024)return false;
+        if(line.starts_with("#HttpOnly_"))line.remove_prefix(10);
+        std::array<std::string_view,7> fields{};
+        for(std::size_t i=0;i<fields.size();++i){
+            const auto tab=line.find('\t');
+            if((i+1==fields.size())!=(tab==line.npos))return false;
+            fields[i]=line.substr(0,tab);
+            if(tab!=line.npos)line.remove_prefix(tab+1);
+        }
+        auto host=fields[0];const bool subdomains=host.starts_with('.');if(subdomains)host.remove_prefix(1);
+        if(!native_https_dns_host(host)||(host!="youtube.com"&&!host.ends_with(".youtube.com"))||
+            fields[1]!=(subdomains?"TRUE":"FALSE")||!fields[2].starts_with('/')||
+            (fields[3]!="TRUE"&&fields[3]!="FALSE")||fields[5].empty())return false;
+        std::uint64_t expiry=0;const auto value=fields[4];
+        const auto parsed=std::from_chars(value.data(),value.data()+value.size(),expiry);
+        if(value.empty()||parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size())return false;
+    }
+    return header&&rows>0;
+}
 
 struct Plan {
     Pins pins;
-    std::string program,interpreter,node_runtime;
+    std::string program,interpreter,node_runtime,cookie_file;
     std::vector<std::string> reads,execs,arguments;
 };
 
@@ -107,6 +152,10 @@ inline std::optional<Plan> parse_plan(std::span<const std::string> args){
             auto path=option.substr(7);
             if(!out.node_runtime.empty()||!node_runtime_path(path))return {};
             out.node_runtime=path;
+        }else if(option.starts_with("--cookie=")){
+            auto path=option.substr(9);
+            if(!out.cookie_file.empty()||!cookie_source_path(path))return {};
+            out.cookie_file=path;
         }else return {};
     }
     if(i==args.size()||out.program.empty()||out.program==out.interpreter)return {};
@@ -124,6 +173,7 @@ inline std::vector<std::string> make_plan(const NativeYtdlSandboxProfile& profil
     std::vector<std::string> args{"--mssv-ytdl-sandbox-v1","--program="+invocation.executable};
     if(!interpreter.empty())args.push_back("--python="+std::string(interpreter));
     if(!profile.node_runtime.empty())args.push_back("--node="+profile.node_runtime);
+    if(!profile.cookie_file.empty())args.push_back("--cookie="+profile.cookie_file);
     for(const auto& pin:profile.pins)args.push_back("--pin="+pin.host+"="+pin.ipv4);
     for(const auto& path:profile.read_paths)args.push_back("--read="+path);
     for(const auto& path:profile.executable_dependencies)args.push_back("--execute="+path);
@@ -132,14 +182,15 @@ inline std::vector<std::string> make_plan(const NativeYtdlSandboxProfile& profil
 }
 
 // Only the trusted, parsed owner plan can add the one runtime selection.
-// The original metadata argv remains exact, including disabled remote EJS,
-// cookies, plugins, updates and default JavaScript runtime discovery.
+// The original metadata argv remains exact. The owner plan may enable only
+// its pinned runtime and the sandbox's private ephemeral cookie-copy path.
 inline std::vector<std::string> extractor_command(const Plan& plan,std::uint16_t port){
     const auto& executable=plan.interpreter.empty()?plan.program:plan.interpreter;
     std::vector<std::string> command{executable};
     if(!plan.interpreter.empty())command.insert(command.end(),{"-I","-B",plan.program});
     command.insert(command.end(),plan.arguments.begin(),plan.arguments.end()-2);
     if(!plan.node_runtime.empty())command.insert(command.end(),{"--js-runtimes","node:"+plan.node_runtime});
+    if(!plan.cookie_file.empty())command.insert(command.end(),{"--cookies",std::string(cookie_scratch)});
     command.insert(command.end(),{"--proxy","http://127.0.0.1:"+std::to_string(port),"--",plan.arguments.back()});
     return command;
 }

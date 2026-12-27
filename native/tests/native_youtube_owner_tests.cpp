@@ -32,6 +32,12 @@ int main(){
     node.replace(exe,std::string_view("\"executables\":[]").size(),R"("executables":["/opt/mssv-ytdl/node"])");
     auto runtime=NativeYoutubeOwnerPlan::parse(node);assert(runtime&&runtime->sandbox.node_runtime=="/opt/mssv-ytdl/node");
     assert(!NativeYoutubeDaemonOwner::load(node)); // artificial pins, no install or launch
+    auto v3=change("\"version\":1","\"version\":3,\"node_runtime\":null,\"cookie_file\":\"/var/lib/mssv-ytdl/fixture.txt\"");
+    auto credentials=NativeYoutubeOwnerPlan::parse(v3);
+    assert(credentials&&credentials->sandbox.node_runtime.empty()&&credentials->sandbox.cookie_file=="/var/lib/mssv-ytdl/fixture.txt");
+    assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":3,\"node_runtime\":null,\"cookie_file\":\"/home/user/cookies.txt\"")));
+    assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":3,\"node_runtime\":null,\"cookie_file\":\"/var/lib/mssv-ytdl/../cookies.txt\"")));
+    assert(!NativeYoutubeDaemonOwner::load(v3)); // no real credentials or pinned artifacts used
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":1,\"version\":1")));
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":1,\"cookies\":\"secret\"")));
     assert(!NativeYoutubeOwnerPlan::parse(change("93.184.216.34","127.0.0.1")));

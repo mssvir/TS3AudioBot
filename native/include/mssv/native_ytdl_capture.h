@@ -97,6 +97,7 @@ public:
                 if(value==ytdl_sandbox_unavailable)return fail(S::unavailable);
                 if(value==ytdl_sandbox_denied)return fail(S::denied);
                 if(value==ytdl_sandbox_timeout)return fail(S::timeout);
+                if(value==ytdl_sandbox_credentials)return fail(S::denied);
             }
             return fail(S::failed);
         }

@@ -22,7 +22,7 @@ struct NativeYoutubeOwnerPlan {
         const auto* unsigned_version=std::get_if<std::uint64_t>(&version->value);
         const auto* signed_version=std::get_if<std::int64_t>(&version->value);
         const auto schema=unsigned_version?*unsigned_version:signed_version&&*signed_version>=0?static_cast<std::uint64_t>(*signed_version):0;
-        if((schema!=1&&schema!=2)||root->size()!=(schema==1?9u:10u))return {};
+        if(schema<1||schema>3||root->size()!=8+schema)return {};
         NativeYoutubeOwnerPlan out;
         if(!file(document->member("helper"),out.helper)||!file(document->member("program"),out.program))return {};
         const auto* python=document->member("python");if(!python)return {};
@@ -39,7 +39,7 @@ struct NativeYoutubeOwnerPlan {
         for(const auto& row:*deps){NativeYtdlFilePin dependency;if(!file(&row,dependency))return {};out.dependencies.push_back(std::move(dependency));}
         for(const auto& row:*reads){auto path=text(&row);if(!path||!ytdl_sandbox_detail::runtime_read_path(*path))return {};out.sandbox.read_paths.push_back(*path);}
         for(const auto& row:*execs){auto path=text(&row);if(!path||!ytdl_sandbox_detail::runtime_exec_path(*path))return {};out.sandbox.executable_dependencies.push_back(*path);}
-        if(schema==2){
+        if(schema>=2){
             const auto* node=document->member("node_runtime");if(!node)return {};
             if(!std::holds_alternative<std::nullptr_t>(node->value)){
                 auto path=text(node);
@@ -47,6 +47,13 @@ struct NativeYoutubeOwnerPlan {
                     std::ranges::find(out.sandbox.executable_dependencies,*path)==out.sandbox.executable_dependencies.end()||
                     !std::ranges::any_of(out.dependencies,[&](const auto& file){return file.path==*path;}))return {};
                 out.sandbox.node_runtime=*path;
+            }
+        }
+        if(schema==3){
+            const auto* cookie=document->member("cookie_file");if(!cookie)return {};
+            if(!std::holds_alternative<std::nullptr_t>(cookie->value)){
+                auto path=text(cookie);if(!path||!ytdl_sandbox_detail::cookie_source_path(*path))return {};
+                out.sandbox.cookie_file=*path;
             }
         }
         for(const auto& row:*endpoints){NativeYtdlEgressPin pin;if(!endpoint(row,pin))return {};out.sandbox.pins.push_back(std::move(pin));}
