@@ -919,7 +919,7 @@ int main(int argc,char** argv)
         std::puts("Alternatively use 'icy HTTPS_MP3_URL HOST IPV4' for pinned live ICY with at most three connection attempts.");
         std::puts("Or 'hls HTTPS_M3U8_URL HOST IPV4' for finite unencrypted MPEG-TS HLS (4 MiB total, no redirects).");
         std::puts("Or 'youtube VIDEO_ID' with --youtube-profile-fd FD for a pinned, kernel-sandboxed finite YouTube source.");
-        std::puts("Or 'commands-youtube CONTROLLER_UID' with --youtube-profile-fd and --media-dir-fd for private !yt ID / !play or !add YouTube HTTPS links.");
+        std::puts("Or 'commands-youtube CONTROLLER_UID' with --youtube-profile-fd and --media-dir-fd for private !yt ID / !play or !add links / !search from youtube QUERY.");
 #else
         std::puts("Pinned remote media startup profiles are disabled in this build.");
 #endif

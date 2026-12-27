@@ -10,7 +10,7 @@
 namespace mssv::ts {
 using YoutubeResolverJobs=NativeResolverJobs<1,8>;
 struct LocalPlaybackRequest {
-    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek,volume,invalid_volume};
+    enum class Action {play,add,stop,invalid_file,list_play,list_queue,list_edit,invalid_list,pause,resume,next,previous,seek,invalid_seek,volume,invalid_volume,youtube_search,invalid_search};
     struct Selection {LocalPlaylistJobs::Operation operation;std::size_t index=0;};
     std::uint16_t client;
     Action action;
@@ -20,6 +20,7 @@ struct LocalPlaybackRequest {
     std::optional<int> volume{};
     bool relative_volume=false;
     std::optional<ResourceText> youtube{};
+    std::optional<ResourceText> query{};
 };
 
 // The caller passes only authenticated application messages. This checks
@@ -34,11 +35,23 @@ struct LocalPlaybackRequest {
     const auto uid_size=unescape_command_value(*text->invoker_uid,uid);
     if(uid_size!=uid.size()||std::string_view(uid.data(),uid.size())!=controller)return {};
     constexpr std::string_view play="!play ";
-    std::array<char,16+64+1+audio::LocalMediaFile::max_path> command{};
+    std::array<char,64+4*256> command{};
     const auto size=unescape_command_value(text->message,command);
     if(!size)return {};
     const std::string_view value(command.data(),*size);
     using Action=LocalPlaybackRequest::Action;
+    constexpr std::string_view search_prefix="!search from youtube";
+    if(value==search_prefix||value.starts_with("!search from youtube ")){
+        LocalPlaybackRequest request{text->invoker_id,Action::invalid_search,{}};
+        if(value.size()>search_prefix.size()+1){
+            auto query=native_utf8_to_utf16(value.substr(search_prefix.size()+1));
+            if(query&&!query->empty()&&query->size()<=256&&std::ranges::all_of(*query,[](char16_t ch){return ch>=32&&ch!=127;})&&
+                std::ranges::any_of(*query,[](char16_t ch){return ch>32;})){
+                request.action=Action::youtube_search;request.query=std::move(query);
+            }
+        }
+        return request;
+    }
     if(value=="!stop")return LocalPlaybackRequest{text->invoker_id,Action::stop,{}};
     if(value=="!pause")return LocalPlaybackRequest{text->invoker_id,Action::pause,{}};
     if(value=="!next")return LocalPlaybackRequest{text->invoker_id,Action::next,{}};
@@ -189,6 +202,41 @@ struct LocalPlaybackRequest {
         LocalPlaybackRequest::Selection{std::move(operation),index}};
 }
 
+// Small, unfragmented private TeamSpeak reply. Canonical IDs are the only
+// links/identifiers published; title snippets are optional display text.
+[[nodiscard]] inline std::string format_youtube_search_results(std::span<const NativeAudioResource> rows){
+    constexpr std::size_t escaped_cap=350;
+    std::string text="YouTube results:";
+    std::array<const NativeAudioResource*,10> selected{};
+    std::size_t count=0;
+    for(const auto& item:rows){
+        if(count==selected.size())break;
+        if(item.audio_type!=u"youtube"||!provider_detail::video_id(item.resource_id))continue;
+        selected[count++]=&item;
+    }
+    if(!count)return "No YouTube results.";
+    // Reserve room for every canonical ID (11 bytes) and its escaped newline.
+    auto remaining=escaped_cap-*command_detail::escaped_size(text)-13*count;
+    for(std::size_t i=0;i<count;++i){
+        const auto& item=*selected[i];
+        auto id=native_utf16_to_utf8(item.resource_id);if(!id)continue;
+        std::string row="\n"+*id;
+        if(item.title&&!item.title->empty()&&std::ranges::all_of(*item.title,[](char16_t c){
+            return c>=32&&c!=127&&c!=u'['&&c!=u']'&&c!=u'\\'&&c!=u'?'&&c!=u'&'&&c!=u'=';
+        })&&item.title->find(u"://")==ResourceText::npos){
+            auto title=native_utf16_to_utf8(*item.title);
+            if(title&&!title->empty()){
+                auto limit=std::min<std::size_t>(24,title->size());
+                while(limit<title->size()&&(static_cast<unsigned char>((*title)[limit])&0xc0)==0x80)--limit;
+                auto extra=" "+title->substr(0,limit);auto escaped=command_detail::escaped_size(extra);
+                if(escaped&&*escaped<=remaining){row+=extra;remaining-=*escaped;}
+            }
+        }
+        text+=row;
+    }
+    return text;
+}
+
 template<class Lifecycle>
 class NativeLocalPlaybackCommands {
 public:
@@ -220,12 +268,23 @@ public:
         if(youtube_load_&&result.route==playlist_route()&&result.token==youtube_load_->token&&!youtube_load_->result){
             youtube_load_->deadline=Time::clock::now()+std::chrono::seconds{15};
             youtube_load_->result.emplace(std::move(result));
+        }else if(youtube_search_&&result.route==playlist_route()&&result.token==youtube_search_->token&&!youtube_search_->result){
+            youtube_search_->deadline=Time::clock::now()+std::chrono::seconds{8};
+            youtube_search_->result.emplace(std::move(result));
         }
     }
     void cancel_youtube() noexcept {
+        cancel_youtube_load();cancel_youtube_search();
+    }
+    void cancel_youtube_load() noexcept {
         if(!youtube_load_)return;
         if(!youtube_load_->result)(void)youtube_->cancel(youtube_load_->token,playlist_route());
         youtube_load_.reset();
+    }
+    void cancel_youtube_search() noexcept {
+        if(!youtube_search_)return;
+        if(!youtube_search_->result)(void)youtube_->cancel(youtube_search_->token,playlist_route());
+        youtube_search_.reset();
     }
 
     void observe(const ConnectionPollItem& item,Type lane,std::uint16_t self,
@@ -235,7 +294,7 @@ public:
             item.plan.phase!=ReconnectPhase::connected)return;
         command_detail::skip_spaces(wire);
         const auto kind=notification_kind(wire.substr(0,wire.find(' ')));
-        if(intent_||launch_||replies_[0]||!grants_.empty()||load_||youtube_load_||deletion_){
+        if(intent_||launch_||replies_[0]||!grants_.empty()||load_||youtube_load_||youtube_search_||deletion_){
             if(client_event_detail::kind(kind))invalidate_clients(wire);
             if(message.response&&message.response->kind==ResponseInput::completed&&message.response->request){
                 const auto& result=*message.response;
@@ -265,7 +324,7 @@ public:
                 intent_.emplace(Intent{request->action,std::move(request->file),std::move(request->playlist),
                     {{item.handle,item.plan.epoch,item.plan.transport->attempt,request->client},
                     Time::clock::now()+std::chrono::seconds{15},{},false},attachment,request->offset_ms,
-                    request->volume,request->relative_volume,std::move(request->youtube)});
+                    request->volume,request->relative_volume,std::move(request->youtube),std::move(request->query)});
             }
         }catch(...){intent_.reset();}
     }
@@ -284,6 +343,7 @@ public:
             else if(!request_proof(proof,item,now,intent_token))intent_.reset();
         }
         if(!service_playlist(item,now))return false;
+        service_youtube_search(now);
         if(!service_playback(*owner,item,now))return false;
         if(!service_queue(*owner,item,now))return false;
         service_replies(item,now);
@@ -320,6 +380,7 @@ private:
         std::optional<int> volume{};
         bool relative_volume=false;
         std::optional<ResourceText> youtube{};
+        std::optional<ResourceText> query{};
     };
     struct Seek {
         NativePlayManager::Ticket ticket;
@@ -331,6 +392,12 @@ private:
     struct YoutubeLoad {
         std::uint64_t token;
         NativePlayManager::Ticket ticket;
+        Session session;
+        Time deadline;
+        std::optional<YoutubeResolverJobs::Result> result{};
+    };
+    struct YoutubeSearch {
+        std::uint64_t token;
         Session session;
         Time deadline;
         std::optional<YoutubeResolverJobs::Result> result{};
@@ -363,6 +430,7 @@ private:
         std::string_view text;
         std::uint64_t deletion_token=0;
         std::optional<unsigned> volume{};
+        std::string owned{};
     };
     // One session grant per playlist index, retained until the queue is
     // cleared. Previous never manufactures authority for a played item.
@@ -424,7 +492,8 @@ private:
             if(!load_->result)(void)playlists_->cancel(load_->token,playlist_route());
         }
         if(launch_&&invalidated(launch_->session.client))launch_->valid=false;
-        if(youtube_load_&&invalidated(youtube_load_->session.client))cancel_youtube();
+        if(youtube_load_&&invalidated(youtube_load_->session.client))cancel_youtube_load();
+        if(youtube_search_&&invalidated(youtube_search_->session.client))cancel_youtube_search();
         if(seek_&&invalidated(seek_->session.client))seek_->valid=false;
         for(auto& grant:grants_)if(grant.valid&&invalidated(grant.session.client))grant.valid=false;
         if(replies_[1]&&invalidated(replies_[1]->proof.session.client))replies_[1].reset();
@@ -493,6 +562,29 @@ private:
         }
     }
 
+    void enqueue_owned_reply(const Session& session,Time now,std::string text){
+        if(!current(session,now))return;
+        for(auto& slot:replies_)if(!slot){
+            slot.emplace(Reply{{session,now+std::chrono::seconds{8},{},false},{},0,{},std::move(text)});
+            return;
+        }
+    }
+
+    void service_youtube_search(Time now){
+        if(!youtube_search_)return;
+        auto& pending=*youtube_search_;
+        if(!current(pending.session,now)){cancel_youtube_search();return;}
+        if(now>=pending.deadline){
+            enqueue_reply(pending.session,now,"YouTube search timed out.");cancel_youtube_search();return;
+        }
+        if(!pending.result)return;
+        if(std::ranges::all_of(replies_,[](const auto& reply){return reply.has_value();}))return;
+        if(pending.result->ok()&&pending.result->search)
+            enqueue_owned_reply(pending.session,now,format_youtube_search_results(*pending.result->search));
+        else enqueue_reply(pending.session,now,"YouTube search failed.");
+        youtube_search_.reset();
+    }
+
     void pop_reply() noexcept
     {
         replies_[0]=std::move(replies_[1]);
@@ -511,7 +603,7 @@ private:
             return;
         }
         std::string prompt;
-        auto text=reply.text;
+        auto text=reply.owned.empty()?reply.text:std::string_view(reply.owned);
         if(reply.deletion_token){
             prompt="Confirm permanent playlist deletion: !list delete "+deletion_->id+
                 " confirm "+std::to_string(deletion_->token);
@@ -544,12 +636,12 @@ private:
 
     void clear_queue() noexcept
     {
-        cancel_youtube();advance_.reset();seek_.reset();grants_.clear();queue_.clear();
+        cancel_youtube_load();advance_.reset();seek_.reset();grants_.clear();queue_.clear();
     }
 
     [[nodiscard]] bool select_after_failure()
     {
-        cancel_youtube();advance_.reset();seek_.reset();
+        cancel_youtube_load();advance_.reset();seek_.reset();
         if(selected_grant()&&static_cast<std::size_t>(queue_.index())+1<grants_.size()){
             const NativeInvokerData actor{catalog::Uid{controller_}};
             if(play_.move(actor,PlaylistMove::next,false)==NativePlayManager::Outcome::accepted)return true;
@@ -769,7 +861,7 @@ private:
             const bool loading=load_&&!load_->editing;
             const bool playing=play_.playing()||launch_||!grants_.empty()||loading||youtube_load_.has_value();
             if(loading)cancel_playlist();
-            cancel_youtube();
+            cancel_youtube_load();
             if(!playback_.stop(now))return false;
             finish_launch(now,"Playback cancelled.");
             clear_queue();
@@ -779,6 +871,16 @@ private:
         if(intent.action==Action::pause||intent.action==Action::resume){control_pause(intent,now);return true;}
         if(intent.action==Action::invalid_volume){enqueue_reply(session,now,"Choose a whole volume level or +/- change from 0 to 100.");return true;}
         if(intent.action==Action::volume){control_volume(intent,now);return true;}
+        if(intent.action==Action::invalid_search){enqueue_reply(session,now,"Use !search from youtube QUERY.");return true;}
+        if(intent.action==Action::youtube_search){
+            if(!youtube_||!youtube_admit_||!intent.query){enqueue_reply(session,now,"YouTube search is not configured.");return true;}
+            if(youtube_search_){enqueue_reply(session,now,"A YouTube search is already pending.");return true;}
+            YoutubeResolverJobs::Request job;job.route=playlist_route();job.kind=YoutubeResolverJobs::Kind::search;
+            job.type=u"youtube";job.link=std::move(*intent.query);job.admit=youtube_admit_;job.deadline=now+std::chrono::seconds{20};
+            const auto deadline=job.deadline;auto token=youtube_->submit(std::move(job));
+            if(!token){enqueue_reply(session,now,"YouTube resolver is busy or unavailable.");return true;}
+            youtube_search_=YoutubeSearch{*token,session,deadline};return true;
+        }
         if(load_){enqueue_reply(session,now,"A playlist request is pending.");return true;}
         if(intent.action==Action::invalid_seek){
             enqueue_reply(session,now,"Choose a seek position from 0 to 600 whole seconds.");return true;
@@ -841,7 +943,7 @@ private:
             !current(youtube_load_->session,now)||now>=youtube_load_->deadline)){
             const bool was_current=request&&request->ticket==youtube_load_->ticket;
             if(was_current&&now>=youtube_load_->deadline)enqueue_reply(youtube_load_->session,now,"YouTube resolution timed out.");
-            cancel_youtube();
+            cancel_youtube_load();
             if(was_current)return select_after_failure();
         }
         if(!request||!owner.media_can_start(now)||(intent_&&intent_->action==Action::stop))return true;
@@ -849,7 +951,7 @@ private:
         if(!grant){clear_queue();return playback_.stop(now);}
         if(youtube_load_){
             if(!grant->valid||grant->session!=youtube_load_->session){
-                cancel_youtube();return select_after_failure();
+                cancel_youtube_load();return select_after_failure();
             }
             if(!youtube_load_->result)return true;
             // A resolved media descriptor may be held briefly while a fresh
@@ -928,6 +1030,7 @@ private:
     std::optional<Intent> intent_;
     std::optional<PlaylistLoad> load_;
     std::optional<YoutubeLoad> youtube_load_;
+    std::optional<YoutubeSearch> youtube_search_;
     std::optional<DeleteConfirmation> deletion_;
     std::optional<Launch> launch_;
     std::deque<QueuedGrant> grants_;
