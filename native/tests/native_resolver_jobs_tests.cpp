@@ -154,8 +154,11 @@ struct PlaybackPortFixture{
         std::uint64_t media_request_id()const{return request;}
     } owner;
     unsigned queued=0,stopped=0;
+    std::int64_t file_offset=0;
     Owner::Start start_file_media(ts::BotRegistration,Time,Time,std::string_view,
-        audio::FfmpegDescriptor input,audio::FfmpegFileFormat){assert(input);owner.request=++queued;return Owner::Start::pending;}
+        audio::FfmpegDescriptor input,audio::FfmpegFileFormat,std::int64_t offset_ms=0){
+        assert(input);file_offset=offset_ms;owner.request=++queued;return Owner::Start::pending;
+    }
     Owner* playback(ts::BotRegistration){return &owner;}
     Stop stop_media(ts::BotRegistration,Time){++stopped;owner.attached.reset();owner.request=0;return Stop::pending;}
 };
@@ -403,6 +406,8 @@ void youtube_command_admission(){
     constexpr std::string_view play=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!yt\sabcdefghijk)";
     constexpr std::string_view add=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!add\shttps://youtu.be/abcdefghijk)";
     constexpr std::string_view search=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!search\sfrom\syoutube\sliteral\squery)";
+    constexpr std::string_view seek=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!seek\s42)";
+    constexpr std::string_view past_end=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!seek\s121)";
     constexpr std::string_view playlist=R"(notifytextmessage targetmode=1 target=7 invokerid=8 invokername=admin invokeruid=AAAAAAAAAAAAAAAAAAAAAAAAAAA= msg=!add\shttps://www.youtube.com/playlist?list=PLfixture)";
     constexpr std::string_view row="clid=8 cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     auto parsed=ts::parse_local_playback_request(play,uid,7);assert(parsed&&parsed->youtube==u"abcdefghijk"&&!parsed->file);
@@ -439,7 +444,8 @@ void youtube_command_admission(){
         ++calls;
         auto fd=root->open_file(*audio::LocalMediaFile::parse("fixture.wav"));assert(fd);
         auto metadata=resource;metadata.title=u"Fixture Track";
-        return NativeResolveResult<NativeResolvedMedia>::success({std::move(metadata),{},
+        NativeSongInfo song{};song.length=ResourceTicks{120*10'000'000LL};
+        return NativeResolveResult<NativeResolvedMedia>::success({std::move(metadata),std::move(song),
             {std::move(fd),audio::FfmpegFileFormat::wav,0}});
     });
     LocalCommandPortFixture port;auto& plan=port.connection_port.plan;
@@ -465,6 +471,17 @@ void youtube_command_admission(){
     submit(play);prove(2,row);result=take(jobs);assert(calls==2&&result.ok());
     controller.accept_youtube(std::move(result));service();assert(!port.queued);
     prove(5,row);assert(port.queued==1&&!port.owner.attached);service();assert(port.owner.attached);
+    port.audio_port.packets=1;service();prove(3,row);
+    assert(port.connection_port.replies.back()=="Playback started.");prove(4,{});
+    submit(past_end);prove(2,row);prove(3,row);
+    assert(port.connection_port.replies.back()=="Seek position is outside this track."&&port.stopped==0&&calls==2);
+    prove(4,{});
+    submit(seek);prove(2,row);assert(port.stopped==1&&port.queued==1);
+    port.audio_port.packets=0;service();prove(5,row);
+    auto sought=take(jobs);assert(sought.ok()&&calls==3);
+    controller.accept_youtube(std::move(sought));service();assert(port.queued==1);
+    prove(5,row);assert(port.queued==2&&port.file_offset==42000);
+    service();assert(port.owner.attached&&port.owner.position_ns==42'000'000'000ULL);
     port.audio_port.packets=1;service();prove(3,row);
     assert(port.connection_port.replies.back()=="Playback started.");prove(4,{});
     submit(search);prove(2,row);auto found=take(jobs);assert(found.ok()&&found.search&&found.search->size()==2);

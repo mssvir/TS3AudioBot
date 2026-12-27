@@ -23,10 +23,11 @@ public:
     // exclusively owned, pre-opened audio file. Revalidation runs on the
     // owner thread and must not block or reenter. No URI is opened here.
     [[nodiscard]] Result begin(Ticket ticket,Time now,Time deadline,audio::FfmpegDescriptor input,
-        audio::FfmpegFileFormat format,Revalidate revalidate)
+        audio::FfmpegFileFormat format,Revalidate revalidate,std::int64_t offset_ms=0)
     {
-        return begin_with(ticket,now,deadline,std::move(revalidate),static_cast<bool>(input),0,[&](const NativePlayResource&){
-            return bots_.start_file_media(bot_,now,deadline,executable_,std::move(input),format);
+        if(offset_ms<0||offset_ms>audio::local_seek_max_ms)return Result::input_rejected;
+        return begin_with(ticket,now,deadline,std::move(revalidate),static_cast<bool>(input),offset_ms,[&](const NativePlayResource&){
+            return bots_.start_file_media(bot_,now,deadline,executable_,std::move(input),format,offset_ms);
         });
     }
 

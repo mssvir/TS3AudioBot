@@ -286,11 +286,16 @@ public:
     }
 
     void accept_youtube(YoutubeResolverJobs::Result result){
+        const auto now=Time::clock::now();
         if(youtube_load_&&result.route==playlist_route()&&result.token==youtube_load_->token&&!youtube_load_->result){
-            youtube_load_->deadline=Time::clock::now()+std::chrono::seconds{15};
+            if(now>=youtube_load_->deadline)return;
+            youtube_load_->deadline=now+std::chrono::seconds{15};
+            if(seek_&&seek_->valid&&seek_->ticket==youtube_load_->ticket&&seek_->session==youtube_load_->session&&now<seek_->deadline)
+                seek_->deadline=youtube_load_->deadline;
             youtube_load_->result.emplace(std::move(result));
         }else if(youtube_search_&&result.route==playlist_route()&&result.token==youtube_search_->token&&!youtube_search_->result){
-            youtube_search_->deadline=Time::clock::now()+std::chrono::seconds{8};
+            if(now>=youtube_search_->deadline)return;
+            youtube_search_->deadline=now+std::chrono::seconds{8};
             youtube_search_->result.emplace(std::move(result));
         }
     }
@@ -870,7 +875,10 @@ private:
         const bool forward=intent.action==Action::next;
         const auto index=static_cast<std::size_t>(queue_.index());
         if(seeking&&queue_.current_list().at(index).resource.audio_type==u"youtube"){
-            enqueue_reply(session,now,"Seek is unavailable for finite YouTube playback.");return true;
+            const auto& song=play_.current()->play_resource.song_info;
+            if(song&&song->length&&song->length->count()>0&&ResourceTicks{intent.offset_ms*10'000}>=*song->length){
+                enqueue_reply(session,now,"Seek position is outside this track.");return true;
+            }
         }
         if(seeking&&outcome->state==State::paused){
             enqueue_reply(session,now,"Resume playback before seeking.");
@@ -1034,7 +1042,7 @@ private:
         const auto session=grant->session;
         const auto ticket=request->ticket;
         if(request->item.resource.audio_type==u"youtube"){
-            if(!youtube_||!youtube_admit_||seek_){
+            if(!youtube_||!youtube_admit_){
                 enqueue_reply(session,now,"YouTube playback is unavailable.");return select_after_failure();
             }
             if(!youtube_load_){
@@ -1044,9 +1052,20 @@ private:
                 const auto until=job.deadline;auto token=youtube_->submit(std::move(job));
                 advance_.reset();
                 if(!token){enqueue_reply(session,now,"YouTube resolver is busy or unavailable.");return select_after_failure();}
+                if(seek_)seek_->deadline=until;
                 youtube_load_=YoutubeLoad{*token,ticket,session,until};return true;
             }
             auto result=std::move(*youtube_load_->result);youtube_load_.reset();advance_.reset();
+            const auto offset_ms=seek_?seek_->offset_ms:0;
+            if(seek_&&result.play){
+                const auto& song=result.play->song_info;
+                if(song&&song->length&&song->length->count()>0&&ResourceTicks{offset_ms*10'000}>=*song->length){
+                    seek_.reset();launch_=Launch{session,deadline,true};return fail_playback(now,"Seek position is outside this track.");
+                }
+                if(!result.play->play_info)result.play->play_info.emplace();
+                result.play->play_info->start_offset=ResourceTicks{offset_ms*10'000};
+            }
+            seek_.reset();
             launch_=Launch{session,deadline,true};
             if(!result.ok()||!result.play||!result.audio||!result.audio->input||
                 result.play->resource!=request->item.resource||
@@ -1055,7 +1074,7 @@ private:
             using Result=typename NativeTransportPlayback<Lifecycle>::Result;
             const auto started=playback_.begin(ticket,now,deadline,std::move(result.audio->input),result.audio->format,[this,session]{
                 return launch_&&launch_->valid&&launch_->session==session&&current(session,Time::clock::now());
-            });
+            },offset_ms);
             if(started==Result::pending)return true;
             return started!=Result::cleanup_failed&&fail_playback(now);
         }
