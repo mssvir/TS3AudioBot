@@ -10,7 +10,9 @@
 #include "mssv/native_remote_media.h"
 #include "mssv/native_icy_transport.h"
 #include "mssv/native_hls_media.h"
-#include "mssv/native_youtube_daemon_owner.h"
+#endif
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
+#include "mssv/native_youtube_plugin_loader.h"
 #endif
 #include "mssv/ts_client_commands.h"
 #include "endpoint_trust.h"
@@ -26,7 +28,7 @@
 #include <sys/signalfd.h>
 #include <sys/stat.h>
 
-namespace mssv {class NativeYoutubeDaemonOwner;}
+namespace mssv {class NativeYoutubePluginHandle;}
 namespace {
 using namespace mssv::ts;
 // Capacity is admission, not a claim of concurrent live transport proof.
@@ -225,7 +227,7 @@ struct Autoplay {
     std::shared_ptr<const mssv::audio::NativeRemoteMedia> remote_media;
     std::shared_ptr<const mssv::audio::NativeRemoteMedia> icy_media;
     std::shared_ptr<const mssv::audio::NativeHlsMedia> hls_media;
-    std::shared_ptr<const mssv::NativeYoutubeDaemonOwner> youtube_owner;
+    std::shared_ptr<const mssv::NativeYoutubePluginHandle> youtube_owner;
     std::optional<mssv::NativeAudioResource> youtube_resource;
     std::unique_ptr<mssv::NativeIcyTransport> icy;
     mssv::NativeIcyTransport::Round icy_round{};
@@ -290,10 +292,12 @@ struct Autoplay {
     Lifecycle::Owner::Start start_media(Lifecycle& bots,Time now,Time launch_deadline)
     {
 #if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
         if(youtube_resource){
             if(!youtube_owner)return Lifecycle::Owner::Start::decoder_failed;
             return bots.start_prepared_media(*bot,now,launch_deadline,ffmpeg,youtube_owner->playback_prepare(*youtube_resource));
         }
+#endif
         if(hls_media){
             const auto admitted=hls_media;
             return bots.start_prepared_hls(*bot,now,launch_deadline,ffmpeg,
@@ -342,9 +346,9 @@ struct Autoplay {
     bool prepare(int fd,Lifecycle& bots,const char* decoder,
         std::span<const Autoplay> previous,PreparedAutoplay& prepared,
         const std::shared_ptr<const mssv::audio::LocalMediaRoot>& media_root,LocalPlaylistJobs* playlists,
-        const std::shared_ptr<const mssv::NativeYoutubeDaemonOwner>& youtube,std::unique_ptr<YoutubeResolverJobs>& youtube_jobs)
+        const std::shared_ptr<const mssv::NativeYoutubePluginHandle>& youtube,std::unique_ptr<YoutubeResolverJobs>& youtube_jobs)
     {
-#if !defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#if !defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
         (void)youtube;
         (void)youtube_jobs;
 #endif
@@ -399,7 +403,7 @@ struct Autoplay {
             if(!modern||!media_root||!remaining.empty()||controller.size()!=28||
                 !catalog::Uid{std::string(controller)}.valid())return false;
             if(youtube_command){
-#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
                 if(!youtube||std::ranges::any_of(previous,[](const auto& other){return other.has_remote_profile();}))return false;
                 youtube_owner=youtube;
                 if(!youtube_jobs)youtube_jobs=std::make_unique<YoutubeResolverJobs>(youtube->registry(),
@@ -410,7 +414,7 @@ struct Autoplay {
 #endif
             }
         }else if(source.starts_with("youtube ")){
-#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
             if(!modern||!remaining.empty()||!youtube||std::ranges::any_of(previous,
                 [](const auto& other){return other.has_remote_profile();}))return false;
             auto id=mssv::native_utf8_to_utf16(source.substr(8));
@@ -495,7 +499,7 @@ struct Autoplay {
         bot=bots.create(std::move(identity),pin,ReconnectConfig{},channel_id,name,
             std::string_view(display.data(),static_cast<std::size_t>(display_size)),now,modern);
         if(bot&&command_mode){
-#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
             if(youtube_command)commands=std::make_unique<Commands>(bots,*bot,std::string(controller),channel_id,media_root,
                 ffmpeg,playlists,youtube_jobs.get(),youtube_owner->admission());
             else
@@ -737,13 +741,13 @@ bool collect_youtube(YoutubeResolverJobs* jobs,short events,const CommandRoutes&
     return true;
 }
 
-int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int media_dir_fd,int playlist_dir_fd,int youtube_fd,
+int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int media_dir_fd,int playlist_dir_fd,int youtube_fd,int youtube_plugin_fd,
     std::span<const int> autoplay_fds,bool persistent_store,bool playlist_writable)
 {
     Fd listener{listen_fd},secret{credential_fd},grant{read_uid_fd},configuration{templates_fd},media_dir{media_dir_fd};
     Fd playlist_dir{playlist_dir_fd};
-    Fd youtube_config{youtube_fd};
-    std::shared_ptr<const mssv::NativeYoutubeDaemonOwner> youtube;
+    Fd youtube_config{youtube_fd},youtube_module{youtube_plugin_fd};
+    std::shared_ptr<const mssv::NativeYoutubePluginHandle> youtube;
     std::array<Fd,bot_capacity> playback{};
     for(std::size_t i=0;i<autoplay_fds.size();++i)playback[i].value=autoplay_fds[i];
     std::shared_ptr<const mssv::audio::LocalMediaRoot> media_root;
@@ -803,13 +807,19 @@ int run(int listen_fd,int credential_fd,int read_uid_fd,int templates_fd,int med
         ~CurlRuntime(){if(ready)curl_global_cleanup();}
     } curl_runtime;
     if(!curl_runtime.ready){std::fputs("Remote media initialization failed\n",stderr);return 2;}
+#endif
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
     if(youtube_config.value>=0){
-        std::vector<char> bytes(mssv::NativeYoutubeOwnerPlan::max_bytes+1);
+        std::vector<char> bytes(mssv::NativeYoutubePluginHandle::max_profile_bytes+1);
+        std::array<char,mssv::NativeYoutubePluginHandle::max_module_manifest_bytes+1> module{};
         auto size=read_startup_file(youtube_config.value,bytes);
-        if(size)youtube=mssv::NativeYoutubeDaemonOwner::load({bytes.data(),*size});
+        auto module_size=read_startup_file(youtube_module.value,module);
+        if(size&&module_size)youtube=mssv::NativeYoutubePluginHandle::load({module.data(),*module_size},{bytes.data(),*size});
         OPENSSL_cleanse(bytes.data(),bytes.size());
-        if(!youtube){std::fputs("Invalid local daemon YouTube owner configuration\n",stderr);return 2;}
+        OPENSSL_cleanse(module.data(),module.size());
+        if(!youtube){std::fputs("Invalid local daemon YouTube plugin or owner configuration\n",stderr);return 2;}
         (void)::close(youtube_config.value);youtube_config.value=-1;
+        (void)::close(youtube_module.value);youtube_module.value=-1;
     }
 #endif
     std::unique_ptr<LocalPlaylistJobs> playlists;
@@ -918,20 +928,24 @@ int main(int argc,char** argv)
         std::puts("One modern autoplay profile may use 'remote HTTPS_URL HOST IPV4' for pinned finite audio (4 MiB, 15 seconds, no redirects).");
         std::puts("Alternatively use 'icy HTTPS_MP3_URL HOST IPV4' for pinned live ICY with at most three connection attempts.");
         std::puts("Or 'hls HTTPS_M3U8_URL HOST IPV4' for finite unencrypted MPEG-TS HLS (4 MiB total, no redirects).");
-        std::puts("Or 'youtube VIDEO_ID' with --youtube-profile-fd FD for a pinned, kernel-sandboxed finite YouTube source.");
-        std::puts("Or 'commands-youtube CONTROLLER_UID' with --youtube-profile-fd and --media-dir-fd for private !yt ID / !play or !add videos and canonical playlists / !search from youtube QUERY.");
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
+        std::puts("Optional YouTube module: --youtube-plugin-fd FD --youtube-profile-fd FD with 'youtube VIDEO_ID' for a pinned finite source.");
+        std::puts("Or 'commands-youtube CONTROLLER_UID' with both plugin/profile FDs and --media-dir-fd for private !yt, !play, !add, !search and !seek.");
+#else
+        std::puts("Optional YouTube plugin loading is disabled in this build.");
+#endif
 #else
         std::puts("Pinned remote media startup profiles are disabled in this build.");
 #endif
         return 0;
     }
-    int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1,playlist_dir=-1,youtube_fd=-1;
+    int listener=-1,credential=-1,grant=-1,templates=-1,media_dir=-1,playlist_dir=-1,youtube_fd=-1,youtube_plugin_fd=-1;
     bool playlist_writable=false;
     std::array<int,bot_capacity> autoplay{};
     std::size_t count=0;
     const bool store_mode=argc>=5&&std::string_view(argv[3])=="--token-store-dir-fd";
     const bool snapshot_mode=store_mode||(argc>=5&&std::string_view(argv[3])=="--token-snapshot-fd");
-    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+4+(snapshot_mode?1:0))||
+    if(argc<5||argc%2==0||static_cast<std::size_t>(argc)>5+2*(bot_capacity+5+(snapshot_mode?1:0))||
         std::string_view(argv[1])!="--listener-fd"||
         (!snapshot_mode&&std::string_view(argv[3])!="--credential-fd")||
         !parse_fd(argv[2],listener)||!parse_fd(argv[4],credential)||listener==credential){
@@ -941,15 +955,16 @@ int main(int argc,char** argv)
         const std::string_view option=argv[i];
         int fd=-1;
         const auto configured=std::span{autoplay}.first(count);
-        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==grant||fd==templates||fd==media_dir||fd==playlist_dir||fd==youtube_fd||
+        if(!parse_fd(argv[i+1],fd)||fd==listener||fd==credential||fd==grant||fd==templates||fd==media_dir||fd==playlist_dir||fd==youtube_fd||fd==youtube_plugin_fd||
             std::ranges::find(configured,fd)!=configured.end()){
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
         }
         if(option=="--read-uid-fd"&&snapshot_mode&&grant<0)grant=fd;
         else if(option=="--templates-fd"&&templates<0)templates=fd;
         else if(option=="--media-dir-fd"&&media_dir<0)media_dir=fd;
-#if defined(MSSV_ENABLE_REMOTE_MEDIA_DAEMON)
+#if defined(MSSV_ENABLE_YOUTUBE_PLUGIN)
         else if(option=="--youtube-profile-fd"&&youtube_fd<0)youtube_fd=fd;
+        else if(option=="--youtube-plugin-fd"&&youtube_plugin_fd<0)youtube_plugin_fd=fd;
 #endif
         else if((option=="--playlist-dir-fd"||option=="--playlist-write-dir-fd")&&playlist_dir<0){
             playlist_dir=fd;playlist_writable=option=="--playlist-write-dir-fd";
@@ -959,10 +974,10 @@ int main(int argc,char** argv)
             std::fputs("Invalid local daemon arguments\n",stderr);return 2;
         }
     }
-    if(snapshot_mode&&grant<0){
+    if((snapshot_mode&&grant<0)||((youtube_fd>=0)!=(youtube_plugin_fd>=0))){
         std::fputs("Invalid local daemon arguments\n",stderr);return 2;
     }
-    try{return run(listener,credential,grant,templates,media_dir,playlist_dir,youtube_fd,
+    try{return run(listener,credential,grant,templates,media_dir,playlist_dir,youtube_fd,youtube_plugin_fd,
         std::span{autoplay}.first(count),store_mode,playlist_writable);}
     catch(...){std::fputs("Local daemon initialization failed\n",stderr);return 3;}
 }

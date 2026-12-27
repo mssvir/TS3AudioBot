@@ -21,20 +21,7 @@ inline bool immutable_directory(const struct stat& st)noexcept{
 // Root is a trusted writer; this does not defend against root modifying a
 // live installation. The deployment must stage immutable dependencies.
 inline bool immutable_parents(std::string_view path){
-    if(!native_pinned_detail::path_ok(path))return false;
-    audio::FfmpegDescriptor parent(open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC));
-    struct stat st{};
-    if(!parent||fstat(parent.get(),&st)!=0||!immutable_directory(st))return false;
-    path.remove_prefix(1);
-    for(auto slash=path.find('/');slash!=path.npos;slash=path.find('/')){
-        const std::string component(path.substr(0,slash));
-        audio::FfmpegDescriptor next(openat(parent.get(),component.c_str(),
-            O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
-        if(!next||fstat(next.get(),&st)!=0||!immutable_directory(st))return false;
-        parent=std::move(next);
-        path.remove_prefix(slash+1);
-    }
-    return true;
+    return native_pinned_detail::immutable_system_parents(path);
 }
 
 inline bool immutable_listing_directory(std::string_view path){

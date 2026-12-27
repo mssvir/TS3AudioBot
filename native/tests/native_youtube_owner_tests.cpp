@@ -1,5 +1,6 @@
 // Licensed under OSL-3.0. Offline private daemon owner-manifest fixtures.
 #include "mssv/native_youtube_daemon_owner.h"
+#include "mssv/native_youtube_plugin_loader.h"
 #include <cassert>
 
 using namespace mssv;
@@ -16,7 +17,17 @@ std::string change(std::string_view from,std::string_view to){
 }
 }
 
-int main(){
+int main(int argc,char** argv){
+    assert(!NativeYoutubePluginHandle::load("{}",manifest));
+    assert(!NativeYoutubePluginHandle::load(R"({"path":"/tmp/mssv_native_youtube_plugin.so","sha256":"0000000000000000000000000000000000000000000000000000000000000000"})",manifest));
+    // Load only the offline test-build module to inspect its ABI. The real
+    // daemon loader separately requires immutable owner-controlled custody.
+    assert(argc==2);
+    void* module=dlopen(argv[1],RTLD_NOW|RTLD_LOCAL);assert(module);
+    const auto entry=reinterpret_cast<NativeYoutubePluginEntry>(dlsym(module,native_youtube_plugin_symbol));assert(entry);
+    const auto* api=entry();assert(api&&api->abi==native_youtube_plugin_abi&&api->size==sizeof(NativeYoutubePluginApi));
+    assert(api->create&&api->destroy&&!api->create("{}",2));
+    assert(dlclose(module)==0);
     auto plan=NativeYoutubeOwnerPlan::parse(manifest);
     assert(plan&&plan->sandbox.pins.size()==1&&plan->media.size()==2&&!plan->interpreter);
     assert(!NativeYoutubeOwnerPlan::parse(change("\"version\":1","\"version\":2")));

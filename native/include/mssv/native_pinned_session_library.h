@@ -33,6 +33,26 @@ inline bool path_ok(std::string_view s)noexcept{
         if(end==s.npos)break;s.remove_prefix(end+1);
     }return true;
 }
+inline bool immutable_system_parents(std::string_view path){
+    if(!path_ok(path))return false;
+    struct Directory {
+        int fd=-1;
+        ~Directory(){if(fd>=0)(void)close(fd);}
+    } parent{open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC)};
+    const auto trusted=[](int fd){
+        struct stat st{};
+        return fd>=0&&fstat(fd,&st)==0&&S_ISDIR(st.st_mode)&&st.st_uid==0&&!(st.st_mode&(S_IWGRP|S_IWOTH));
+    };
+    if(!trusted(parent.fd))return false;
+    path.remove_prefix(1);
+    for(auto slash=path.find('/');slash!=path.npos;slash=path.find('/')){
+        const std::string component(path.substr(0,slash));
+        Directory next{openat(parent.fd,component.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW)};
+        if(!trusted(next.fd))return false;
+        std::swap(parent.fd,next.fd);path.remove_prefix(slash+1);
+    }
+    return true;
+}
 inline bool admitted(const struct stat& st,bool service)noexcept{
     return S_ISREG(st.st_mode)&&!(st.st_mode&0022)&&st.st_size>0&&
         static_cast<std::uintmax_t>(st.st_size)<=max_image&&
