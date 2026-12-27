@@ -4,6 +4,7 @@
 
 #include "mssv/pcm_fd_pump.h"
 #include "mssv/icy_decoder_input.h"
+#include "mssv/hls_decoder_input.h"
 #include "mssv/process_session.h"
 #include <cerrno>
 #include <cstdint>
@@ -99,9 +100,45 @@ public:
         if(result.state==IcyDecoderInput::State::failed)(void)fail(result.error);
         return result;
     }
+    // Only forced pipe-only TS/MOV input; no playlist URL reaches FFmpeg.
+    [[nodiscard]] Start start_hls(const char* executable,std::uint64_t generation,
+        audio::FfmpegFileFormat format,std::uint64_t discontinuity)noexcept
+    {
+        if(!generation||(format!=audio::FfmpegFileFormat::mpegts&&format!=audio::FfmpegFileFormat::m4a))
+            return {MSSV_SESSION_INVALID_ARGUMENT,EINVAL,0};
+        try{
+            const auto args=audio::ffmpeg_file_pipe_args(format);
+            if(!args||args->size()>64)return {MSSV_SESSION_INVALID_ARGUMENT,EINVAL,0};
+            std::array<const char*,64> argv{};
+            for(std::size_t i=0;i<args->size();++i)argv[i]=(*args)[i].c_str();
+            return start_impl(executable,argv.data(),static_cast<std::uint32_t>(args->size()),0,-1,
+                generation,format,discontinuity);
+        }catch(...){return {MSSV_SESSION_SPAWN_FAILED,ENOMEM,0};}
+    }
+    [[nodiscard]] int hls_writable_fd()const noexcept{return hls_&&!paused_?hls_->writable_fd():-1;}
+    [[nodiscard]] HlsDecoderInput::Stage stage_hls(std::uint64_t generation,std::uint64_t sequence,
+        std::uint64_t discontinuity,audio::FfmpegDescriptor& init,audio::FfmpegDescriptor& media)noexcept
+    {
+        return hls_&&!terminal_?hls_->stage(generation,sequence,discontinuity,init,media):HlsDecoderInput::Stage::closed;
+    }
+    [[nodiscard]] HlsDecoderInput::Result pump_hls(std::uint64_t generation)noexcept
+    {
+        if(!hls_||terminal_)return {HlsDecoderInput::State::failed,0,EINVAL};
+        if(paused_)return {HlsDecoderInput::State::blocked};
+        const auto result=hls_->pump(generation);
+        if(result.state==HlsDecoderInput::State::failed)(void)fail(result.error);
+        return result;
+    }
+    [[nodiscard]] HlsDecoderInput::Result finish_hls(std::uint64_t generation)noexcept
+    {
+        if(!hls_||terminal_)return {HlsDecoderInput::State::failed,0,EINVAL};
+        return hls_->finish(generation);
+    }
 private:
     [[nodiscard]] Start start_impl(const char* executable,const char* const* args,
-        std::uint32_t count,std::uint32_t icy_interval,int input_fd=-1) noexcept
+        std::uint32_t count,std::uint32_t icy_interval,int input_fd=-1,
+        std::uint64_t hls_generation=0,audio::FfmpegFileFormat hls_format=audio::FfmpegFileFormat::mpegts,
+        std::uint64_t hls_discontinuity=0) noexcept
     {
         if (session_) return {MSSV_SESSION_SPAWN_FAILED, EBUSY, 0};
         if (!pipeline_.valid() || !pipeline_.stop())
@@ -118,6 +155,11 @@ private:
             icy_.reset(new(std::nothrow) IcyDecoderInput(in,icy_interval));
             if(!icy_){if(in>=0)(void)close(in);(void)fail(ENOMEM);return {MSSV_SESSION_SPAWN_FAILED,ENOMEM,0};}
             if(!icy_->valid()){(void)fail(EIO);return {MSSV_SESSION_SPAWN_FAILED,EIO,0};}
+        } else if(hls_generation){
+            audio::FfmpegDescriptor fd(in);
+            hls_.reset(new(std::nothrow) HlsDecoderInput(std::move(fd),hls_generation,hls_format,hls_discontinuity));
+            if(!hls_){(void)fail(ENOMEM);return {MSSV_SESSION_SPAWN_FAILED,ENOMEM,0};}
+            if(!hls_->valid()){(void)fail(EIO);return {MSSV_SESSION_SPAWN_FAILED,EIO,0};}
         } else if (in >= 0) (void)close(in);
         pump_.emplace(mssv_session_take_stdout(raw));
         if (!pump_->valid()) {
@@ -170,6 +212,7 @@ public:
         paused_ = true;
         const bool reset = pipeline_.stop();
         icy_.reset();
+        hls_.reset();
         pump_.reset();
         if (session_) {
             const auto code = mssv_session_stop(session_.get(), grace_ms, kill_ms);
@@ -201,6 +244,7 @@ public:
             input = read.state;
             if (input == PcmFdPump::State::failed) return fail(read.error);
             if (input == PcmFdPump::State::end) {
+                if(hls_&&!hls_->ended())return fail(EPIPE);
                 eof_ = true;
                 discarded_tail_ = read.discarded_tail;
             }
@@ -257,6 +301,7 @@ private:
     {
         pause();
         icy_.reset();
+        hls_.reset();
         pump_.reset();
         auto result = make(Action::failed);
         result.error = error != 0 ? error : EIO;
@@ -269,6 +314,7 @@ private:
     NativeAudioPipeline pipeline_;
     const Stderr stderr_mode_;
     std::unique_ptr<IcyDecoderInput> icy_;
+    std::unique_ptr<HlsDecoderInput> hls_;
     std::optional<PcmFdPump> pump_;
     std::optional<Step> terminal_;
     std::optional<std::uint64_t> exit_wait_start_;
