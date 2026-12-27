@@ -1,5 +1,5 @@
 // Licensed under OSL-3.0. Owner-pinned executable and dependency admission.
-// Requires a non-root service and an independently enforced egress sandbox.
+// Requires a non-root service and a pinned native kernel sandbox helper.
 #pragma once
 #include "mssv/native_pinned_session_library.h"
 #include "mssv/native_ytdl_capture.h"
@@ -83,43 +83,65 @@ public:
 // The owner supplies exact trusted manifest pins at service initialization.
 // For a Python zipapp, invoke the pinned ELF interpreter explicitly in
 // isolated mode; the script's shebang and PATH are never used to select it.
-// This validates listed files, not transitive dynamic imports or a sandbox.
-// The launch permit must still establish real descendant egress and filesystem
-// restrictions. Never accept pins or launch permits from a resolver request.
+// The pinned sandbox helper performs kernel confinement before extractor exec.
+// Listed artifact pins do not establish transitive dynamic import closure.
+// Never accept a sandbox plan or manifest pins from a resolver request.
 class NativeYtdlTrustedLaunch final {
     using File=ytdl_trust_detail::PinnedFile;
     File program_;
     std::optional<File> interpreter_;
     std::vector<File> dependencies_;
+    File helper_;
+    NativeYtdlSandboxProfile profile_;
     NativeYtdlProcessCapture capture_;
 
     NativeYtdlTrustedLaunch(File program,std::optional<File> interpreter,std::vector<File> dependencies,
-        NativeYtdlProcessCapture::Permit permit):program_(std::move(program)),interpreter_(std::move(interpreter)),
-        dependencies_(std::move(dependencies)),capture_(std::move(permit)){}
+        File helper,NativeYtdlSandboxProfile profile):program_(std::move(program)),interpreter_(std::move(interpreter)),
+        dependencies_(std::move(dependencies)),helper_(std::move(helper)),profile_(std::move(profile)),
+        capture_([path=helper_.path()](const auto& launch){
+            return launch.executable==path&&ytdl_sandbox_detail::parse_plan(launch.arguments).has_value();
+        },true){}
 public:
     [[nodiscard]] static std::shared_ptr<const NativeYtdlTrustedLaunch> admit(const NativeYtdlFilePin& program,
         const std::optional<NativeYtdlFilePin>& interpreter,std::span<const NativeYtdlFilePin> dependencies,
-        NativeYtdlProcessCapture::Permit sandbox){
-        if(!sandbox||dependencies.size()>256||geteuid()==0)return {};
+        const NativeYtdlFilePin& helper,NativeYtdlSandboxProfile profile){
+        using namespace ytdl_sandbox_detail;
+        if(dependencies.size()>max_reads||geteuid()==0||getuid()!=geteuid()||getgid()!=getegid()||
+            profile.read_paths.size()>max_reads||profile.executable_dependencies.size()>max_execs||
+            !runtime_exec_path(program.path)||!runtime_exec_path(helper.path)||
+            !helper.path.ends_with("/mssv_native_ytdl_sandbox")||helper.path==program.path||
+            !admitted_pins(profile.pins))return {};
+        auto sandbox=File::open(helper,true);if(!sandbox)return {};
         auto pinned=File::open(program,!interpreter);
         if(!pinned)return {};
         std::optional<File> python;
         if(interpreter){
-            if(interpreter->path==program.path)return {};
+            if(interpreter->path==program.path||interpreter->path==helper.path||!runtime_exec_path(interpreter->path))return {};
             auto verified=File::open(*interpreter,true);
             if(!verified)return {};
             python.emplace(std::move(*verified));
         }
         std::vector<File> files;files.reserve(dependencies.size());
         for(const auto& dependency:dependencies){
-            if(dependency.path==program.path||(interpreter&&dependency.path==interpreter->path)||
+            if(dependency.path==program.path||dependency.path==helper.path||(interpreter&&dependency.path==interpreter->path)||
+                !runtime_read_path(dependency.path)||
                 std::ranges::any_of(files,[&](const auto& file){return file.path()==dependency.path;}))return {};
             auto file=File::open(dependency,false);
             if(!file)return {};
             files.push_back(std::move(*file));
+            if(std::ranges::find(profile.read_paths,dependency.path)==profile.read_paths.end())profile.read_paths.push_back(dependency.path);
         }
+        // The ELF loader and any approved executable dependency must itself
+        // be an individually verified manifest file, never only a directory.
+        for(const auto& path:profile.executable_dependencies){
+            if(!std::ranges::any_of(files,[&](const auto& file){return file.path()==path;}))return {};
+            auto pin=std::find_if(dependencies.begin(),dependencies.end(),[&](const auto& file){return file.path==path;});
+            if(pin==dependencies.end()||!File::open(*pin,true))return {};
+        }
+        const auto initial=ytdl_backend_detail::metadata_invocation(program.path,NativeYtdlOperation::search,"admission");
+        if(!initial||!parse_plan(make_plan(profile,*initial,interpreter?interpreter->path:std::string{})))return {};
         return std::shared_ptr<const NativeYtdlTrustedLaunch>(new NativeYtdlTrustedLaunch(
-            std::move(*pinned),std::move(python),std::move(files),std::move(sandbox)));
+            std::move(*pinned),std::move(python),std::move(files),std::move(*sandbox),std::move(profile)));
     }
 
     [[nodiscard]] NativeYtdlCapture operator()(const NativeYtdlInvocation& invocation,
@@ -128,15 +150,14 @@ public:
         if(stop.stop_requested())return {S::cancelled};
         if(NativeYtdlProcessCapture::Clock::now()>=deadline)return {S::timeout};
         if(invocation.executable!=program_.path()||!ytdl_backend_detail::valid_metadata_invocation(invocation))return {S::denied};
-        if(!program_.unchanged()||(interpreter_&&!interpreter_->unchanged()))return {S::unavailable};
+        if(!helper_.unchanged()||!program_.unchanged()||(interpreter_&&!interpreter_->unchanged()))return {S::unavailable};
         for(const auto& file:dependencies_){
             if(stop.stop_requested())return {S::cancelled};
             if(NativeYtdlProcessCapture::Clock::now()>=deadline)return {S::timeout};
             if(!file.unchanged())return {S::unavailable};
         }
-        if(!interpreter_)return capture_(invocation,stop,deadline);
-        NativeYtdlInvocation launch{interpreter_->path(),{"-I","-B",program_.path()}};
-        launch.arguments.insert(launch.arguments.end(),invocation.arguments.begin(),invocation.arguments.end());
+        NativeYtdlInvocation launch{helper_.path(),ytdl_sandbox_detail::make_plan(profile_,invocation,
+            interpreter_?interpreter_->path():std::string{})};
         return capture_(launch,stop,deadline);
     }
 

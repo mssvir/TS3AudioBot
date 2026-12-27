@@ -2,6 +2,7 @@
 // Run only on an existing bounded worker, never the daemon poll thread.
 #pragma once
 #include "mssv/native_ytdl_backend.h"
+#include "mssv/native_ytdl_sandbox_policy.h"
 #include "mssv/native_ffmpeg_process.h"
 #include <array>
 #include <atomic>
@@ -18,7 +19,7 @@ public:
     // dependencies, descendant egress and OS sandbox policy.
     // The callback alone is NOT an OS sandbox; no default permit.
     using Permit=std::function<bool(const NativeYtdlInvocation&)>;
-    explicit NativeYtdlProcessCapture(Permit permit):permit_(std::move(permit)){}
+    explicit NativeYtdlProcessCapture(Permit permit,bool sandbox_status=false):permit_(std::move(permit)),sandbox_status_(sandbox_status){}
     [[nodiscard]] NativeYtdlCapture operator()(const NativeYtdlInvocation& invocation,
         std::stop_token stop,Clock::time_point deadline)const{
         if(stop.stop_requested())return {S::cancelled};
@@ -89,12 +90,21 @@ public:
         if(stop.stop_requested())return fail(S::cancelled);
         if(Clock::now()>=limit)return fail(S::timeout);
         std::int32_t kind=0,value=0;
-        if(mssv_session_exit_result(raw,&kind,&value)!=1||kind!=MSSV_SESSION_EXIT_CODE||value!=0)
+        if(mssv_session_exit_result(raw,&kind,&value)!=1||kind!=MSSV_SESSION_EXIT_CODE)
             return fail(S::failed);
+        if(value!=0){
+            if(sandbox_status_){
+                if(value==ytdl_sandbox_unavailable)return fail(S::unavailable);
+                if(value==ytdl_sandbox_denied)return fail(S::denied);
+                if(value==ytdl_sandbox_timeout)return fail(S::timeout);
+            }
+            return fail(S::failed);
+        }
         return {S::ok,std::move(bytes)};
     }
 private:
     const Permit permit_;
+    const bool sandbox_status_;
     // A failed cleanup fences new yt-dlp launches service-wide. The shared
     // session quota also retains unconfirmed process reservations.
     inline static std::atomic_bool cleanup_failed_{false};

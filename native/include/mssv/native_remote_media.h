@@ -1,6 +1,7 @@
 // Licensed under OSL-3.0. Explicitly pinned finite HTTPS audio admission.
 // Worker-only adapter; no automatic DNS or FFmpeg network I/O.
 #pragma once
+#include "mssv/native_https_pin.h"
 #include "mssv/native_ffmpeg_process.h"
 #include "mssv/native_web_wrapper.h"
 #include <fcntl.h>
@@ -153,31 +154,11 @@ private:
         :url_(std::move(url)),host_(std::move(host)),ip_(std::move(ip)),format_(format){}
     static bool valid_host(std::string_view host)noexcept
     {
-        if(host.empty()||host.size()>253||host.find('.')==host.npos)return false;
-        for(;;){
-            const auto dot=host.find('.');
-            const auto label=host.substr(0,dot);
-            if(label.empty()||label.size()>63||label.front()=='-'||label.back()=='-'||
-                !std::ranges::all_of(label,[](char c){return
-                    (c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-';}))return false;
-            if(dot==host.npos)return std::ranges::all_of(label,[](char c){return c>='a'&&c<='z';});
-            host.remove_prefix(dot+1);
-        }
+        return native_https_dns_host(host);
     }
     static bool public_ipv4(std::string_view ip)
     {
-        if(ip.empty()||ip.size()>15||ip.find('\0')!=ip.npos)return false;
-        std::array<unsigned char,4> a{};
-        const std::string text(ip);
-        if(inet_pton(AF_INET,text.c_str(),a.data())!=1)return false;
-        // Conservative initial policy; exclude special-use, private,
-        // loopback, link-local, carrier NAT, benchmark and multicast blocks.
-        return a[0]!=0&&a[0]!=10&&a[0]!=127&&a[0]<224&&
-            !(a[0]==100&&a[1]>=64&&a[1]<=127)&&!(a[0]==169&&a[1]==254)&&
-            !(a[0]==172&&a[1]>=16&&a[1]<=31)&&
-            !(a[0]==192&&(a[1]==0||a[1]==168||(a[1]==88&&a[2]==99)))&&
-            !(a[0]==198&&(a[1]==18||a[1]==19||(a[1]==51&&a[2]==100)))&&
-            !(a[0]==203&&a[1]==0&&a[2]==113);
+        return native_public_ipv4(ip);
     }
     bool matches(std::string_view mime,std::string_view bytes)const noexcept
     {

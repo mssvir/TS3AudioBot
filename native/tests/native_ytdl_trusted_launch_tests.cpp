@@ -5,7 +5,6 @@
 #include <iterator>
 
 using namespace mssv;
-using namespace std::chrono_literals;
 
 namespace {
 std::string fixture_digest(const std::string& path){
@@ -22,7 +21,6 @@ std::string fixture_digest(const std::string& path){
 
 int main(){
     using namespace ytdl_trust_detail;
-    using S=NativeYtdlStatus;
     assert(!immutable_parents("relative")&&!immutable_parents("/usr/../bin/true")&&
         !immutable_parents("/tmp/fixture")&&!immutable_parents("/proc/self/exe"));
     struct stat mode{};mode.st_uid=0;mode.st_mode=S_IFDIR|0755;
@@ -34,26 +32,18 @@ int main(){
     // Debian 12 system fixture. A digest calculated here is solely test data;
     // the service must obtain pins independently from its trusted manifest.
     const NativeYtdlFilePin fixture{"/usr/bin/true",fixture_digest("/usr/bin/true")};
-    unsigned permits=0;
-    NativeYtdlProcessCapture::Permit deny=[&](const auto&){++permits;return false;};
-    assert(!NativeYtdlTrustedLaunch::admit(fixture,{}, {},{}));
+    NativeYtdlSandboxProfile profile;profile.pins.push_back({"www.youtube.com","93.184.216.34"});
+    assert(!NativeYtdlTrustedLaunch::admit(fixture,{}, {},{},profile));
+    assert(!NativeYtdlTrustedLaunch::admit(fixture,{}, {},fixture,profile)); // no generic ELF as sandbox helper
     auto tampered=fixture;tampered.sha256[0]=tampered.sha256[0]=='0'?'1':'0';
-    assert(!NativeYtdlTrustedLaunch::admit(tampered,{}, {},deny));
-    auto launch=NativeYtdlTrustedLaunch::admit(fixture,{}, {},deny);
-    if(geteuid()==0){assert(!launch&&permits==0);return 0;}
-    assert(launch);
-    std::array<NativeYtdlFilePin,1> duplicate{fixture};
-    assert(!NativeYtdlTrustedLaunch::admit(fixture,{},duplicate,deny));
-    const auto deadline=NativeYtdlProcessCapture::Clock::now()+2s;
-    assert((*launch)({"/usr/bin/false",{}},{},deadline).status==S::denied&&permits==0);
-    assert((*launch)({fixture.path,{"--exec","injected"}},{},deadline).status==S::denied&&permits==0);
+    assert(!PinnedFile::open(tampered,true));
+    auto pinned=PinnedFile::open(fixture,true);
+    if(geteuid()==0){assert(!pinned);return 0;}
+    assert(pinned&&pinned->unchanged());
     const auto invocation=ytdl_backend_detail::metadata_invocation(fixture.path,NativeYtdlOperation::single,
         "https://www.youtube.com/watch?v=abcdefghijk");
-    assert(invocation&&(*launch)(*invocation,{},deadline).status==S::denied&&permits==1);
-    NativeResourceResolver resolver;
-    assert(NativeYtdlTrustedLaunch::register_with(resolver,launch));resolver.seal();
-    NativeResolveContext context{{},deadline,[](auto){return true;}};
-    assert(resolver.load(context,u"https://youtu.be/abcdefghijk").error==NativeResolveError::rejected&&permits==2);
-    std::stop_source stop;stop.request_stop();
-    assert((*launch)(*invocation,stop.get_token(),deadline).status==S::cancelled&&permits==2);
+    assert(invocation);
+    auto args=ytdl_sandbox_detail::make_plan(profile,*invocation,{});
+    assert(ytdl_sandbox_detail::parse_plan(args));
+    args.insert(args.end()-2,"--exec");assert(!ytdl_sandbox_detail::parse_plan(args));
 }
