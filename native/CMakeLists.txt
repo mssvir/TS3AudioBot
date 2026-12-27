@@ -30,6 +30,9 @@ set(MSSV_PROCESS_SUPERVISION_SOURCES
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND MSSV_PROCESS_SUPERVISION_SOURCES src/linux_process_backend.cpp)
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addchdir_np "spawn.h" MSSV_HAVE_SPAWN_CHDIR)
+    check_cxx_symbol_exists(posix_spawn_file_actions_addclosefrom_np "spawn.h" MSSV_HAVE_SPAWN_CLOSEFROM)
 endif()
 
 add_library(mssv_process_supervision STATIC ${MSSV_PROCESS_SUPERVISION_SOURCES})
@@ -40,6 +43,9 @@ target_include_directories(mssv_process_supervision
 )
 
 target_link_libraries(mssv_process_supervision PUBLIC Threads::Threads)
+if(MSSV_HAVE_SPAWN_CHDIR AND MSSV_HAVE_SPAWN_CLOSEFROM)
+    target_compile_definitions(mssv_process_supervision PRIVATE MSSV_HAVE_RESTRICTED_SPAWN=1)
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(mssv_process_supervision PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -120,6 +126,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(mssv_process_session_tests PRIVATE mssv_process_session)
     add_executable(mssv_native_ytdl_backend_tests tests/native_ytdl_backend_tests.cpp)
     target_link_libraries(mssv_native_ytdl_backend_tests PRIVATE mssv_process_session Threads::Threads)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(mssv_native_ytdl_backend_tests PRIVATE -UNDEBUG)
+    endif()
     list(APPEND MSSV_TEST_TARGETS mssv_native_ytdl_backend_tests)
     add_executable(mssv_pcm_processing_tests tests/pcm_processing_tests.cpp)
     target_link_libraries(mssv_pcm_processing_tests PRIVATE mssv_process_session Threads::Threads)

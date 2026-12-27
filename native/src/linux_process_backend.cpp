@@ -509,6 +509,9 @@ LinuxProcessBackend::~LinuxProcessBackend()
 
 SpawnAttempt LinuxProcessBackend::spawn()
 {
+#ifndef MSSV_HAVE_RESTRICTED_SPAWN
+    if (spec_.restricted_environment) { return {false, 0, ENOTSUP}; }
+#endif
     if (spec_.executable.empty() || contains_embedded_null(spec_.executable)) {
         return {false, 0, ENOENT};
     }
@@ -552,6 +555,10 @@ SpawnAttempt LinuxProcessBackend::spawn()
 
     std::vector<std::string> command;
     std::vector<char*> argv;
+    // Per-spawn storage avoids reading or modifying the daemon's process-wide
+    // environment from a worker. No proxy, loader or Python path inheritance.
+    std::vector<std::string> environment;
+    std::vector<char*> envp;
     try {
         command.reserve(spec_.arguments.size() + 1);
         command.push_back(spec_.executable);
@@ -562,6 +569,15 @@ SpawnAttempt LinuxProcessBackend::spawn()
             argv.push_back(element.data());
         }
         argv.push_back(nullptr);
+        if (spec_.restricted_environment) {
+            environment = {"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8",
+                "LC_ALL=C.UTF-8", "XDG_CONFIG_HOME=/nonexistent", "XDG_CACHE_HOME=/nonexistent",
+                "XDG_DATA_HOME=/nonexistent", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1",
+                "PYTHONSAFEPATH=1"};
+            envp.reserve(environment.size() + 1);
+            for (auto& element : environment) { envp.push_back(element.data()); }
+            envp.push_back(nullptr);
+        }
     } catch (const std::bad_alloc&) {
         // Preserve the supervisor's admission bookkeeping on allocation failure.
         return {false, 0, ENOMEM};
@@ -576,7 +592,7 @@ SpawnAttempt LinuxProcessBackend::spawn()
     posix_spawn_file_actions_t file_actions{};
     bool file_actions_initialized{false};
     if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout ||
-        spec_.discard_stderr || spec_.input_fd >= 0) {
+        spec_.discard_stderr || spec_.input_fd >= 0 || spec_.restricted_environment) {
         native_error = posix_spawn_file_actions_init(&file_actions);
         file_actions_initialized = native_error == 0;
     }
@@ -611,8 +627,39 @@ SpawnAttempt LinuxProcessBackend::spawn()
         native_error = tracked_child->stdout_pipe.add_actions(file_actions, 1, STDOUT_FILENO);
     }
 
+    if (native_error == 0 && spec_.restricted_environment) {
+#ifdef MSSV_HAVE_RESTRICTED_SPAWN
+        native_error = posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        if (native_error == 0) {
+            native_error = posix_spawn_file_actions_addchdir_np(&file_actions, "/");
+        }
+        // Requires glibc >= 2.34 (Debian 12 baseline). The operation is in the
+        // child, after stdio duplication, so concurrent opens in the daemon
+        // cannot escape a parent-side descriptor enumeration.
+        if (native_error == 0) {
+            native_error = posix_spawn_file_actions_addclosefrom_np(&file_actions, STDERR_FILENO + 1);
+        }
+#endif
+    }
+
+    short spawn_flags = POSIX_SPAWN_SETPGROUP;
+    if (native_error == 0 && spec_.restricted_environment) {
+        sigset_t empty{}, defaults{};
+        if (sigemptyset(&empty) != 0 || sigemptyset(&defaults) != 0 ||
+            sigaddset(&defaults, SIGPIPE) != 0 || sigaddset(&defaults, SIGTERM) != 0 ||
+            sigaddset(&defaults, SIGINT) != 0 || sigaddset(&defaults, SIGHUP) != 0 ||
+            sigaddset(&defaults, SIGQUIT) != 0) {
+            native_error = errno;
+        } else {
+            native_error = posix_spawnattr_setsigmask(&attributes, &empty);
+            if (native_error == 0) {
+                native_error = posix_spawnattr_setsigdefault(&attributes, &defaults);
+            }
+            spawn_flags |= POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+        }
+    }
     if (native_error == 0) {
-        native_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        native_error = posix_spawnattr_setflags(&attributes, spawn_flags);
     }
     if (native_error == 0) {
         native_error = posix_spawnattr_setpgroup(&attributes, 0);
@@ -626,7 +673,7 @@ SpawnAttempt LinuxProcessBackend::spawn()
             file_actions_initialized ? &file_actions : nullptr,
             &attributes,
             argv.data(),
-            environ);
+            spec_.restricted_environment ? envp.data() : environ);
     }
 
     if (file_actions_initialized) {

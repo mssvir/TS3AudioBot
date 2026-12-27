@@ -4,6 +4,7 @@
 #include "mssv/native_ytdl_backend.h"
 #include "mssv/native_ffmpeg_process.h"
 #include <array>
+#include <atomic>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/stat.h>
@@ -14,7 +15,7 @@ public:
     using Clock=std::chrono::steady_clock;
     using S=NativeYtdlStatus;
     // Trusted application attestation of executable, immutable directory,
-    // inherited environment, descendant egress and OS sandbox policy.
+    // dependencies, descendant egress and OS sandbox policy.
     // The callback alone is NOT an OS sandbox; no default permit.
     using Permit=std::function<bool(const NativeYtdlInvocation&)>;
     explicit NativeYtdlProcessCapture(Permit permit):permit_(std::move(permit)){}
@@ -23,6 +24,7 @@ public:
         if(stop.stop_requested())return {S::cancelled};
         const auto limit=std::min(deadline,Clock::now()+std::chrono::seconds{20});
         if(Clock::now()>=limit)return {S::timeout};
+        if(cleanup_failed_.load(std::memory_order_acquire))return {S::cleanup_failed};
         if(!permit_||!audio::ffmpeg_valid_argv(invocation.executable,invocation.arguments)||
             !permit_(invocation))return {S::denied};
         struct stat st{};
@@ -36,16 +38,20 @@ public:
         std::array<const char*,256> argv{};
         for(std::size_t i=0;i<invocation.arguments.size();++i)argv[i]=invocation.arguments[i].c_str();
         mssv_process_session* raw=nullptr;std::int32_t err=0;std::uint32_t retry=0;
-        const auto status=mssv_session_open_quiet(invocation.executable.c_str(),argv.data(),
+        const auto status=mssv_session_open_quiet_restricted(invocation.executable.c_str(),argv.data(),
             static_cast<std::uint32_t>(invocation.arguments.size()),&raw,&err,&retry);
         std::unique_ptr<mssv_process_session,decltype(&mssv_session_destroy)> session(raw,&mssv_session_destroy);
-        if(status!=MSSV_SESSION_STARTED||!session)return {S::unavailable};
-        audio::FfmpegDescriptor input(mssv_session_take_stdin(raw));
-        input.reset();
+        if(status!=MSSV_SESSION_STARTED||!session){
+            if(status==MSSV_SESSION_INVALID_ARGUMENT)return {S::denied};
+            if(status==MSSV_SESSION_SPAWN_FAILED)return {S::failed};
+            return {S::unavailable};
+        }
         audio::FfmpegDescriptor output(mssv_session_take_stdout(raw));
         const auto fail=[&](S reason)->NativeYtdlCapture{
             output.reset();
-            return {mssv_session_stop(raw,100,1000)==0?reason:S::cleanup_failed};
+            if(mssv_session_stop(raw,100,1000)==0)return {reason};
+            cleanup_failed_.store(true,std::memory_order_release);
+            return {S::cleanup_failed};
         };
         if(!output)return fail(S::failed);
         const int flags=fcntl(output.get(),F_GETFL);
@@ -78,7 +84,7 @@ public:
             const auto wait=static_cast<int>(std::clamp<std::int64_t>(remain,0,20));
             const auto ready=poll(&descriptor,1,wait);
             if(ready<0&&errno!=EINTR)return fail(S::failed);
-            if(descriptor.revents&POLLNVAL)return fail(S::failed);
+            if(descriptor.revents&(POLLNVAL|POLLERR))return fail(S::failed);
         }
         if(stop.stop_requested())return fail(S::cancelled);
         if(Clock::now()>=limit)return fail(S::timeout);
@@ -89,5 +95,8 @@ public:
     }
 private:
     const Permit permit_;
+    // A failed cleanup fences new yt-dlp launches service-wide. The shared
+    // session quota also retains unconfirmed process reservations.
+    inline static std::atomic_bool cleanup_failed_{false};
 };
 }

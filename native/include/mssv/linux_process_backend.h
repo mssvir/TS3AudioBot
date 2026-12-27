@@ -34,6 +34,7 @@ struct ProcessSpec {
     bool redirect_stdout{false};
     bool discard_stderr{false};
     int input_fd{-1}; // Borrowed CLOEXEC fd, duplicated onto the child's stdin.
+    bool restricted_environment{false}; // Fixed environment, cwd and descriptor set.
 };
 
 class LinuxProcessBackend final : public ProcessBackend {

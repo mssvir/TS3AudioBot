@@ -1,6 +1,7 @@
 // Licensed under OSL-3.0. Offline typed backend and quiet process fixtures.
 #include "mssv/native_ytdl_capture.h"
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <thread>
 using namespace mssv;
@@ -47,8 +48,11 @@ void backend(){
     assert(!direct.search(context,u"bad\nquery").ok()&&targets.size()==size);
     reply={S::overflow};
     assert(direct.search(context,u"song").error==NativeResolveError::rejected);
+    reply={S::failed};
+    assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::provider_error);
     reply={S::cleanup_failed};
     assert(direct.search(context,u"song").error==NativeResolveError::internal_error);
+    assert(resolver.load(context,NativeAudioResource{video,{},u"youtube",{}}).error==NativeResolveError::internal_error);
     stop.request_stop();size=targets.size();
     assert(direct.search(context,u"song").error==NativeResolveError::cancelled&&targets.size()==size);
 }
@@ -64,6 +68,15 @@ void capture(const std::string& executable){
     const auto before=mssv_session_active_count();
     auto result=runner(invocation,{},deadline());
     assert(result.status==S::ok&&result.json=="fixture"&&mssv_session_active_count()==before);
+    // Deliberately non-CLOEXEC parent fd and environment value. Neither may
+    // reach the child; the inherited fd must remain valid in the parent.
+    audio::FfmpegDescriptor leak(open("/dev/null",O_RDONLY));
+    assert(leak&&leak.get()>2&&setenv("MSSV_YTDL_FIXTURE_SECRET","fixture-secret",1)==0);
+    assert((fcntl(leak.get(),F_GETFD)&FD_CLOEXEC)==0);
+    invocation.arguments[1]="restricted:"+std::to_string(leak.get());
+    result=runner(invocation,{},deadline());
+    assert(unsetenv("MSSV_YTDL_FIXTURE_SECRET")==0&&fcntl(leak.get(),F_GETFD)>=0);
+    assert(result.status==S::ok&&result.json=="restricted"&&mssv_session_active_count()==before);
     invocation.arguments[1]="fail";
     assert(runner(invocation,{},deadline()).status==S::failed&&mssv_session_active_count()==before);
     invocation.arguments[1]="overflow";
@@ -78,6 +91,17 @@ int main(int argc,char** argv){
     if(argc==3&&std::string_view(argv[1])=="--fixture"){
         const std::string_view mode=argv[2];
         if(mode=="ok"){std::cout<<"fixture";return 0;}
+        if(mode.starts_with("restricted:")){
+            int fd=-1;auto value=mode.substr(11);
+            auto parsed=std::from_chars(value.data(),value.data()+value.size(),fd);
+            char cwd[32]{};char byte=0;
+            if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+value.size()||fd<3||
+                std::getenv("MSSV_YTDL_FIXTURE_SECRET")||std::getenv("LD_PRELOAD")||
+                std::getenv("PYTHONPATH")||std::getenv("HTTP_PROXY")||
+                !getcwd(cwd,sizeof cwd)||std::string_view(cwd)!="/"||read(STDIN_FILENO,&byte,1)!=0)return 9;
+            if(fcntl(fd,F_GETFD)>=0||errno!=EBADF)return 10;
+            std::cout<<"restricted";return 0;
+        }
         if(mode=="fail")return 7;
         if(mode=="overflow"){
             std::string block(8192,'x');

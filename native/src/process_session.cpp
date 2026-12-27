@@ -174,7 +174,7 @@ namespace {
 int32_t open_session(
     const char* executable, const char* const* arguments, const uint32_t count,
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms, bool quiet,
-    int input_fd = -1)
+    int input_fd = -1, bool restricted_environment = false)
 {
     if (out != nullptr) { *out = nullptr; }
     set_error(native_error, 0);
@@ -203,9 +203,10 @@ int32_t open_session(
         // Only a structured duration can leave the stderr capture.
         if (!quiet) { spec.stderr_capture = StderrCaptureOptions{4096, {}, true}; }
         spec.discard_stderr = quiet;
-        spec.redirect_stdin = input_fd < 0;
+        spec.redirect_stdin = input_fd < 0 && !restricted_environment;
         spec.input_fd = input_fd;
         spec.redirect_stdout = true;
+        spec.restricted_environment = restricted_environment;
         SessionSlot reservation;
         if (!reservation.held()) {
             if (retry_after_ms != nullptr) { *retry_after_ms = quota_retry_ms; }
@@ -245,6 +246,13 @@ extern "C" int32_t mssv_session_open_quiet(
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
 {
     return open_session(executable, arguments, count, out, native_error, retry_after_ms, true);
+}
+
+extern "C" int32_t mssv_session_open_quiet_restricted(
+    const char* executable, const char* const* arguments, const uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, true, -1, true);
 }
 
 extern "C" int32_t mssv_session_open_quiet_file(

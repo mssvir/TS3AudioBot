@@ -51,6 +51,14 @@ MSSV_SESSION_API int32_t mssv_session_open_quiet(
     const char* executable, const char* const* arguments, uint32_t count,
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
 
+/* Quiet subprocess with a fixed environment, cwd /, stdin /dev/null and
+ * no inherited descriptors above stderr. Intended for trusted external
+ * adapters. Executable/dependency admission and OS egress isolation are
+ * separate requirements. Existing session modes retain their environment. */
+MSSV_SESSION_API int32_t mssv_session_open_quiet_restricted(
+    const char* executable, const char* const* arguments, uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
 /* Quiet session with an admitted read-only regular file on stdin. The
  * CLOEXEC descriptor must be >= 3 and remain open through this call.
  * Its current file offset is shared with the child. No stdin pipe is returned. */

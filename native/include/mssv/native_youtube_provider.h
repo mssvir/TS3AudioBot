@@ -120,17 +120,23 @@ public:
         if(mode_==NativeYoutubePlaybackMode::direct_download||mode_==NativeYoutubePlaybackMode::automatic){
             auto result=downloaded(c,r);
             if(result.ok()||mode_==NativeYoutubePlaybackMode::direct_download||
-                result.error==NativeResolveError::cancelled||result.error==NativeResolveError::rejected)return result;
+                result.error==NativeResolveError::cancelled||result.error==NativeResolveError::rejected||
+                result.error==NativeResolveError::internal_error)return result;
         }
         if(!backend_.metadata)return Play::failure(NativeResolveError::unavailable);
         auto data=backend_.metadata(c,r.resource_id);
         if(c.cancelled())return Play::failure(NativeResolveError::cancelled);
         if(!data.ok()){
-            if(data.error==NativeResolveError::rejected||data.error==NativeResolveError::cancelled)return Play::failure(data.error);
+            if(data.error==NativeResolveError::rejected||data.error==NativeResolveError::cancelled||
+                data.error==NativeResolveError::internal_error||!backend_.download||!backend_.discard_download)
+                return Play::failure(data.error);
             return downloaded(c,std::move(r));
         }
         const auto* fmt=data.value->formats?native_filter_best_enhanced(*data.value->formats):nullptr;
-        if(!fmt)return downloaded(c,std::move(r),&*data.value);
+        if(!fmt){
+            if(!backend_.download||!backend_.discard_download)return Play::failure(NativeResolveError::not_found);
+            return downloaded(c,std::move(r),&*data.value);
+        }
         if(!c.admit||!c.admit(*fmt->url))return Play::failure(NativeResolveError::rejected);
         r.title=data.value->auto_title().value_or(u"Youtube-"+r.resource_id);
         return Play::success({std::move(r),*fmt->url,{},native_ytdl_song_info(*data.value),false,{}});
