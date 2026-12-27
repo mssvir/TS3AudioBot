@@ -28,7 +28,7 @@ struct NativeWebResponse {
     NativeWebError error=NativeWebError::invalid;
     long status=0;
     std::string body{},content_type{};
-    std::optional<std::string> redirect_location;
+    std::optional<std::string> redirect_location{};
     std::optional<NativeJson> json()const{
         if(error!=NativeWebError::none)return {};
         auto result=NativeJsonParser::parse(body);

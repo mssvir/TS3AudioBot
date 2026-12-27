@@ -3,6 +3,7 @@
 #pragma once
 #include "mssv/native_pinned_session_library.h"
 #include "mssv/native_ytdl_capture.h"
+#include "mssv/native_ytdl_elf_closure.h"
 #include <sys/xattr.h>
 
 namespace mssv {
@@ -81,6 +82,7 @@ class PinnedFile final {
         :path_(std::move(path)),image_(std::move(image)),executable_(executable){}
 public:
     [[nodiscard]] const std::string& path()const noexcept{return path_;}
+    [[nodiscard]] int fd()const noexcept{return image_.fd();}
     [[nodiscard]] bool unchanged()const{
         if(geteuid()==0||!image_.unchanged()||!immutable_parents(path_))return false;
         struct stat held{},named{};
@@ -104,7 +106,8 @@ public:
 // For a Python zipapp, invoke the pinned ELF interpreter explicitly in
 // isolated mode; the script's shebang and PATH are never used to select it.
 // The pinned sandbox helper performs kernel confinement before extractor exec.
-// Listed artifact pins do not establish transitive dynamic import closure.
+// Declared ELF dependencies are checked before admission; dynamic imports
+// remain constrained by the exact-file rules and require qualification.
 // Never accept a sandbox plan or manifest pins from a resolver request.
 class NativeYtdlTrustedLaunch final {
     using File=ytdl_trust_detail::PinnedFile;
@@ -166,6 +169,14 @@ public:
             auto pin=std::find_if(dependencies.begin(),dependencies.end(),[&](const auto& file){return file.path==path;});
             if(pin==dependencies.end()||!File::open(*pin,true))return {};
         }
+        std::vector<ytdl_trust_detail::ElfArtifact> artifacts;
+        artifacts.reserve(files.size()+3);
+        artifacts.push_back({sandbox->path(),sandbox->fd(),false,true});
+        artifacts.push_back({pinned->path(),pinned->fd(),false,!interpreter});
+        if(python)artifacts.push_back({python->path(),python->fd(),false,true});
+        for(const auto& file:files)artifacts.push_back({file.path(),file.fd(),true,
+            std::ranges::find(profile.executable_dependencies,file.path())!=profile.executable_dependencies.end()});
+        if(!ytdl_trust_detail::admitted_elf_closure(artifacts))return {};
         const auto initial=ytdl_backend_detail::metadata_invocation(program.path,NativeYtdlOperation::search,"admission");
         if(!initial||!parse_plan(make_plan(profile,*initial,interpreter?interpreter->path:std::string{})))return {};
         return std::shared_ptr<const NativeYtdlTrustedLaunch>(new NativeYtdlTrustedLaunch(
