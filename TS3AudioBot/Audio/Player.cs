@@ -8,6 +8,7 @@
 // program. If not, see <https://opensource.org/licenses/OSL-3.0>.
 
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using TS3AudioBot.Config;
 using TS3AudioBot.Helper;
@@ -23,6 +24,24 @@ namespace TS3AudioBot.Audio
 	{
 		private const Codec SendCodec = Codec.OpusMusic;
 		private readonly DedicatedTaskScheduler scheduler;
+		// Player command state is confined to the bot scheduler. Producer-side
+		// concurrent reads and publications have their own atomic generation.
+		private object? pendingStart;
+		private bool disposed;
+		internal object? SourceAttachment { get; private set; }
+
+		private sealed class SourceEndEvent : EventArgs
+		{
+			internal readonly object Attachment;
+			internal readonly object Source;
+			internal readonly EventArgs Event;
+			internal SourceEndEvent(object attachment, object source, EventArgs args)
+			{
+				Attachment = attachment;
+				Source = source;
+				Event = args;
+			}
+		}
 
 		public IPlayerSource? CurrentPlayerSource { get; private set; }
 		public StallCheckPipe StallCheckPipe { get; }
@@ -36,14 +55,14 @@ namespace TS3AudioBot.Audio
 		public Player(ConfRoot confRoot, ConfBot config, DedicatedTaskScheduler scheduler, Id id)
 		{
 			this.scheduler = scheduler;
+			MergePipe = NativePcmMix.CreatePipe();
 
 			FfmpegProducer = new FfmpegProducer(confRoot.Tools.Ffmpeg, scheduler, id);
 			StallCheckPipe = new StallCheckPipe();
-			VolumePipe = new VolumePipe();
+			VolumePipe = NativePcmGain.CreatePipe();
 			Volume = config.Audio.Volume.Default;
-			EncoderPipe = new EncoderPipe(SendCodec) { Bitrate = ScaleBitrate(config.Audio.Bitrate) };
+			EncoderPipe = NativeOpusEncoder.CreatePipe(SendCodec, ScaleBitrate(config.Audio.Bitrate));
 			TimePipe = new PreciseTimedPipe(EncoderPipe, id) { ReadBufferSize = EncoderPipe.PacketSize };
-			MergePipe = new PassiveMergePipe();
 
 			config.Audio.Bitrate.Changed += (s, e) => EncoderPipe.Bitrate = ScaleBitrate(e.NewValue);
 
@@ -61,19 +80,71 @@ namespace TS3AudioBot.Audio
 		public event AsyncEventHandler? OnSongEnd;
 		public event AsyncEventHandler<SongInfoChanged>? OnSongUpdated;
 
-		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() => OnSongEnd.InvokeAsync(this, EventArgs.Empty));
-		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() => OnSongUpdated.InvokeAsync(this, e));
+		private bool IsCurrentSourceEvent(object? sender, EventArgs args)
+			=> pendingStart == null && sender != null && ReferenceEquals(sender, CurrentPlayerSource) &&
+				(!ReferenceEquals(sender, FfmpegProducer) || FfmpegProducer.IsCurrentEvent(args));
 
-		public async Task Play(PlayResource res)
+		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() =>
+			IsCurrentSourceEvent(o, e) && SourceAttachment != null
+				? OnSongEnd.InvokeAsync(this, new SourceEndEvent(SourceAttachment, o!, e))
+				: Task.CompletedTask);
+
+		internal bool IsCurrentEndEvent(EventArgs args)
+			=> args is SourceEndEvent end && ReferenceEquals(SourceAttachment, end.Attachment) &&
+				IsCurrentSourceEvent(end.Source, end.Event);
+
+		// Always queue rather than inline a deferred natural EOF on the bot
+		// scheduler. No new worker, and no recursion through command finally.
+		internal Task PostCommand(Func<Task> action)
+			=> Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
+		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() =>
+			IsCurrentSourceEvent(o, e) ? OnSongUpdated.InvokeAsync(this, e) : Task.CompletedTask);
+
+		public async Task Play(PlayResource res) { await TryPlay(res); }
+
+		internal bool CancelPendingStart()
 		{
-			if (res is MediaPlayResource mres && mres.IsIcyStream)
-				await FfmpegProducer.AudioStartIcy(res.PlayUri);
-			else
-				await FfmpegProducer.AudioStart(res.PlayUri, res.PlayInfo?.StartOffset);
-			Play(FfmpegProducer);
+			if (pendingStart == null) return false;
+			Stop();
+			return true;
+		}
+
+		internal async Task<bool> TryPlay(PlayResource res)
+		{
+			if (disposed) throw new ObjectDisposedException(nameof(Player));
+			CancelPendingStart();
+			var ticket = new object();
+			pendingStart = ticket;
+			try
+			{
+				var result = await FfmpegProducer.StartForPlayer(res.PlayUri, res.PlayInfo?.StartOffset,
+					res is MediaPlayResource mres && mres.IsIcyStream);
+				if (!ReferenceEquals(pendingStart, ticket)) return false;
+				if (!result.Ok)
+					throw Error.LocalStr("Unable to start audio source.");
+				AttachSource(FfmpegProducer);
+				pendingStart = null;
+				return true;
+			}
+			catch (Exception ex)
+			{
+				// A failed, superseded operation must not stop or report failure
+				// against the newer source. A current failure clears the player.
+				if (!ReferenceEquals(pendingStart, ticket)) return false;
+				Stop();
+				if (ex is AudioBotException) throw;
+				throw Error.Exception(ex).LocalStr("Unable to start audio source.");
+			}
 		}
 
 		public void Play(IPlayerSource source)
+		{
+			if (disposed) throw new ObjectDisposedException(nameof(Player));
+			CancelPendingStart();
+			AttachSource(source);
+		}
+
+		private void AttachSource(IPlayerSource source)
 		{
 			var oldSource = CurrentPlayerSource;
 			if (oldSource != source)
@@ -87,6 +158,7 @@ namespace TS3AudioBot.Audio
 				MergePipe.Add(source);
 				CurrentPlayerSource = source;
 			}
+			SourceAttachment = new object();
 			// Start Ticker
 			TimePipe.AudioTimer.Reset();
 			TimePipe.Paused = false;
@@ -104,9 +176,15 @@ namespace TS3AudioBot.Audio
 
 		public void Stop()
 		{
-			CurrentPlayerSource?.Dispose();
-			if (MergePipe.Count <= 1)
+			pendingStart = null;
+			SourceAttachment = null;
+			var oldSource = CurrentPlayerSource;
+			CurrentPlayerSource = null;
+			if (MergePipe.Count == 0 || (oldSource != null && MergePipe.Count == 1))
 				TimePipe.Paused = true;
+			// Pending ICY may not have been attached yet.
+			if (!ReferenceEquals(oldSource, FfmpegProducer)) FfmpegProducer.AudioStop();
+			CleanSource(oldSource);
 		}
 
 		public void StopAll()
@@ -152,8 +230,9 @@ namespace TS3AudioBot.Audio
 
 		public void Dispose()
 		{
+			if (disposed) return;
+			disposed = true;
 			StopAll();
-			CleanSource(CurrentPlayerSource);
 			TimePipe.Dispose();
 			FfmpegProducer.Dispose();
 			EncoderPipe.Dispose();

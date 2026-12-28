@@ -30,6 +30,9 @@ namespace TS3AudioBot
 		public const int ExitCodeOk = 0;
 		public const int ExitCodeMalformedArguments = 1;
 		public const int ExitCodeLibopusLoadError = 2;
+		public const int ExitCodePcmGainBackendError = 4;
+		public const int ExitCodeOpusEncoderBackendError = 5;
+		public const int ExitCodeFfmpegBackendError = 3;
 
 		public static int Main(string[] args)
 		{
@@ -47,7 +50,7 @@ namespace TS3AudioBot
 			{
 				Console.WriteLine(HelpText.AutoBuild(parsedArgs, h =>
 				{
-					h.Heading = $"TS3AudioBot {SystemData.AssemblyData}";
+					h.Heading = $"KBTS3AudioBot {SystemData.AssemblyData}";
 					h.Copyright = "";
 					return HelpText.DefaultParsingErrorsHandler(parsedArgs, h);
 				}));
@@ -60,6 +63,9 @@ namespace TS3AudioBot
 				return ExitCodeOk;
 			}
 
+			if (setup.ProbeDatabase != null)
+				return CompatibilityProbe.Run(setup.ProbeDatabase, Console.Out);
+
 			if (setup.ShowStatsExample)
 			{
 				Console.WriteLine("The bot will contribute to the stats counter about once per day.");
@@ -70,7 +76,57 @@ namespace TS3AudioBot
 				return ExitCodeOk;
 			}
 
+			Audio.FfmpegProcessMode ffmpegMode;
+			try
+			{
+				ffmpegMode = Audio.FfmpegProcessFactory.PreflightConfigured();
+			}
+			catch (Exception)
+			{
+				// Do not expose paths, environment values or loader details.
+				Console.Error.WriteLine("FFmpeg backend preflight failed");
+				return ExitCodeFfmpegBackendError;
+			}
+
+			bool nativePcmGain;
+			try
+			{
+				nativePcmGain = Audio.NativePcmGain.PreflightConfigured();
+			}
+			catch (Exception)
+			{
+				Console.Error.WriteLine("PCM gain backend preflight failed");
+				return ExitCodePcmGainBackendError;
+			}
+
+			if (setup.ProbePcmGain)
+			{
+				Console.WriteLine(nativePcmGain ? "PCM_GAIN_PROBE_PASS backend=native" : "PCM_GAIN_PROBE_PASS backend=managed");
+				return ExitCodeOk;
+			}
+
+			bool nativeOpusEncoder;
+			try
+			{
+				nativeOpusEncoder = Audio.NativeOpusEncoder.PreflightConfigured();
+			}
+			catch (Exception)
+			{
+				Console.Error.WriteLine("Opus encoder backend preflight failed");
+				return ExitCodeOpusEncoderBackendError;
+			}
+			if (setup.ProbeOpusEncoder)
+			{
+				Console.WriteLine(nativeOpusEncoder ? "OPUS_ENCODER_PROBE_PASS backend=native" : "OPUS_ENCODER_PROBE_PASS backend=managed");
+				return ExitCodeOk;
+			}
+
 			SetupLog();
+			if (nativeOpusEncoder)
+				Log.Info("Opus encoder backend: native");
+			if (nativePcmGain)
+				Log.Info("PCM gain backend: native");
+			Log.Info("FFmpeg process backend: {0}", ffmpegMode == Audio.FfmpegProcessMode.Managed ? "managed" : "native");
 			if (!SetupLibopus())
 				return ExitCodeLibopusLoadError;
 
@@ -99,7 +155,7 @@ namespace TS3AudioBot
 				var configFileInfo = new FileInfo("NLog.config");
 				if (!configFileInfo.Exists)
 				{
-					using var configStream = Util.GetEmbeddedFile("TS3AudioBot.Resources.NLog.config")!;
+					using var configStream = Util.GetEmbeddedFile("KBTS3AudioBot.Resources.NLog.config")!;
 					using var configFileStream = configFileInfo.OpenWrite();
 					configStream.CopyTo(configFileStream);
 				}
@@ -127,7 +183,7 @@ namespace TS3AudioBot
 
 		public static void LogHeader()
 		{
-			Log.Info("[============ TS3AudioBot started =============]");
+			Log.Info("[============ KBTS3AudioBot started =============]");
 			Log.Info("[ Date: {0}", DateTime.Now.ToString("dddd, dd MMMM yyyy HH:mm:ss", CultureInfo.InvariantCulture));
 			Log.Info("[ Version: {0}", SystemData.AssemblyData);
 			Log.Info("[ Build: {0}", SystemData.AssemblyData.BuildConfiguration);
@@ -161,6 +217,14 @@ namespace TS3AudioBot
 		public bool ShowStatsExample { get; set; }
 		[Option('V', "version", HelpText = "Gets the bot version.")]
 		public bool ShowVersion { get; set; }
+		[Option("probe-database", HelpText = "Read-only compatibility check on an offline database copy; does not start the bot.")]
+		public string? ProbeDatabase { get; set; }
+
+		[Option("probe-pcm-gain", HelpText = "Check the configured PCM gain backend without starting a bot.")]
+		public bool ProbePcmGain { get; set; }
+
+		[Option("probe-opus-encoder", HelpText = "Check the configured Opus encoder backend without starting a bot.")]
+		public bool ProbeOpusEncoder { get; set; }
 
 		// -i --interactive, minimal ui/console tool to execute basic stuff like
 		// create bot, excute commands

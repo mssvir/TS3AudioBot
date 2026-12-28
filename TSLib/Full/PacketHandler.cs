@@ -65,6 +65,7 @@ namespace TSLib.Full
 		private int closed; // bool
 
 		public PacketEvent<TIn>? PacketEvent;
+		public VoicePacketEvent<TIn>? VoicePacketEvent;
 		public Action<Reason?>? StopEvent;
 
 		public PacketHandler(TsCrypt ts3Crypt, Id id)
@@ -140,7 +141,10 @@ namespace TSLib.Full
 				{
 					if (connect)
 					{
-						remoteAddress = address;
+						var peerAddress = address.Address;
+						remoteAddress = new IPEndPoint(peerAddress.AddressFamily == AddressFamily.InterNetworkV6
+							? new IPAddress(peerAddress.GetAddressBytes(), peerAddress.ScopeId)
+							: new IPAddress(peerAddress.GetAddressBytes()), address.Port);
 						socket = new Socket(address.AddressFamily, SocketType.Dgram, ProtocolType.Udp);
 						socket.Bind(new IPEndPoint(address.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0));
 
@@ -148,7 +152,8 @@ namespace TSLib.Full
 						socketEventArgs.SetBuffer(new byte[4096], 0, 4096);
 						socketEventArgs.Completed += FetchPacketEvent;
 						socketEventArgs.UserToken = this;
-						socketEventArgs.RemoteEndPoint = remoteAddress;
+						// The mutable receive endpoint must never alias our expected peer.
+						socketEventArgs.RemoteEndPoint = new IPEndPoint(address.AddressFamily == AddressFamily.InterNetwork ? IPAddress.Any : IPAddress.IPv6Any, 0);
 						socket.ReceiveFromAsync(socketEventArgs);
 					}
 					else
@@ -182,6 +187,7 @@ namespace TSLib.Full
 				resendTimer?.Dispose();
 				socket?.Dispose();
 				PacketEvent = null;
+				VoicePacketEvent = null;
 			}
 			StopEvent?.Invoke(closeReason);
 		}
@@ -344,7 +350,10 @@ namespace TSLib.Full
 
 					if (args.SocketError == SocketError.Success)
 					{
-						self.FetchPackets(args.Buffer.AsSpan(0, args.BytesTransferred));
+						// A connected client's resolved server peer must match the actual
+						// datagram source before decryption, timers or receive windows.
+						if (args.RemoteEndPoint is IPEndPoint peer && self.remoteAddress != null && self.remoteAddress.Equals(peer))
+							self.FetchPackets(args.Buffer.AsSpan(0, args.BytesTransferred), peer);
 					}
 					else
 					{
@@ -368,7 +377,7 @@ namespace TSLib.Full
 			}
 		}
 
-		private void FetchPackets(Span<byte> buffer)
+		private void FetchPackets(Span<byte> buffer, IPEndPoint peer)
 		{
 			var optpacket = Packet<TIn>.FromRaw(buffer);
 			// Invalid packet, ignore
@@ -384,7 +393,7 @@ namespace TSLib.Full
 				LogRaw.Trace("[I] Raw {0}", DebugUtil.DebugToHex(packet.Raw));
 
 			FindIncommingGenerationId(ref packet);
-			if (!tsCrypt.Decrypt(ref packet))
+			if (!tsCrypt.Decrypt(ref packet, out bool sessionAuthenticated))
 			{
 				LogRaw.Warn("Dropping not decryptable packet: {0}", DebugUtil.DebugToHex(packet.Raw));
 				return;
@@ -434,7 +443,12 @@ namespace TSLib.Full
 			}
 
 			if (passPacketToEvent)
+			{
+				if ((packet.PacketType == PacketType.Voice || packet.PacketType == PacketType.VoiceWhisper)
+					&& !packet.FragmentedFlag && !packet.CompressedFlag)
+					VoicePacketEvent?.Invoke(peer, sessionAuthenticated, ref packet);
 				PacketEvent?.Invoke(ref packet);
+			}
 		}
 
 		#region Packet checking
@@ -457,7 +471,16 @@ namespace TSLib.Full
 		}
 
 		private bool ReceiveVoice(ref Packet<TIn> packet, GenerationWindow window)
-			=> window.SetAndDrag(packet.PacketId);
+			=> TryAdvanceVoiceWindow(window, packet.PacketId);
+
+		internal static bool TryAdvanceVoiceWindow(GenerationWindow window, ushort wireId)
+		{
+			if (!window.IsInWindow(wireId)) return false;
+			// MappedToIndex accounts for wrap. AdvanceToExcluded by raw ID
+			// alone used to leave the receive generation behind at wrap.
+			window.Advance(window.MappedToIndex(wireId) + 1);
+			return true;
+		}
 
 		private bool ReceiveCommand(ref Packet<TIn> packet, RingQueue<Packet<TIn>> packetQueue, PacketType ackType)
 		{
@@ -800,4 +823,5 @@ namespace TSLib.Full
 	}
 
 	internal delegate void PacketEvent<TDir>(ref Packet<TDir> packet);
+	internal delegate void VoicePacketEvent<TDir>(IPEndPoint source, bool authenticated, ref Packet<TDir> packet);
 }

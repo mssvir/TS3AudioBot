@@ -32,6 +32,9 @@ struct ProcessSpec {
     std::optional<StderrCaptureOptions> stderr_capture;
     bool redirect_stdin{false};
     bool redirect_stdout{false};
+    bool discard_stderr{false};
+    int input_fd{-1}; // Borrowed CLOEXEC fd, duplicated onto the child's stdin.
+    bool restricted_environment{false}; // Fixed environment, cwd and descriptor set.
 };
 
 class LinuxProcessBackend final : public ProcessBackend {
@@ -59,6 +62,8 @@ public:
     [[nodiscard]] std::optional<StderrSnapshot> stderr_snapshot(ChildId child_id) const;
     [[nodiscard]] std::optional<std::int64_t> stderr_duration_ms(ChildId child_id) const noexcept;
     [[nodiscard]] bool stderr_drain_finished(ChildId child_id) const noexcept;
+    // Raw waitpid status, available only while the reaped leader is tracked.
+    [[nodiscard]] std::optional<int> leader_wait_status(ChildId child_id) const noexcept;
 
 private:
     struct TrackedChild;

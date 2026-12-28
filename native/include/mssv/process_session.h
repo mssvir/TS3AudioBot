@@ -44,6 +44,28 @@ MSSV_SESSION_API int32_t mssv_session_open(
     const char* executable, const char* const* arguments, uint32_t count,
     mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
 
+/* Same process and quota ownership, with stderr redirected to /dev/null.
+ * No capture thread or duration diagnostics. Suitable for nonblocking EOF
+ * polling where destroying a stderr reader could otherwise join a thread. */
+MSSV_SESSION_API int32_t mssv_session_open_quiet(
+    const char* executable, const char* const* arguments, uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
+/* Quiet subprocess with a fixed environment, cwd /, stdin /dev/null and
+ * no inherited descriptors above stderr. Intended for trusted external
+ * adapters. Executable/dependency admission and OS egress isolation are
+ * separate requirements. Existing session modes retain their environment. */
+MSSV_SESSION_API int32_t mssv_session_open_quiet_restricted(
+    const char* executable, const char* const* arguments, uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
+/* Quiet session with an admitted read-only regular file on stdin. The
+ * CLOEXEC descriptor must be >= 3 and remain open through this call.
+ * Its current file offset is shared with the child. No stdin pipe is returned. */
+MSSV_SESSION_API int32_t mssv_session_open_quiet_file(
+    const char* executable, const char* const* arguments, uint32_t count, int input_fd,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms);
+
 /* Transfer a blocking CLOEXEC descriptor once; -1 if unavailable.
  * The recipient closes it and handles SIGPIPE/EPIPE on writes.
  * Calls on one session must be externally serialized; fd I/O may be
@@ -54,6 +76,21 @@ MSSV_SESSION_API int32_t mssv_session_take_stdout(mssv_process_session* session)
 /* Return 1 only when the owned process group is quiescent and reaped,
  * 0 while not confirmed, -1 on invalid input/internal error. */
 MSSV_SESSION_API int32_t mssv_session_poll_exit(mssv_process_session* session);
+
+enum mssv_session_exit_kind {
+    MSSV_SESSION_EXIT_UNKNOWN = 0,
+    MSSV_SESSION_EXIT_CODE = 1,
+    MSSV_SESSION_EXIT_SIGNAL = 2,
+    MSSV_SESSION_EXIT_CANCELLED = 3
+};
+/* Additive ABI diagnostic, no polling or blocking. Return 1 only once
+ * cleanup has completed and the result is known; 0 before finalization,
+ * -1 for invalid arguments. On EXIT_CODE, value is the actual exit code;
+ * on EXIT_SIGNAL, the signal number. Explicit stop before natural
+ * finalization yields CANCELLED and value=0, not a fabricated exit code.
+ * The result remains available until destroy. Both outputs are initialized. */
+MSSV_SESSION_API int32_t mssv_session_exit_result(
+    mssv_process_session* session, int32_t* kind, int32_t* value);
 
 /* Return 1 with observed duration in milliseconds, 0 if unavailable, or
  * -1 for invalid arguments. Output initialized to -1 when unavailable.

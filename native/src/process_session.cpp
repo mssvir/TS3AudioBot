@@ -5,9 +5,12 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <memory>
 #include <new>
 #include <string>
+#include <sys/wait.h>
+#include <sys/stat.h>
 #include <utility>
 #include <vector>
 
@@ -85,7 +88,8 @@ bool append_argument(const char* value, std::size_t& remaining, std::string& out
     if (value == nullptr || remaining == 0) { return false; }
     const auto length = strnlen(value, remaining);
     if (length == remaining) { return false; }
-    out.assign(value, length);
+    // Independent range construction avoids newer alias-aware replace ABI.
+    out = std::string(value, length);
     remaining -= length + 1;
     return true;
 }
@@ -106,6 +110,8 @@ struct mssv_process_session {
     ChildId child{0};
     bool finished{false};
     std::int64_t duration_ms{-1};
+    int32_t exit_kind{MSSV_SESSION_EXIT_UNKNOWN};
+    int32_t exit_value{0};
     std::optional<std::chrono::steady_clock::time_point> group_exit_at;
 
     void refresh_duration() noexcept
@@ -124,8 +130,18 @@ struct mssv_process_session {
             if (!group_exit_at) { group_exit_at = now; }
             if (backend.stderr_drain_finished(child) || now - *group_exit_at >= 100ms) {
                 refresh_duration();
+                const auto status = backend.leader_wait_status(child);
                 finished = backend.reap(child);
-                if (finished) { slot.release(); }
+                if (finished) {
+                    if (status && WIFEXITED(*status)) {
+                        exit_kind = MSSV_SESSION_EXIT_CODE;
+                        exit_value = WEXITSTATUS(*status);
+                    } else if (status && WIFSIGNALED(*status)) {
+                        exit_kind = MSSV_SESSION_EXIT_SIGNAL;
+                        exit_value = WTERMSIG(*status);
+                    }
+                    slot.release();
+                }
             }
         }
         return finished;
@@ -154,9 +170,11 @@ extern "C" int32_t mssv_session_configure_limit(const uint32_t limit)
     return EBUSY;
 }
 
-extern "C" int32_t mssv_session_open(
+namespace {
+int32_t open_session(
     const char* executable, const char* const* arguments, const uint32_t count,
-    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms, bool quiet,
+    int input_fd = -1, bool restricted_environment = false)
 {
     if (out != nullptr) { *out = nullptr; }
     set_error(native_error, 0);
@@ -183,9 +201,12 @@ extern "C" int32_t mssv_session_open(
             spec.arguments.push_back(std::move(value));
         }
         // Only a structured duration can leave the stderr capture.
-        spec.stderr_capture = StderrCaptureOptions{4096, {}, true};
-        spec.redirect_stdin = true;
+        if (!quiet) { spec.stderr_capture = StderrCaptureOptions{4096, {}, true}; }
+        spec.discard_stderr = quiet;
+        spec.redirect_stdin = input_fd < 0 && !restricted_environment;
+        spec.input_fd = input_fd;
         spec.redirect_stdout = true;
+        spec.restricted_environment = restricted_environment;
         SessionSlot reservation;
         if (!reservation.held()) {
             if (retry_after_ms != nullptr) { *retry_after_ms = quota_retry_ms; }
@@ -211,6 +232,45 @@ extern "C" int32_t mssv_session_open(
         return MSSV_SESSION_SPAWN_FAILED;
     }
 }
+} // namespace
+
+extern "C" int32_t mssv_session_open(
+    const char* executable, const char* const* arguments, const uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, false);
+}
+
+extern "C" int32_t mssv_session_open_quiet(
+    const char* executable, const char* const* arguments, const uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, true);
+}
+
+extern "C" int32_t mssv_session_open_quiet_restricted(
+    const char* executable, const char* const* arguments, const uint32_t count,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, true, -1, true);
+}
+
+extern "C" int32_t mssv_session_open_quiet_file(
+    const char* executable, const char* const* arguments, const uint32_t count, int input_fd,
+    mssv_process_session** out, int32_t* native_error, uint32_t* retry_after_ms)
+{
+    const int flags = input_fd >= 3 ? fcntl(input_fd, F_GETFL) : -1;
+    const int fd_flags = flags >= 0 ? fcntl(input_fd, F_GETFD) : -1;
+    struct stat status{};
+    if (flags < 0 || (flags & (O_ACCMODE | O_PATH)) != O_RDONLY || fd_flags < 0 ||
+        !(fd_flags & FD_CLOEXEC) || fstat(input_fd, &status) != 0 || !S_ISREG(status.st_mode)) {
+        if (out != nullptr) { *out = nullptr; }
+        set_error(native_error, EINVAL);
+        if (retry_after_ms != nullptr) { *retry_after_ms = 0; }
+        return MSSV_SESSION_INVALID_ARGUMENT;
+    }
+    return open_session(executable, arguments, count, out, native_error, retry_after_ms, true, input_fd);
+}
 
 extern "C" int32_t mssv_session_take_stdin(mssv_process_session* session)
 {
@@ -227,6 +287,18 @@ extern "C" int32_t mssv_session_poll_exit(mssv_process_session* session)
     if (session == nullptr) { return -1; }
     try { return session->poll_exit() ? 1 : 0; }
     catch (...) { return -1; }
+}
+
+extern "C" int32_t mssv_session_exit_result(
+    mssv_process_session* session, int32_t* kind, int32_t* value)
+{
+    if (kind != nullptr) { *kind = MSSV_SESSION_EXIT_UNKNOWN; }
+    if (value != nullptr) { *value = 0; }
+    if (session == nullptr || kind == nullptr || value == nullptr || kind == value) { return -1; }
+    if (!session->finished || session->exit_kind == MSSV_SESSION_EXIT_UNKNOWN) { return 0; }
+    *kind = session->exit_kind;
+    *value = session->exit_value;
+    return 1;
 }
 
 extern "C" int32_t mssv_session_duration_ms(mssv_process_session* session, int64_t* out)
@@ -254,7 +326,11 @@ extern "C" int32_t mssv_session_stop(
         // It can win a race with the preceding wait deadline; never signal an
         // already finalized group again merely because exit_observed was false.
         session->finished = stop.reaped;
-        if (session->finished) { session->slot.release(); }
+        if (session->finished) {
+            session->exit_kind = MSSV_SESSION_EXIT_CANCELLED;
+            session->exit_value = 0;
+            session->slot.release();
+        }
         return session->finished ? 0 : ETIMEDOUT;
     } catch (...) {
         return EIO;

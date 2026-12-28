@@ -11,8 +11,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace TS3AudioBot.Audio
 {
-	// Experimental interop only. No production factory calls this class yet.
-	// The eventual canary must validate the exact trusted library before loading it.
+	// Native session interop requires a pinned library image. The service
+	// selection and preflight are explicit and fail closed.
 	internal sealed class NativeFfmpegSession : IDisposable
 	{
 		private const int MaxArguments = 256;
@@ -22,13 +22,27 @@ namespace TS3AudioBot.Audio
 
 		private NativeFfmpegSession(SessionHandle handle) => this.handle = handle;
 
+		internal static void Preflight()
+		{
+			if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+				throw new PlatformNotSupportedException("Native FFmpeg sessions require Linux");
+			NativeMethods.EnsureLoaded();
+			if (NativeMethods.Version() != 1)
+				throw new NotSupportedException("Unsupported native FFmpeg session ABI");
+		}
+
+		// Called once by the service preflight, before admitting any sessions.
+		internal static void ConfigureServiceLimit(uint limit)
+		{
+			int error = NativeMethods.ConfigureLimit(limit);
+			if (error != 0)
+				throw new Win32Exception(error, "Native FFmpeg session limit rejected");
+		}
+
 		public static NativeFfmpegSession Open(string executable, IReadOnlyList<string> arguments)
 		{
 			ValidateArguments(executable, arguments);
-			if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-				throw new PlatformNotSupportedException("Native FFmpeg sessions require Linux");
-			if (NativeMethods.Version() != 1)
-				throw new NotSupportedException("Unsupported native FFmpeg session ABI");
+			Preflight();
 
 			// Marshal argv directly, with no command-line or shell parser.
 			var strings = new IntPtr[arguments.Count + 1];
@@ -180,10 +194,23 @@ namespace TS3AudioBot.Audio
 
 		private static class NativeMethods
 		{
-			private const string Library = "libmssv_process_session.so.1";
+			private const string Library = NativeSessionLibrary.ImportName;
+
+			static NativeMethods()
+			{
+				// Use a private import name; never fall back to a search-path
+				// copy of libmssv_process_session.so.1. Other imports keep
+				// their ordinary resolution behavior.
+				NativeLibrary.SetDllImportResolver(typeof(NativeFfmpegSession).Assembly,
+					(name, _, __) => name == Library ? NativeSessionLibrary.GetHandle() : IntPtr.Zero);
+			}
+
+			internal static void EnsureLoaded() => NativeSessionLibrary.GetHandle();
 
 			[DllImport(Library, EntryPoint = "mssv_session_abi_version", CallingConvention = CallingConvention.Cdecl)]
 			internal static extern uint Version();
+			[DllImport(Library, EntryPoint = "mssv_session_configure_limit", CallingConvention = CallingConvention.Cdecl)]
+			internal static extern int ConfigureLimit(uint limit);
 			[DllImport(Library, EntryPoint = "mssv_session_open", CallingConvention = CallingConvention.Cdecl)]
 			internal static extern int Open(IntPtr executable, IntPtr arguments, uint count,
 				out SessionHandle session, out int nativeError, out uint retryAfterMs);

@@ -173,6 +173,23 @@ void test_truncation_drops_partial_secret_suffix(const std::string& fixture)
     expect(backend.reap(attempt.child_id), "boundary fixture must be reaped");
 }
 
+void test_redaction_marker_expands_and_preserves_tail(const std::string& fixture)
+{
+    const std::string secret="QZ";
+    const std::string prefix="diagnostic-before-[redacted]";
+    constexpr std::size_t capture_limit=128;
+    LinuxProcessBackend backend(ProcessSpec{
+        fixture,{"emit-stderr",secret},StderrCaptureOptions{capture_limit,{secret}},
+    });
+    const auto attempt=backend.spawn();
+    expect(attempt.started,"short literal fixture starts");
+    expect(backend.wait_for_exit(attempt.child_id,std::chrono::seconds{3}),"short literal fixture exits");
+    const auto snapshot=wait_for_complete_stderr(backend,attempt.child_id,std::chrono::seconds{2});
+    expect(snapshot.truncated&&snapshot.text==prefix+std::string(capture_limit-prefix.size(),'X'),
+        "growing redaction preserves tail and capture limit");
+    expect(backend.reap(attempt.child_id),"short literal fixture reaped");
+}
+
 void test_graceful_stop_owns_group_and_reaps_process_tree(const std::string& fixture)
 {
     const auto marker = marker_path("tree-graceful");
@@ -290,8 +307,9 @@ void test_timeout_escalates_to_group_sigkill(const std::string& fixture)
 
 int main(const int argc, char** argv)
 {
-    if (argc != 2) {
-        std::cerr << "usage: linux_process_backend_integration_tests <fixture-path>\n";
+    const bool redaction_only=argc==3&&std::string_view(argv[2])=="--redaction-only";
+    if (argc != 2&&!redaction_only) {
+        std::cerr << "usage: linux_process_backend_integration_tests <fixture-path> [--redaction-only]\n";
         return 2;
     }
 
@@ -301,6 +319,11 @@ int main(const int argc, char** argv)
         test_invalid_stderr_capture_is_fail_closed(fixture);
         test_bounded_stderr_is_drained_and_redacted(fixture);
         test_truncation_drops_partial_secret_suffix(fixture);
+        test_redaction_marker_expands_and_preserves_tail(fixture);
+        if(redaction_only){
+            std::cout << "mssv Linux process backend redaction tests: ok\n";
+            return 0;
+        }
         test_graceful_stop_owns_group_and_reaps_process_tree(fixture);
         test_stubborn_descendant_prevents_false_graceful_completion(fixture);
         test_timeout_escalates_to_group_sigkill(fixture);

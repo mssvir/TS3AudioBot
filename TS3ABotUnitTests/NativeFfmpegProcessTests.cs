@@ -13,6 +13,69 @@ namespace TS3ABotUnitTests
 	public class NativeFfmpegProcessTests
 	{
 		[Test]
+		public void ConfirmedCleanupPermitsFurtherStarts()
+		{
+			var fence = new NativeFfmpegAdmissionFence();
+			Assert.AreEqual(1, fence.Start(() => 1));
+			fence.Stop(() => { });
+			Assert.AreEqual(2, fence.Start(() => 2));
+		}
+
+		[Test]
+		public void UnknownCleanupBlocksNewStartsButAllowsFurtherCleanup()
+		{
+			var fence = new NativeFfmpegAdmissionFence();
+			Assert.Throws<IOException>(() => fence.Stop(() => throw new IOException("synthetic stop failure")));
+			int starts = 0;
+			Assert.Throws<InvalidOperationException>(() => fence.Start(() => ++starts));
+			fence.Stop(() => { });
+			Assert.Throws<InvalidOperationException>(() => fence.Start(() => ++starts));
+			Assert.AreEqual(0, starts);
+		}
+
+		[Test]
+		public void FailedStartDoesNotByItselfCloseAdmission()
+		{
+			var fence = new NativeFfmpegAdmissionFence();
+			Assert.Throws<IOException>(() => fence.Start<int>(() => throw new IOException("synthetic spawn failure")));
+			Assert.AreEqual(1, fence.Start(() => 1));
+		}
+
+		[Test]
+		[Timeout(10000)]
+		public void ConcurrentStartCannotPassAnInProgressFailedStop()
+		{
+			var fence = new NativeFfmpegAdmissionFence();
+			using var stopping = new ManualResetEventSlim();
+			using var starting = new ManualResetEventSlim();
+			using var finish = new ManualResetEventSlim();
+			int starts = 0;
+			var stop = Task.Run(() => Assert.Throws<IOException>(() => fence.Stop(() =>
+			{
+				stopping.Set();
+				if (!finish.Wait(TimeSpan.FromSeconds(5)))
+					throw new TimeoutException();
+				throw new IOException("synthetic stop failure");
+			})));
+			Task? start = null;
+			try
+			{
+				Assert.IsTrue(stopping.Wait(TimeSpan.FromSeconds(2)));
+				start = Task.Run(() =>
+				{
+					starting.Set();
+					Assert.Throws<InvalidOperationException>(() => fence.Start(() => Interlocked.Increment(ref starts)));
+				});
+				Assert.IsTrue(starting.Wait(TimeSpan.FromSeconds(2)));
+				Assert.IsFalse(start.IsCompleted);
+			}
+			finally { finish.Set(); }
+			Assert.IsTrue(stop.Wait(TimeSpan.FromSeconds(2)));
+			Assert.IsTrue(start!.Wait(TimeSpan.FromSeconds(2)));
+			Assert.AreEqual(0, starts);
+		}
+
+		[Test]
 		public void DurationFormatMatchesReferenceConsumer()
 		{
 			Assert.AreEqual("Duration: 01:02:03.45",

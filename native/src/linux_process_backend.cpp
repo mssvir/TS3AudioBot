@@ -10,6 +10,8 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstring>
+#include <stdexcept>
 #include <fcntl.h>
 #include <limits>
 #include <mutex>
@@ -150,7 +152,20 @@ std::string redact_text(
 
         std::size_t position{0};
         while ((position = text.find(literal, position)) != std::string::npos) {
-            text.replace(position, literal.size(), redaction_marker);
+            // The marker is static and the literal is separate from text.
+            // Avoid GCC 15's newer alias-aware std::string replacement ABI
+            // while preserving the previous redaction and truncation rules.
+            const auto old_size=text.size();
+            const auto tail=old_size-position-literal.size();
+            const auto base=old_size-literal.size();
+            if(redaction_marker.size()>text.max_size()-base)
+                throw std::length_error("redaction size");
+            const auto new_size=base+redaction_marker.size();
+            if(new_size>old_size)text.resize(new_size);
+            std::memmove(text.data()+position+redaction_marker.size(),
+                text.data()+position+literal.size(),tail);
+            std::memcpy(text.data()+position,redaction_marker.data(),redaction_marker.size());
+            if(new_size<old_size)text.resize(new_size);
             position += redaction_marker.size();
         }
     }
@@ -443,7 +458,10 @@ private:
         const auto remaining = max_bytes_ - buffer_.size();
         const auto accepted = std::min(remaining, size);
         try {
-            buffer_.append(data, accepted);
+            // data belongs to the pipe-reader's separate stack buffer.
+            const auto previous=buffer_.size();
+            buffer_.resize(previous+accepted);
+            if(accepted)std::memcpy(buffer_.data()+previous,data,accepted);
         } catch (...) {
             truncated_ = true;
             return;
@@ -473,6 +491,7 @@ private:
 struct LinuxProcessBackend::TrackedChild {
     ChildId child_id{0};
     bool leader_reaped{false};
+    std::optional<int> leader_status;
     std::unique_ptr<StderrCapture> stderr_capture;
     RedirectPipe stdin_pipe;
     RedirectPipe stdout_pipe;
@@ -490,6 +509,9 @@ LinuxProcessBackend::~LinuxProcessBackend()
 
 SpawnAttempt LinuxProcessBackend::spawn()
 {
+#ifndef MSSV_HAVE_RESTRICTED_SPAWN
+    if (spec_.restricted_environment) { return {false, 0, ENOTSUP}; }
+#endif
     if (spec_.executable.empty() || contains_embedded_null(spec_.executable)) {
         return {false, 0, ENOENT};
     }
@@ -533,6 +555,10 @@ SpawnAttempt LinuxProcessBackend::spawn()
 
     std::vector<std::string> command;
     std::vector<char*> argv;
+    // Per-spawn storage avoids reading or modifying the daemon's process-wide
+    // environment from a worker. No proxy, loader or Python path inheritance.
+    std::vector<std::string> environment;
+    std::vector<char*> envp;
     try {
         command.reserve(spec_.arguments.size() + 1);
         command.push_back(spec_.executable);
@@ -543,6 +569,15 @@ SpawnAttempt LinuxProcessBackend::spawn()
             argv.push_back(element.data());
         }
         argv.push_back(nullptr);
+        if (spec_.restricted_environment) {
+            environment = {"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8",
+                "LC_ALL=C.UTF-8", "XDG_CONFIG_HOME=/nonexistent", "XDG_CACHE_HOME=/nonexistent",
+                "XDG_DATA_HOME=/nonexistent", "PYTHONNOUSERSITE=1", "PYTHONDONTWRITEBYTECODE=1",
+                "PYTHONSAFEPATH=1"};
+            envp.reserve(environment.size() + 1);
+            for (auto& element : environment) { envp.push_back(element.data()); }
+            envp.push_back(nullptr);
+        }
     } catch (const std::bad_alloc&) {
         // Preserve the supervisor's admission bookkeeping on allocation failure.
         return {false, 0, ENOMEM};
@@ -556,7 +591,8 @@ SpawnAttempt LinuxProcessBackend::spawn()
 
     posix_spawn_file_actions_t file_actions{};
     bool file_actions_initialized{false};
-    if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout) {
+    if (tracked_child->stderr_capture != nullptr || spec_.redirect_stdin || spec_.redirect_stdout ||
+        spec_.discard_stderr || spec_.input_fd >= 0 || spec_.restricted_environment) {
         native_error = posix_spawn_file_actions_init(&file_actions);
         file_actions_initialized = native_error == 0;
     }
@@ -577,17 +613,53 @@ SpawnAttempt LinuxProcessBackend::spawn()
                 &file_actions,
                 tracked_child->stderr_capture->write_fd());
         }
+    } else if (native_error == 0 && spec_.discard_stderr) {
+        native_error = posix_spawn_file_actions_addopen(&file_actions, STDERR_FILENO,
+            "/dev/null", O_WRONLY, 0);
     }
 
-    if (native_error == 0 && spec_.redirect_stdin) {
+    if (native_error == 0 && spec_.input_fd >= 0) {
+        native_error = posix_spawn_file_actions_adddup2(&file_actions, spec_.input_fd, STDIN_FILENO);
+    } else if (native_error == 0 && spec_.redirect_stdin) {
         native_error = tracked_child->stdin_pipe.add_actions(file_actions, 0, STDIN_FILENO);
     }
     if (native_error == 0 && spec_.redirect_stdout) {
         native_error = tracked_child->stdout_pipe.add_actions(file_actions, 1, STDOUT_FILENO);
     }
 
+    if (native_error == 0 && spec_.restricted_environment) {
+#ifdef MSSV_HAVE_RESTRICTED_SPAWN
+        native_error = posix_spawn_file_actions_addopen(&file_actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+        if (native_error == 0) {
+            native_error = posix_spawn_file_actions_addchdir_np(&file_actions, "/");
+        }
+        // Requires glibc >= 2.34 (Debian 12 baseline). The operation is in the
+        // child, after stdio duplication, so concurrent opens in the daemon
+        // cannot escape a parent-side descriptor enumeration.
+        if (native_error == 0) {
+            native_error = posix_spawn_file_actions_addclosefrom_np(&file_actions, STDERR_FILENO + 1);
+        }
+#endif
+    }
+
+    short spawn_flags = POSIX_SPAWN_SETPGROUP;
+    if (native_error == 0 && spec_.restricted_environment) {
+        sigset_t empty{}, defaults{};
+        if (sigemptyset(&empty) != 0 || sigemptyset(&defaults) != 0 ||
+            sigaddset(&defaults, SIGPIPE) != 0 || sigaddset(&defaults, SIGTERM) != 0 ||
+            sigaddset(&defaults, SIGINT) != 0 || sigaddset(&defaults, SIGHUP) != 0 ||
+            sigaddset(&defaults, SIGQUIT) != 0) {
+            native_error = errno;
+        } else {
+            native_error = posix_spawnattr_setsigmask(&attributes, &empty);
+            if (native_error == 0) {
+                native_error = posix_spawnattr_setsigdefault(&attributes, &defaults);
+            }
+            spawn_flags |= POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+        }
+    }
     if (native_error == 0) {
-        native_error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        native_error = posix_spawnattr_setflags(&attributes, spawn_flags);
     }
     if (native_error == 0) {
         native_error = posix_spawnattr_setpgroup(&attributes, 0);
@@ -601,7 +673,7 @@ SpawnAttempt LinuxProcessBackend::spawn()
             file_actions_initialized ? &file_actions : nullptr,
             &attributes,
             argv.data(),
-            environ);
+            spec_.restricted_environment ? envp.data() : environ);
     }
 
     if (file_actions_initialized) {
@@ -654,6 +726,7 @@ bool LinuxProcessBackend::wait_for_exit(
             int status{0};
             const auto wait_result = waitpid(process_id, &status, WNOHANG);
             if (wait_result == process_id) {
+                tracked->leader_status = status;
                 tracked->leader_reaped = true;
             } else if (wait_result < 0) {
                 if (errno == EINTR) {
@@ -700,6 +773,7 @@ bool LinuxProcessBackend::reap(const ChildId child_id)
         while (true) {
             const auto wait_result = waitpid(process_id, &status, WNOHANG);
             if (wait_result == process_id) {
+                (*tracked)->leader_status = status;
                 (*tracked)->leader_reaped = true;
                 break;
             }
@@ -759,6 +833,12 @@ bool LinuxProcessBackend::stderr_drain_finished(const ChildId child_id) const no
     const auto* tracked = find_tracked(child_id);
     return tracked == nullptr || tracked->stderr_capture == nullptr
         || tracked->stderr_capture->drain_finished();
+}
+
+std::optional<int> LinuxProcessBackend::leader_wait_status(const ChildId child_id) const noexcept
+{
+    const auto* tracked = find_tracked(child_id);
+    return tracked == nullptr ? std::nullopt : tracked->leader_status;
 }
 
 LinuxProcessBackend::TrackedChild* LinuxProcessBackend::find_tracked(const ChildId child_id) noexcept

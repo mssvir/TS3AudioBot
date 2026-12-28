@@ -1,0 +1,3 @@
+# Playback command conformance
+
+The isolated net10 / C# 8 harness links the exact Player, PlayManager, FFmpeg producer/slot/arguments, real DedicatedTaskScheduler, merge/chain pipes, clock, event and result types. Controlled resolver, HTTP, process, configuration, statistics, codec and timed-audio-worker seams are deliberately not production implementations. Tests exercise delayed resolution/hook/start completion, natural EOF deferral, superseded retries, actual registration cleanup and disposal. No real network, customer audio, child process, benchmark, full application build or native service activation. Run only on an approved self-hosted build-only runner.

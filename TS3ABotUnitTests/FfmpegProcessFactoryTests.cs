@@ -11,6 +11,47 @@ namespace TS3ABotUnitTests
 	[TestFixture]
 	public class FfmpegProcessFactoryTests
 	{
+		[TestCase(null, false)]
+		[TestCase("managed", false)]
+		[TestCase("native", true)]
+		public void ExplicitServiceBackendSelection(string? value, bool native)
+		{
+			Assert.AreEqual(native ? FfmpegProcessMode.NativeCanary : FfmpegProcessMode.Managed,
+				FfmpegProcessFactory.ParseConfiguredMode(value));
+		}
+
+		[TestCase("")]
+		[TestCase("Native")]
+		[TestCase("native ")]
+		[TestCase("fallback")]
+		public void InvalidServiceBackendSelectionFailsClosed(string value)
+		{
+			Assert.Throws<ArgumentException>(() => FfmpegProcessFactory.ParseConfiguredMode(value));
+		}
+
+		[TestCase(null, 32)]
+		[TestCase("1", 1)]
+		[TestCase("32", 32)]
+		[TestCase("64", 64)]
+		[TestCase("256", 256)]
+		public void NativeSessionLimitAcceptsBoundedExplicitValues(string? value, int expected)
+		{
+			Assert.AreEqual((uint)expected, FfmpegProcessFactory.ParseSessionLimit(value));
+		}
+
+		[TestCase("")]
+		[TestCase("0")]
+		[TestCase("257")]
+		[TestCase("-1")]
+		[TestCase(" 64")]
+		[TestCase("64 ")]
+		[TestCase("+64")]
+		[TestCase("4294967296")]
+		public void NativeSessionLimitRejectsInvalidValues(string value)
+		{
+			Assert.Throws<ArgumentException>(() => FfmpegProcessFactory.ParseSessionLimit(value));
+		}
+
 		[Test]
 		public void ManagedModeDoesNotEvaluateNativeFactory()
 		{

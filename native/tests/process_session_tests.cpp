@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cerrno>
+#include <csignal>
+#include <cstdlib>
 #include <vector>
 #include <chrono>
 #include <fcntl.h>
@@ -10,6 +12,7 @@
 #include <poll.h>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unistd.h>
 
@@ -149,6 +152,100 @@ void test_duration_at_eof()
     expect(mssv_session_duration_ms(raw, &value) == 1 && value == 250, "unterminated final duration parsed");
 }
 
+void test_quiet_session()
+{
+    mssv_process_session* raw = nullptr;
+    const char* args[] = {"-c",
+        "i=0; while [ $i -lt 2048 ]; do printf '%080d\\n' 0 >&2 || exit 9; i=$((i+1)); done; "
+        "printf 'Duration: 00:00:00.25\\n' >&2 || exit 9; printf 'pcm'; exit 7"};
+    expect(mssv_session_open_quiet("/bin/sh", args, 2, &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "quiet session starts");
+    Session session(raw, mssv_session_destroy);
+    Fd out(mssv_session_take_stdout(raw));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    int32_t kind = -1, code = -1;
+    int64_t duration = 0;
+    expect(mssv_session_poll_exit(raw) == 1 &&
+        mssv_session_exit_result(raw, &kind, &code) == 1 && kind == MSSV_SESSION_EXIT_CODE && code == 7,
+        "quiet stderr cannot stall exit or change its code");
+    std::array<char, 8> bytes{};
+    const auto count = read(out.get(), bytes.data(), bytes.size());
+    expect(count == 3 && std::string_view(bytes.data(), 3) == "pcm", "quiet session preserves stdout");
+    expect(mssv_session_duration_ms(raw, &duration) == 0 && duration == -1 &&
+        mssv_session_active_count() == 0, "quiet reap keeps quota and omits duration capture");
+}
+
+void test_quiet_file_session()
+{
+    char name[] = "/tmp/mssv-process-input-XXXXXX";
+    Fd writer(mkstemp(name));
+    expect(writer.get() >= 0, "create input fixture");
+    Fd input(open(name, O_RDONLY | O_CLOEXEC));
+    const int unlinked = unlink(name);
+    expect(input.get() >= 3 && unlinked == 0, "input survives removal of its pathname");
+    expect(write(writer.get(), "audio", 5) == 5, "write file input fixture");
+    mssv_process_session* raw = nullptr;
+    int32_t error = 0;
+    expect(mssv_session_open_quiet_file("/bin/cat", nullptr, 0, writer.get(), &raw, &error, nullptr)
+        == MSSV_SESSION_INVALID_ARGUMENT && !raw && error == EINVAL, "reject write-capable descriptor");
+    writer.reset();
+    expect(mssv_session_open_quiet_file("/bin/cat", nullptr, 0, input.get(), &raw, nullptr, nullptr)
+        == MSSV_SESSION_STARTED, "start with admitted file descriptor");
+    Session session(raw, mssv_session_destroy);
+    input.reset();
+    expect(mssv_session_take_stdin(raw) == -1, "file session does not expose a writable stdin pipe");
+    Fd out(mssv_session_take_stdout(raw));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+    while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    }
+    expect(mssv_session_poll_exit(raw) == 1, "file session reaches EOF");
+    std::array<char, 8> bytes{};
+    expect(read(out.get(), bytes.data(), bytes.size()) == 5 && std::string_view(bytes.data(), 5) == "audio",
+        "stdin reads exact file bytes after the pathname and parent descriptor are gone");
+}
+
+void test_exit_result()
+{
+    int32_t kind = -1, value = -1;
+    expect(mssv_session_exit_result(nullptr, &kind, &value) == -1 &&
+        kind == MSSV_SESSION_EXIT_UNKNOWN && value == 0, "null exit result");
+    const auto exercise = [](const char* executable, const char* const* args, uint32_t count,
+                             int32_t expected_kind, int32_t expected_value) {
+        mssv_process_session* raw = nullptr;
+        expect(mssv_session_open(executable, args, count, &raw, nullptr, nullptr)
+            == MSSV_SESSION_STARTED, "exit fixture starts");
+        Session session(raw, mssv_session_destroy);
+        int32_t k = -1, v = -1;
+        expect(mssv_session_exit_result(raw, &k, &v) == 0 && k == MSSV_SESSION_EXIT_UNKNOWN &&
+            v == 0, "unfinalized status unavailable");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+        while (std::chrono::steady_clock::now() < deadline && mssv_session_poll_exit(raw) == 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        expect(mssv_session_poll_exit(raw) == 1, "exit fixture finalized");
+        const auto known = mssv_session_exit_result(raw, &k, &v);
+        if (known != 1 || k != expected_kind || v != expected_value) {
+            std::cerr << "exit fixture: known=" << known << " kind=" << k << " value=" << v
+                << " expected_kind=" << expected_kind << " expected_value=" << expected_value << '\n';
+            throw std::runtime_error("actual exit status");
+        }
+        expect(mssv_session_stop(raw, 0, 0) == 0 &&
+            mssv_session_exit_result(raw, &k, &v) == 1 && k == expected_kind &&
+            v == expected_value, "natural result survives idempotent stop");
+    };
+    const char* zero[] = {"-c", "exit 0"};
+    const char* nonzero[] = {"-c", "exit 7"};
+    const char* signaled[] = {"--signal-fixture"};
+    exercise("/bin/sh", zero, 2, MSSV_SESSION_EXIT_CODE, 0);
+    exercise("/bin/sh", nonzero, 2, MSSV_SESSION_EXIT_CODE, 7);
+    // Use this test binary directly, not shell PID expansion or inherited
+    // catchable signal dispositions. SIGKILL cannot be blocked or ignored.
+    exercise("/proc/self/exe", signaled, 1, MSSV_SESSION_EXIT_SIGNAL, SIGKILL);
+}
+
 void test_stop()
 {
     mssv_process_session* raw = nullptr;
@@ -158,6 +255,9 @@ void test_stop()
     Session session(raw, mssv_session_destroy);
     expect(mssv_session_stop(raw, 500, 1000) == 0, "owned group cleanup");
     expect(mssv_session_poll_exit(raw) == 1, "stopped session finalized");
+    int32_t kind = -1, value = -1;
+    expect(mssv_session_exit_result(raw, &kind, &value) == 1 &&
+        kind == MSSV_SESSION_EXIT_CANCELLED && value == 0, "explicit stop classified separately");
 }
 void test_session_quota()
 {
@@ -212,14 +312,21 @@ void test_session_quota()
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--signal-fixture") {
+        (void)raise(SIGKILL);
+        return 125; // If signaling unexpectedly fails, never report success.
+    }
     try {
         expect(mssv_session_abi_version() == MSSV_SESSION_ABI_VERSION, "ABI version");
         test_invalid_and_missing();
         test_pipe_and_lifetime();
         test_duration_metadata();
         test_duration_at_eof();
+        test_quiet_session();
+        test_quiet_file_session();
+        test_exit_result();
         test_stop();
         test_session_quota();
         std::cout << "mssv process session ABI tests: ok\n";

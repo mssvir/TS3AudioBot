@@ -32,6 +32,52 @@ namespace TS3AudioBot.Audio
 		private readonly ResolveContext resourceResolver;
 		private readonly Stats stats;
 
+		// All command transitions run on the bot scheduler; async continuations
+		// retain their ticket rather than taking ownership again after an await.
+		private object? activeCommand;
+		private object commandGeneration = new object();
+		private object? currentAttachment;
+		private EventArgs? deferredEnd;
+
+		private void ClearPlayData()
+		{
+			CurrentPlayData = null;
+			currentAttachment = null;
+		}
+		private bool IsCurrent(object ticket) => ReferenceEquals(commandGeneration, ticket);
+		private async Task RunCommand(Func<object, Task> action)
+		{
+			var ticket = new object();
+			commandGeneration = activeCommand = ticket;
+			try
+			{
+				if (playerConnection.CancelPendingStart()) ClearPlayData();
+				await action(ticket);
+			}
+			catch (Exception) when (!IsCurrent(ticket))
+			{
+				// A superseded command cannot report a stale error or retry a song.
+			}
+			finally
+			{
+				if (ReferenceEquals(activeCommand, ticket))
+				{
+					activeCommand = null;
+					var ended = deferredEnd;
+					deferredEnd = null;
+					if (ended != null && playerConnection.IsCurrentEndEvent(ended))
+					{
+						_ = playerConnection.PostCommand(async () =>
+						{
+							if (!playerConnection.IsCurrentEndEvent(ended)) return;
+							try { await SongStoppedEvent(playerConnection, ended); }
+							catch (Exception ex) { Log.Warn(ex, "Deferred song end failed"); }
+						});
+					}
+				}
+			}
+		}
+
 		public PlayInfoEventArgs? CurrentPlayData { get; private set; }
 		public bool IsPlaying => CurrentPlayData != null;
 
@@ -84,10 +130,13 @@ namespace TS3AudioBot.Audio
 
 		private async Task PostEnqueue(InvokerData invoker, int startIndex)
 		{
-			if (IsPlaying)
+			if (IsPlaying || activeCommand != null)
 				return;
-			playlistManager.Index = startIndex;
-			await StartCurrent(invoker);
+			await RunCommand(ticket =>
+			{
+				playlistManager.Index = startIndex;
+				return StartCurrent(invoker, ticket);
+			});
 		}
 
 		/// <summary>Tries to play the passed <see cref="AudioResource"/></summary>
@@ -95,7 +144,10 @@ namespace TS3AudioBot.Audio
 		/// <param name="ar">The resource to load and play.</param>
 		/// <param name="meta">Allows overriding certain settings for the resource. Can be null.</param>
 		/// <returns>Ok if successful, or an error message otherwise.</returns>
-		public async Task Play(InvokerData invoker, AudioResource ar, PlayInfo? meta = null)
+		public Task Play(InvokerData invoker, AudioResource ar, PlayInfo? meta = null)
+			=> RunCommand(ticket => PlayResolved(invoker, ar, meta, ticket));
+
+		private async Task PlayResolved(InvokerData invoker, AudioResource ar, PlayInfo? meta, object ticket)
 		{
 			if (ar is null)
 				throw new ArgumentNullException(nameof(ar));
@@ -107,7 +159,7 @@ namespace TS3AudioBot.Audio
 				stats.TrackSongLoad(ar.AudioType, false, true);
 				throw;
 			}
-			await Play(invoker, playResource.MergeMeta(meta));
+			if (IsCurrent(ticket)) await PlayResolved(invoker, playResource.MergeMeta(meta), ticket);
 		}
 
 		/// <summary>Tries to play the passed link.</summary>
@@ -116,7 +168,10 @@ namespace TS3AudioBot.Audio
 		/// <param name="audioType">The associated resource type string to a factory.</param>
 		/// <param name="meta">Allows overriding certain settings for the resource. Can be null.</param>
 		/// <returns>Ok if successful, or an error message otherwise.</returns>
-		public async Task Play(InvokerData invoker, string link, string? audioType = null, PlayInfo? meta = null)
+		public Task Play(InvokerData invoker, string link, string? audioType = null, PlayInfo? meta = null)
+			=> RunCommand(ticket => PlayResolved(invoker, link, audioType, meta, ticket));
+
+		private async Task PlayResolved(InvokerData invoker, string link, string? audioType, PlayInfo? meta, object ticket)
 		{
 			PlayResource playResource;
 			try { playResource = await resourceResolver.Load(link, audioType); }
@@ -125,18 +180,24 @@ namespace TS3AudioBot.Audio
 				stats.TrackSongLoad(audioType, false, true);
 				throw;
 			}
-			await Play(invoker, playResource.MergeMeta(meta));
+			if (IsCurrent(ticket)) await PlayResolved(invoker, playResource.MergeMeta(meta), ticket);
 		}
 
 		public Task Play(InvokerData invoker, IEnumerable<PlaylistItem> items, int index = 0)
+			=> RunCommand(ticket => PlayItems(invoker, items, index, ticket));
+
+		private Task PlayItems(InvokerData invoker, IEnumerable<PlaylistItem> items, int index, object ticket)
 		{
 			playlistManager.Clear();
 			playlistManager.Queue(items.Select(x => UpdateItem(invoker, x)));
 			playlistManager.Index = index;
-			return StartCurrent(invoker);
+			return StartCurrent(invoker, ticket);
 		}
 
 		public Task Play(InvokerData invoker, PlaylistItem item)
+			=> RunCommand(ticket => PlayItem(invoker, item, ticket));
+
+		private Task PlayItem(InvokerData invoker, PlaylistItem item, object ticket)
 		{
 			if (item is null)
 				throw new ArgumentNullException(nameof(item));
@@ -146,10 +207,10 @@ namespace TS3AudioBot.Audio
 			playlistManager.Clear();
 			playlistManager.Queue(item);
 			playlistManager.Index = 0;
-			return StartResource(invoker, item);
+			return StartResource(invoker, item, ticket);
 		}
 
-		public Task Play(InvokerData invoker) => StartCurrent(invoker);
+		public Task Play(InvokerData invoker) => RunCommand(ticket => StartCurrent(invoker, ticket));
 
 		/// <summary>Plays the passed <see cref="PlayResource"/></summary>
 		/// <param name="invoker">The invoker of this resource. Used for responses and association.</param>
@@ -157,15 +218,18 @@ namespace TS3AudioBot.Audio
 		/// <param name="meta">Allows overriding certain settings for the resource.</param>
 		/// <returns>Ok if successful, or an error message otherwise.</returns>
 		public Task Play(InvokerData invoker, PlayResource play)
+			=> RunCommand(ticket => PlayResolved(invoker, play, ticket));
+
+		private Task PlayResolved(InvokerData invoker, PlayResource play, object ticket)
 		{
 			playlistManager.Clear();
 			playlistManager.Queue(PlaylistItem.From(play));
 			playlistManager.Index = 0;
 			stats.TrackSongLoad(play.AudioResource.AudioType, true, true);
-			return StartResource(invoker, play);
+			return StartResource(invoker, play, ticket);
 		}
 
-		private async Task StartResource(InvokerData invoker, PlaylistItem item)
+		private async Task StartResource(InvokerData invoker, PlaylistItem item, object ticket)
 		{
 			PlayResource playResource;
 			try { playResource = await resourceResolver.Load(item.AudioResource); }
@@ -175,14 +239,16 @@ namespace TS3AudioBot.Audio
 				throw;
 			}
 			stats.TrackSongLoad(item.AudioResource.AudioType, true, false);
-			await StartResource(invoker, playResource.MergeMeta(item.PlayInfo));
+			if (IsCurrent(ticket)) await StartResource(invoker, playResource.MergeMeta(item.PlayInfo), ticket);
 		}
 
-		private async Task StartResource(InvokerData invoker, PlayResource play)
+		private async Task StartResource(InvokerData invoker, PlayResource play, object ticket)
 		{
+			if (!IsCurrent(ticket)) return;
 			var sourceLink = resourceResolver.RestoreLink(play.AudioResource);
 			var playInfo = new PlayInfoEventArgs(invoker, play, sourceLink);
 			await BeforeResourceStarted.InvokeAsync(this, playInfo);
+			if (!IsCurrent(ticket)) return;
 
 			if (string.IsNullOrWhiteSpace(play.PlayUri))
 			{
@@ -191,104 +257,131 @@ namespace TS3AudioBot.Audio
 			}
 
 			Log.Debug("AudioResource start: {0}", play);
-			try { await playerConnection.Play(play); }
+			try { if (!await playerConnection.TryPlay(play) || !IsCurrent(ticket)) return; }
 			catch (AudioBotException ex)
 			{
+				if (!IsCurrent(ticket)) return;
+				if (playerConnection.CurrentPlayerSource == null) ClearPlayData();
 				Log.Error("Error return from player: {0}", ex.Message);
 				throw Error.Exception(ex).LocalStr(strings.error_playmgr_internal_error);
 			}
 
 			playerConnection.Volume = Tools.Clamp(playerConnection.Volume, confBot.Audio.Volume.Min, confBot.Audio.Volume.Max);
 			CurrentPlayData = playInfo; // TODO meta as readonly
+			currentAttachment = playerConnection.SourceAttachment;
 			await AfterResourceStarted.InvokeAsync(this, playInfo);
 		}
 
-		private async Task StartCurrent(InvokerData invoker, bool manually = true)
+		private async Task StartCurrent(InvokerData invoker, object ticket, bool manually = true)
 		{
 			var pli = playlistManager.Current;
 			if (pli is null)
 				throw Error.LocalStr(strings.error_playlist_is_empty);
 			try
 			{
-				await StartResource(invoker, pli);
+				await StartResource(invoker, pli, ticket);
 			}
 			catch (AudioBotException ex)
 			{
 				Log.Warn("Skipping: {0} because {1}", pli, ex.Message);
-				await Next(invoker, manually);
+				if (IsCurrent(ticket)) await NextCore(invoker, manually, ticket);
 			}
 		}
 
-		public async Task Next(InvokerData invoker, bool manually = true)
+		public Task Next(InvokerData invoker, bool manually = true)
+			=> RunCommand(ticket => NextCore(invoker, manually, ticket));
+
+		private async Task NextCore(InvokerData invoker, bool manually, object ticket)
 		{
 			PlaylistItem? pli = null;
-			for (int i = 0; i < 10; i++)
+			for (int i = 0; i < 10 && IsCurrent(ticket); i++)
 			{
 				pli = playlistManager.Next(manually);
 				if (pli is null) break;
 				try
 				{
-					await StartResource(invoker, pli);
+					await StartResource(invoker, pli, ticket);
 					return;
 				}
 				catch (AudioBotException ex) { Log.Warn("Skipping: {0} because {1}", pli, ex.Message); }
 			}
+			if (!IsCurrent(ticket)) return;
 			if (pli is null)
 				throw Error.LocalStr(strings.info_playmgr_no_next_song);
 			else
 				throw Error.LocalStr(string.Format(strings.error_playmgr_many_songs_failed, "!next"));
 		}
 
-		public async Task Previous(InvokerData invoker, bool manually = true)
+		public Task Previous(InvokerData invoker, bool manually = true)
+			=> RunCommand(ticket => PreviousCore(invoker, manually, ticket));
+
+		private async Task PreviousCore(InvokerData invoker, bool manually, object ticket)
 		{
 			PlaylistItem? pli = null;
-			for (int i = 0; i < 10; i++)
+			for (int i = 0; i < 10 && IsCurrent(ticket); i++)
 			{
 				pli = playlistManager.Previous(manually);
 				if (pli is null) break;
 				try
 				{
-					await StartResource(invoker, pli);
+					await StartResource(invoker, pli, ticket);
 					return;
 				}
 				catch (AudioBotException ex) { Log.Warn("Skipping: {0} because {1}", pli, ex.Message); }
 			}
+			if (!IsCurrent(ticket)) return;
 			if (pli is null)
 				throw Error.LocalStr(strings.info_playmgr_no_previous_song);
 			else
 				throw Error.LocalStr(string.Format(strings.error_playmgr_many_songs_failed, "!previous"));
 		}
 
-		public async Task SongStoppedEvent(object? sender, EventArgs e) => await StopInternal(true);
-
-		public Task Stop() => StopInternal(false);
-
-		private async Task StopInternal(bool songEndedByCallback)
+		public Task SongStoppedEvent(object? sender, EventArgs e)
 		{
+			// A short track can end while an async before/after hook is
+			// running. Coalesce only a validated natural EOF, then recheck
+			// its source identity when the active command has finished.
+			bool owned = playerConnection.IsCurrentEndEvent(e);
+			if (ReferenceEquals(sender, playerConnection) && !owned) return Task.CompletedTask;
+			if (activeCommand != null)
+			{
+				if (owned) deferredEnd = e;
+				return Task.CompletedTask;
+			}
+			return RunCommand(ticket => StopInternal(true, ticket));
+		}
+
+		public Task Stop() => RunCommand(ticket => StopInternal(false, ticket));
+
+		private async Task StopInternal(bool songEndedByCallback, object ticket)
+		{
+			if (!songEndedByCallback)
+			{
+				playerConnection.Stop();
+				ClearPlayData();
+			}
 			await ResourceStopped.InvokeAsync(this, new SongEndEventArgs(songEndedByCallback));
+			if (!IsCurrent(ticket)) return;
 
 			if (songEndedByCallback)
 			{
 				try
 				{
-					await Next(CurrentPlayData?.Invoker ?? InvokerData.Anonymous, false);
+					await NextCore(CurrentPlayData?.Invoker ?? InvokerData.Anonymous, false, ticket);
 					return;
 				}
 				catch (AudioBotException ex) { Log.Info("Song queue ended: {0}", ex.Message); }
 			}
-			else
-			{
-				playerConnection.Stop();
-			}
-
-			CurrentPlayData = null;
+			if (!IsCurrent(ticket)) return;
+			if (songEndedByCallback) playerConnection.Stop();
+			ClearPlayData();
 			PlaybackStopped?.Invoke(this, EventArgs.Empty);
 		}
 
 		public async Task Update(SongInfoChanged newInfo)
 		{
 			var data = CurrentPlayData;
-			if (data is null)
+			if (data is null || currentAttachment == null || !ReferenceEquals(currentAttachment, playerConnection.SourceAttachment))
 				return;
 			if (newInfo.Title != null)
 				data.ResourceData.ResourceTitle = newInfo.Title;

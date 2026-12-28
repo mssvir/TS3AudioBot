@@ -582,17 +582,24 @@ namespace TSLib.Full
 			// Raw is now [Mac..., Header..., Data...]
 		}
 
-		internal bool Decrypt<TDir>(ref Packet<TDir> packet)
+		internal bool Decrypt<TDir>(ref Packet<TDir> packet) => Decrypt(ref packet, out _);
+
+		internal bool Decrypt<TDir>(ref Packet<TDir> packet, out bool sessionAuthenticated)
 		{
+			sessionAuthenticated = false;
 			if (packet.PacketType == PacketType.Init1)
 				return FakeDecrypt(ref packet, Ts3InitMac);
 
 			if (packet.UnencryptedFlag)
 				return FakeDecrypt(ref packet, fakeSignature);
 
-			var decryptResult = DecryptData(ref packet, !CryptoInitComplete);
+			bool sessionKey = CryptoInitComplete;
+			var decryptResult = DecryptData(ref packet, !sessionKey);
 			if (decryptResult)
+			{
+				sessionAuthenticated = sessionKey;
 				return true;
+			}
 
 			// This is a hacky workaround for a special ack:
 			// We send these two packets simultaneously:
