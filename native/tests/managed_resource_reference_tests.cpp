@@ -28,15 +28,7 @@ C:\Windows\System32\firewall32.cpl
 C:\Windows\System32\firewall64.cpl)M3U");
     assert(b.size()==2&&b[0].title=="Never gonna give you up"&&b[1].title=="Never gonna let you down");
     assert(b[0].track_url==R"(C:\Windows\System32\firewall32.cpl)"&&b[1].track_url==R"(C:\Windows\System32\firewall64.cpl)");
-    auto c=parse(R"M3U(C:\Windows\System32\firewall32.cpl", result[0].TrackUrl);
-			Assert.AreEqual(@"C:\Windows\System32\firewall64.cpl", result[1].TrackUrl);
-		}
-
-		[Test]
-		public void ListWithoutMetaTagsTest()
-		{
-			var result = M3uReader.TryGetData(new MemoryStream(Encoding.UTF8.GetBytes(
-@"
+    auto c=parse(R"M3U(
 C:\PepeHands.jpg
 ./do/I/look/like/I/know/what/a/Jaypeg/is
 )M3U");

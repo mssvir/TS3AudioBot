@@ -137,7 +137,7 @@ void shared_guarded_playback_bindings()
         using Time=InitState::Time;
         std::array<ConnectionPollHandle,2> handles{{{0,1},{1,1}}};
         std::array<std::uint64_t,2> epochs{{1,1}},attempts{{1,1}};
-        std::array<unsigned,2> calls{},sent{};
+        std::array<unsigned,2> calls{},sent{},discarded{};
         std::array<bool,2> busy{{true,true}},commands{},unavailable{};
         std::optional<OwnedReconnectPlan> snapshot(ConnectionPollHandle h,Time) const noexcept {
             if(h.slot>=handles.size()||h!=handles[h.slot]||unavailable[h.slot])return std::nullopt;
@@ -153,6 +153,11 @@ void shared_guarded_playback_bindings()
             ++calls[h.slot];
             if(busy[h.slot])return VoiceStageStatus::busy;
             ++sent[h.slot];return VoiceStageStatus::staged;
+        }
+        bool discard_staged_voice(ConnectionPollHandle h,std::uint64_t e,std::uint64_t a,Time now) noexcept {
+            const auto p=snapshot(h,now);
+            if(!p||p->epoch!=e||p->transport->attempt!=a)return false;
+            ++discarded[h.slot];return true;
         }
     } set;
     using R=PlaybackReactor<Player,2>;
@@ -204,7 +209,10 @@ void shared_guarded_playback_bindings()
         "old token and send receipt cannot affect replacement");
     expect(bindings.run_ready(4,now)&&set.sent[0]==1&&replacement.ticks==1&&set.sent[1]==1,
         "replacement sends only its newly generated packet");
-    expect(bindings.detach(h0,*fresh)&&bindings.detach(h1,*bt),"shared attachments cleaned");
+    expect(!set.discard_staged_voice(h0,1,1,now)&&set.discarded[0]==0,
+        "stale transport cannot discard replacement voice");
+    expect(bindings.retire(h0,*fresh,now)&&bindings.retire(h1,*bt,now)&&
+        set.discarded[0]==1&&set.discarded[1]==1,"shared track retirement discards only matching voice");
 }
 
 

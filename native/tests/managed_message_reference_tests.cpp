@@ -31,7 +31,7 @@ void cases(){
     }
     auto raw=decode_raw_response("a=1 c=3 b=2|b=4|b=5");
     assert(raw&&raw->size()==3);
-    for(std::size_t i=0;i<raw->size();++i)assert(raw->at(i).at("b")==std::to_string(i+2));
+    assert(raw->at(0).at("b")=="2"&&raw->at(1).at("b")=="4"&&raw->at(2).at("b")=="5");
 }
 }
 int main(){cases();}
