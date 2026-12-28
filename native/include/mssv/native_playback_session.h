@@ -115,6 +115,7 @@ public:
                 generation,format,discontinuity);
         }catch(...){return {MSSV_SESSION_SPAWN_FAILED,ENOMEM,0};}
     }
+    [[nodiscard]] bool hls_input_active()const noexcept{return hls_&&!terminal_;}
     [[nodiscard]] int hls_writable_fd()const noexcept{return hls_&&!paused_?hls_->writable_fd():-1;}
     [[nodiscard]] HlsDecoderInput::Stage stage_hls(std::uint64_t generation,std::uint64_t sequence,
         std::uint64_t discontinuity,audio::FfmpegDescriptor& init,audio::FfmpegDescriptor& media)noexcept

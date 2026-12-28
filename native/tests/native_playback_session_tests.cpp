@@ -5,6 +5,8 @@
 #include <poll.h>
 #include <stdexcept>
 #include <thread>
+#include <sys/syscall.h>
+#include <linux/memfd.h>
 
 namespace {
 using Player = mssv::NativePlaybackSession;
@@ -64,6 +66,74 @@ void exercise(Player& player, const char* command, bool success, std::size_t exp
     throw std::runtime_error("fixture deadline");
 }
 
+// Self-executable fixture validates the forced pipe-only argv and waits
+// for explicit input EOF. It emits exactly one stereo PCM frame.
+int hls_child(int argc,char** argv)
+{
+    bool pipe=false,demux=false;
+    for(int i=1;i+1<argc;++i){
+        const std::string_view a(argv[i]),b(argv[i+1]);
+        if(a=="-protocol_whitelist"&&b=="pipe")pipe=true;
+        if(a=="-f"&&(b=="mpegts"||b=="mov"))demux=true;
+    }
+    if(!pipe||!demux)return 10;
+    std::array<char,4096> input{};
+    std::size_t total=0;
+    for(;;){
+        const auto n=read(STDIN_FILENO,input.data(),input.size());
+        if(n<0&&errno==EINTR)continue;
+        if(n<0)return 11;
+        if(!n)break;
+        total+=static_cast<std::size_t>(n);
+    }
+    if(total!=188)return 12;
+    std::array<char,3840> pcm{};
+    std::size_t offset=0;
+    while(offset<pcm.size()){
+        const auto n=write(STDOUT_FILENO,pcm.data()+offset,pcm.size()-offset);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return 13;
+        offset+=static_cast<std::size_t>(n);
+    }
+    return 0;
+}
+void hls_input_lifecycle()
+{
+    using D=mssv::HlsDecoderInput;
+    using F=mssv::audio::FfmpegFileFormat;
+    Player player(2,64000,Player::Stderr::discard);
+    expect(player.start_hls("/proc/self/exe",0,F::mpegts,0).status!=MSSV_SESSION_STARTED,"zero generation");
+    expect(player.start_hls("/proc/self/exe",9,F::mp3,0).status!=MSSV_SESSION_STARTED,"unsupported HLS demuxer");
+    expect(player.start_hls("/proc/self/exe",9,F::mpegts,3).status==MSSV_SESSION_STARTED,"HLS decoder start");
+    expect(player.start_hls("/proc/self/exe",10,F::mpegts,4).error==EBUSY,"duplicate HLS start");
+    D::Descriptor scratch(static_cast<int>(syscall(SYS_memfd_create,"mssv-fixture",MFD_CLOEXEC|MFD_ALLOW_SEALING)));
+    std::array<char,188> bytes{};bytes[0]=0x47;
+    expect(scratch&&write(scratch.get(),bytes.data(),bytes.size())==188,"fixture bytes");
+    expect(fcntl(scratch.get(),F_ADD_SEALS,F_SEAL_WRITE|F_SEAL_GROW|F_SEAL_SHRINK|F_SEAL_SEAL)==0,"fixture seals");
+    const auto path="/proc/self/fd/"+std::to_string(scratch.get());
+    D::Descriptor media(open(path.c_str(),O_RDONLY|O_CLOEXEC)),init;
+    scratch.reset();
+    expect(player.stage_hls(8,20,3,init,media)==D::Stage::stale&&bool(media),"stale input");
+    expect(player.stage_hls(9,20,4,init,media)==D::Stage::reset_required&&bool(media),"reset boundary");
+    expect(player.stage_hls(9,20,3,init,media)==D::Stage::accepted&&!media,"current input");
+    player.pause();
+    expect(player.hls_writable_fd()<0&&player.pump_hls(9).state==D::State::blocked,"paused input");
+    player.resume();
+    expect(player.hls_writable_fd()>=0&&player.pump_hls(9).state==D::State::segment_done,"whole segment accepted");
+    expect(player.finish_hls(8).state==D::State::stale&&player.finish_hls(9).state==D::State::ended,"explicit EOF");
+    const auto start=Clock::now(),limit=start+std::chrono::seconds(5);
+    Player::Packet out;unsigned packets=0;bool completed=false;
+    while(Clock::now()<limit){
+        auto now=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count());
+        auto r=player.tick(now,out);
+        if(r.action==Player::Action::packet)++packets;
+        else if(r.action==Player::Action::completed){completed=true;break;}
+        else expect(r.action!=Player::Action::failed,"HLS decoder drain");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(completed&&packets==1,"HLS final PCM and exit");
+    expect(player.stop(100,1000)==0&&mssv_session_active_count()==0&&!player.hls_input_active(),"HLS cleanup");
+}
 void exit_timeout()
 {
     Player player(1, 32000);
@@ -92,9 +162,11 @@ void exit_timeout()
     throw std::runtime_error("closed stdout was not observed");
 }
 }
-int main()
+int main(int argc,char** argv)
 {
+    if(argc>1&&std::string_view(argv[1])=="-hide_banner")return hls_child(argc,argv);
     try {
+        hls_input_lifecycle();
         exit_timeout();
         const auto epoch = Clock::now();
         Player player(1, 32000);

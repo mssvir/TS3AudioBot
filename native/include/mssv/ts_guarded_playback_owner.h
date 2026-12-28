@@ -69,6 +69,13 @@ public:
         if(!active_||retiring_media_||!token_||*token_!=token||!guard().permits(epoch_))return nullptr;
         return &media_;
     }
+    // HLS uses the same generation-bound publication guard as ICY.
+    // The returned pointer is borrowed for this owner turn only.
+    [[nodiscard]] NativePlaybackSession* hls_player(Token token) noexcept
+    {
+        auto* player=icy_player(token);
+        return player&&player->hls_input_active()?player:nullptr;
+    }
     [[nodiscard]] const ChannelPlaybackGuard& guard() const noexcept {return probe_.guard();}
     [[nodiscard]] bool pending() const noexcept {return probe_.pending();}
     [[nodiscard]] PlaybackProbe::Context context(const ConnectionPollItem& item) noexcept

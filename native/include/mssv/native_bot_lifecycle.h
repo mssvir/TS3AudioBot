@@ -124,6 +124,21 @@ public:
         return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},{},interval);
     }
 
+    // Live HLS startup uses the same guarded decoder work queue. The
+    // worker constructs only the forced pipe demuxer and owns startup;
+    // input must not be accessed until publish_media succeeds.
+    [[nodiscard]] typename Owner::Start start_live_hls_media(BotRegistration bot,Time now,Time deadline,
+        std::string_view executable,std::uint64_t generation,audio::FfmpegFileFormat format,
+        std::uint64_t discontinuity)
+    {
+        if(!generation||(format!=audio::FfmpegFileFormat::mpegts&&format!=audio::FfmpegFileFormat::m4a))
+            return Owner::Start::decoder_failed;
+        auto args=audio::ffmpeg_file_pipe_args(format);
+        if(!args)return Owner::Start::decoder_failed;
+        return queue_media(bot,now,deadline,executable,std::move(*args),audio::FfmpegDescriptor{},{},{},0,{},
+            HlsLaunch{generation,format,discontinuity});
+    }
+
     [[nodiscard]] bool connect(BotRegistration bot,Time now,const ReconnectLaunch& launch) noexcept
     {
         auto* owner=playback(bot);
@@ -268,18 +283,24 @@ public:
     }
 
 private:
+    struct HlsLaunch {
+        std::uint64_t generation;
+        audio::FfmpegFileFormat format;
+        std::uint64_t discontinuity;
+    };
     [[nodiscard]] typename Owner::Start queue_media(BotRegistration bot,Time now,Time deadline,
         std::string_view executable,audio::FfmpegArgs args,audio::FfmpegDescriptor input,
         std::optional<audio::LocalMediaInput> local={},PrepareFile prepare={},unsigned icy_interval=0,
-        PrepareTypedFile prepare_typed={})
+        PrepareTypedFile prepare_typed={},std::optional<HlsLaunch> hls={})
     {
         using Start=typename Owner::Start;
         auto* owner=playback(bot);
         if(!owner||registry_.closing()||!owner->media_can_start(now))return Start::not_ready;
-        if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args))return Start::decoder_failed;
+        if(deadline<=now||!audio::ffmpeg_valid_argv(executable,args)||
+            (hls&&(input||local||prepare||prepare_typed||icy_interval)))return Start::decoder_failed;
         auto& slot=*slots_[bot.id];
         slot.decoder_start.emplace(DecoderStart{slot.media,std::string(executable),
-            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare),icy_interval,std::move(prepare_typed)});
+            std::move(args),std::move(input),std::move(local),deadline,{},std::move(prepare),icy_interval,std::move(prepare_typed),hls});
         const auto result=owner->request_media_start(queue_,now,&DecoderStart::run,&*slot.decoder_start);
         if(result!=Start::pending)slot.decoder_start.reset();
         return result;
@@ -449,6 +470,7 @@ private:
         PrepareFile prepare;
         unsigned icy_interval=0;
         PrepareTypedFile prepare_typed;
+        std::optional<HlsLaunch> hls;
 
         static int run(void* context,std::stop_token pool_stop) noexcept
         {
@@ -486,7 +508,9 @@ private:
             std::array<const char*,256> argv{};
             for(std::size_t i=0;i<job.args.size();++i)argv[i]=job.args[i].c_str();
             const auto count=static_cast<std::uint32_t>(job.args.size());
-            const auto outcome=job.input?job.media.start_file(job.executable.c_str(),argv.data(),count,job.input.get()):
+            const auto outcome=job.hls?job.media.start_hls(job.executable.c_str(),job.hls->generation,
+                job.hls->format,job.hls->discontinuity):
+                job.input?job.media.start_file(job.executable.c_str(),argv.data(),count,job.input.get()):
                 job.icy_interval?job.media.start_icy(job.executable.c_str(),argv.data(),count,job.icy_interval):
                 job.media.start(job.executable.c_str(),argv.data(),count);
             if(outcome.status==MSSV_SESSION_STARTED)return 0;
