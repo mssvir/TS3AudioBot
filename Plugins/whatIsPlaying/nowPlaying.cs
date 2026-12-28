@@ -111,7 +111,9 @@ namespace whatIsPlaying
 				else
 				{
 					// For YouTube links
-					currentSong = await YouTube.GetTitleFromUrlAsync(playManager.CurrentPlayData.SourceLink);
+					currentSong = await YouTube.GetTitleFromUrlAsync(playManager.CurrentPlayData.SourceLink)
+						?? playManager.CurrentPlayData.ResourceData.ResourceTitle
+						?? "Unknown track";
 					await ts3Client.SendChannelMessage($"Now playing: {currentSong} | Today: {YouTube.requests} requests");
 				}
 
@@ -127,9 +129,9 @@ namespace whatIsPlaying
 					
 				//}
 			}
-			catch (Exception ex)
+			catch (Exception)
 			{
-				await ts3Client.SendChannelMessage("Error resolving trackname " + ex.Message);
+				await ts3Client.SendChannelMessage("Error resolving track name");
 			}
 
 

@@ -17,25 +17,29 @@ namespace whatIsPlaying
 {
 	internal class YouTube
 	{
-		private static readonly HttpClient httpClient = new HttpClient();
-		//API Key AIzaSyAFZHRQL7HQH6ZnqBHPmGpSFzCdTb_EOjc
-		private static readonly string ApiKey = "AIzaSyAFZHRQL7HQH6ZnqBHPmGpSFzCdTb_EOjc"; // Replace with your YouTube API Key
+		private static readonly HttpClient httpClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+		private const string ApiKeyEnvironmentVariable = "TS3AUDIOBOT_YOUTUBE_API_KEY";
 		public static int requests = 0;
 
 		public static async Task<string> GetTitleFromUrlAsync(string videoUrl)
 		{
-			requests++;
+			string apiKey = Environment.GetEnvironmentVariable(ApiKeyEnvironmentVariable);
+			if (string.IsNullOrWhiteSpace(apiKey))
+				return null;
 			string videoId = GetVideoIdFromUrl(videoUrl);
 			if (videoId == null)
 				return null;
 				//throw new ArgumentException("Invalid YouTube video URL.");
 
-			string apiUrl = $"https://www.googleapis.com/youtube/v3/videos?id={videoId}&key={ApiKey}&part=snippet,contentDetails";
+			string apiUrl = $"https://www.googleapis.com/youtube/v3/videos?id={Uri.EscapeDataString(videoId)}&part=snippet,contentDetails";
 
-			using (HttpClient client = new HttpClient())
+			using (var request = new HttpRequestMessage(HttpMethod.Get, apiUrl))
 			{
-				var response = await client.GetStringAsync(apiUrl);
-				var json = JObject.Parse(response);
+				request.Headers.Add("x-goog-api-key", apiKey);
+				requests++;
+				using var response = await httpClient.SendAsync(request);
+				response.EnsureSuccessStatusCode();
+				var json = JObject.Parse(await response.Content.ReadAsStringAsync());
 
 				var contentDetails = json["items"]?[0]?["contentDetails"];
 				var snippet = json["items"]?[0]?["snippet"];
