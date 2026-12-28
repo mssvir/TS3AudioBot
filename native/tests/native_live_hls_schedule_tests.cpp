@@ -17,7 +17,10 @@ int main(){
     const auto old=j->token;
     assert(s->fail_job(old,400,S::Failure::network)&&s->next_wake(400)==900&&!s->begin(899));
     j=s->begin(900);assert(j&&j->segment&&j->segment->sequence==20&&j->token!=old);
-    assert(!s->complete_segment(old,901)&&s->complete_segment(j->token,1000));
+    assert(!s->complete_segment(old,901)&&!s->complete_segment(j->token,901));
+    assert(!s->segment_ready(old,901)&&s->segment_ready(j->token,950));
+    assert(!s->segment_ready(j->token,951)&&s->next_wake(951)==94950);
+    assert(s->complete_segment(j->token,1000));
     assert(!s->ready(4199)&&s->next_wake(1000)==4200);
     j=s->begin(4200);assert(j&&j->kind==S::Kind::manifest&&s->complete_manifest(j->token,4300,live));
     assert(s->next_wake(4300)==6200);
@@ -37,7 +40,16 @@ int main(){
     auto nested=make();j=nested->begin(100);assert(j&&nested->complete_manifest(j->token,101,master));
     j=nested->begin(101);assert(j&&nested->complete_manifest(j->token,102,master)&&nested->state()==S::State::failed);
     auto partial=make();j=partial->begin(100);assert(j&&partial->complete_manifest(j->token,101,live));
-    j=partial->begin(101);assert(j&&partial->complete_segment(j->token,j->deadline)&&partial->error()==S::Failure::partial);
+    j=partial->begin(101);assert(j&&partial->segment_ready(j->token,102));
+    const auto delivery=partial->next_wake(102);assert(delivery&&*delivery==94102);
+    assert(partial->take_timeout(*delivery)==j->token);
+    assert(partial->fail_job(j->token,*delivery,S::Failure::timeout)&&partial->error()==S::Failure::partial);
+    auto late=make();j=late->begin(100);assert(j&&late->complete_manifest(j->token,101,live));
+    j=late->begin(101);assert(j&&!late->segment_ready(j->token,j->deadline));
+    assert(late->state()==S::State::running&&late->next_wake(j->deadline)==j->deadline+500);
+    auto delivered=make();j=delivered->begin(100);assert(j&&delivered->complete_manifest(j->token,101,live));
+    j=delivered->begin(101);assert(j&&delivered->segment_ready(j->token,102));
+    assert(delivered->fail_job(j->token,103,S::Failure::network)&&delivered->error()==S::Failure::partial);
     auto cancelled=make();j=cancelled->begin(100);assert(j);cancelled->cancel();
     assert(!cancelled->complete_manifest(j->token,101,live)&&!cancelled->begin(101)&&cancelled->state()==S::State::cancelled);
 }
