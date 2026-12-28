@@ -22,7 +22,10 @@ namespace mssv {
 namespace native_pinned_detail {
 inline constexpr std::size_t max_image=64*1024*1024;
 inline int hex(char c)noexcept{
-    if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;
+    if(c>='0'&&c<='9')return c-'0';
+    if(c>='a'&&c<='f')return c-'a'+10;
+    if(c>='A'&&c<='F')return c-'A'+10;
+    return -1;
 }
 inline bool path_ok(std::string_view s)noexcept{
     if(s.size()<2||s.size()>4096||s.front()!='/'||s.find('\0')!=s.npos||s.back()=='/')return false;
@@ -30,7 +33,8 @@ inline bool path_ok(std::string_view s)noexcept{
     while(!s.empty()){
         auto end=s.find('/');auto part=s.substr(0,end);
         if(part.empty()||part=="."||part=="..")return false;
-        if(end==s.npos)break;s.remove_prefix(end+1);
+        if(end==s.npos)break;
+        s.remove_prefix(end+1);
     }return true;
 }
 inline bool immutable_system_parents(std::string_view path){
@@ -100,7 +104,8 @@ public:
         const auto size=static_cast<std::size_t>(before.st_size);
         while(offset<size){
             auto n=pread(fd,buffer.data(),std::min(buffer.size(),size-offset),static_cast<off_t>(offset));
-            if(n<0&&errno==EINTR)continue;if(n<=0)return {};
+            if(n<0&&errno==EINTR)continue;
+            if(n<=0)return {};
             if(EVP_DigestUpdate(hash.get(),buffer.data(),static_cast<std::size_t>(n))!=1)return {};
             offset+=static_cast<std::size_t>(n);
         }

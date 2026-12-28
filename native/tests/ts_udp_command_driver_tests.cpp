@@ -1,10 +1,32 @@
 // Licensed under the Open Software License v. 3.0.
 #include "mssv/ts_connection_poll_set.h"
+#include "mssv/native_bot_registry.h"
+#include "mssv/native_bot_lifecycle.h"
+#include "mssv/native_bot_catalog.h"
+#include "mssv/native_bot_json.h"
+#include "mssv/native_bot_route.h"
+#include "mssv/native_api_auth.h"
+#include "mssv/native_bot_read_api.h"
+#include "mssv/native_http_read_request.h"
+#include "mssv/native_http_read_response.h"
+#include "mssv/native_http_read_connection.h"
+#include "mssv/native_http_local_pool.h"
+#include "mssv/native_service_poll.h"
+#include <sys/un.h>
 #include "mssv/ts_connection_work_queue.h"
-#include "mssv/ts_playback_voice_sink.h"
+#include "mssv/ts_playback_bindings.h"
+#include "mssv/ts_playback_probe.h"
+#include "mssv/ts_guarded_playback_owner.h"
 #include "mssv/ts_runtime_poll.h"
+#include "mssv/ts_voice_delivery_window.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
+#include <csignal>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#endif
+#ifdef MSSV_TEST_DAEMON_HTTPS
+#include <openssl/ssl.h>
 #endif
 #include <iostream>
 #include <string>
@@ -18,6 +40,963 @@ void readable(int fd)
 {
     pollfd p{fd,POLLIN,0};expect(poll(&p,1,1000)==1&&(p.revents&POLLIN),"loopback readable");
 }
+
+
+void shared_playback_probe_epochs()
+{
+    struct Set {
+        using Time=InitState::Time;
+        std::array<std::uint32_t,2> codes{};
+        std::array<unsigned,2> calls{};
+        TrackedSendResult request(ConnectionPollHandle h,std::uint64_t,std::uint64_t,Time,
+            std::string_view name,std::span<const CommandField> fields,std::uint64_t token,
+            std::uint64_t,std::span<char>) noexcept
+        {
+            if(h.slot>=2||name!="clientinfo"||fields.size()!=1||fields[0].key!="clid"||
+                fields[0].value!=(h.slot?"8":"7"))return {TrackedSendStatus::rejected,{}};
+            ++calls[h.slot];return {TrackedSendStatus::staged,CommandRequest{++codes[h.slot],token,100}};
+        }
+    } set;
+    PlaybackProbe a,b;
+    constexpr ConnectionPollHandle ha{0,1},hb{1,1};
+    constexpr std::string_view ua="AAAAAAAAAAAAAAAAAAAAAAAAAAA=",ub="BBBBBBBBBBBBBBBBBBBBBBBBBBB=";
+    const auto make_item=[](ConnectionPollHandle h,std::uint64_t epoch,std::uint64_t attempt){
+        ConnectionPollItem i{};i.handle=h;i.plan.epoch=epoch;i.plan.phase=ReconnectPhase::attempt;
+        i.plan.transport.emplace();i.plan.transport->attempt=attempt;
+        i.plan.transport->phase=OwnedConnectionPhase::connected;i.plan.confirm=true;return i;
+    };
+    auto ia=make_item(ha,1,1),ib=make_item(hb,1,1);
+    expect(a.begin_attempt(ha,1,1,42,ua)&&b.begin_attempt(hb,1,1,43,ub),"probe independent attempts");
+    auto ca=a.context(ia),cb=b.context(ib);
+    const CommandSessionMessage confirmed{SessionGateOutput::confirmed,0,{}};
+    expect(!a.confirm(ia)&&PlaybackProbe::receive(&ca,Type::command,confirmed,"initserver aclid=7")&&
+        PlaybackProbe::receive(&cb,Type::command,confirmed,"initserver aclid=8")&&
+        a.confirm(ia)&&b.confirm(ib),"probe authenticated confirmation before proof");
+    ia.plan.phase=ib.plan.phase=ReconnectPhase::connected;ia.plan.confirm=ib.plan.confirm=false;
+    std::array<char,128> scratch{};
+    expect(a.request(set,ia.plan,{},scratch)==TrackedSendStatus::staged&&
+        b.request(set,ib.plan,{},scratch)==TrackedSendStatus::staged&&
+        a.request(set,ia.plan,{},scratch)==TrackedSendStatus::busy&&
+        a.pending()&&b.pending()&&!a.guard().permits(1)&&!b.guard().permits(1),
+        "probe independent ordered request lanes");
+    const auto complete=[](std::uint32_t code,std::string_view body){
+        CommandSessionMessage m{SessionGateOutput::application,0,{}};
+        m.response=ResponseResult{ResponseInput::completed,CommandRequest{code,PlaybackProbe::token,100},
+            CommandErrorView{},body};return m;
+    };
+    const auto ar=complete(1,"cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    const auto br=complete(1,"cid=43 client_unique_identifier=BBBBBBBBBBBBBBBBBBBBBBBBBBB=");
+    auto wrong=a.context(ib);
+    expect(!PlaybackProbe::receive(&wrong,Type::command,br,"error id=0 msg=ok return_code=1")&&
+        a.pending()&&b.pending(),"cross-connection callback ignored even for matching token/code");
+    expect(PlaybackProbe::receive(&ca,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        a.guard().permits(1)&&!a.pending()&&b.pending()&&!b.guard().permits(1),
+        "first response cannot authorize second probe");
+    expect(PlaybackProbe::receive(&cb,Type::command,br,"error id=0 msg=ok return_code=1")&&
+        b.guard().permits(1),"second response authorizes second probe");
+    expect(a.request(set,ia.plan,{},scratch)==TrackedSendStatus::staged&&
+        !PlaybackProbe::receive(&ca,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        !a.guard().permits(1)&&b.guard().permits(1),"old code cannot satisfy periodic probe");
+    expect(a.close(ha,1,1)&&!a.close(ha,1,1),"probe close once");
+    expect(!a.begin_attempt(ha,1,1,42,ua)&&a.begin_attempt(ha,2,2,42,ua),"fresh epoch required");
+    auto fresh=make_item(ha,2,2);auto fc=a.context(fresh);
+    expect(!PlaybackProbe::receive(&ca,Type::command,confirmed,"initserver aclid=7")&&
+        PlaybackProbe::receive(&fc,Type::command,confirmed,"initserver aclid=7")&&a.confirm(fresh),
+        "stale confirmation cannot change fresh attempt");
+    fresh.plan.phase=ReconnectPhase::connected;fresh.plan.confirm=false;
+    set.codes[0]=0; // real command codes restart after a fresh transport
+    expect(a.request(set,fresh.plan,{},scratch)==TrackedSendStatus::staged&&
+        !PlaybackProbe::receive(&ca,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        !a.close(ha,1,1)&&a.pending()&&!a.guard().permits(2),
+        "stale result with reused return code cannot authorize fresh transport");
+    expect(PlaybackProbe::receive(&fc,Type::command,ar,"error id=0 msg=ok return_code=1")&&
+        a.guard().permits(2)&&b.guard().permits(1),"fresh independent snapshot");
+    expect(a.request(set,fresh.plan,{},scratch)==TrackedSendStatus::staged&&
+        !PlaybackProbe::receive(&fc,Type::command,complete(2,"cid=99 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            "error id=0 msg=ok return_code=2")&& !a.guard().permits(2)&&b.guard().permits(1),
+        "periodic wrong channel revokes only matching connection");
+    expect(a.close(ha,2,2)&&b.close(hb,1,1),"probe cleanup");
+}
+
+void shared_guarded_playback_bindings()
+{
+    using namespace mssv;
+    struct Player {
+        using Packet=NativePlaybackSession::Packet;
+        using Action=NativePlaybackSession::Action;
+        using Step=NativePlaybackSession::Step;
+        unsigned ticks=0;
+        void pause() noexcept {}
+        void resume() noexcept {}
+        Step tick(std::uint64_t now,Packet& out) noexcept {
+            ++ticks;out.size=1;out.bytes[0]=1;
+            Step step{};step.action=Action::packet;step.deadline_ns=now+20'000'000;return step;
+        }
+    };
+    struct Set {
+        using Time=InitState::Time;
+        std::array<ConnectionPollHandle,2> handles{{{0,1},{1,1}}};
+        std::array<std::uint64_t,2> epochs{{1,1}},attempts{{1,1}};
+        std::array<unsigned,2> calls{},sent{};
+        std::array<bool,2> busy{{true,true}},commands{},unavailable{};
+        std::optional<OwnedReconnectPlan> snapshot(ConnectionPollHandle h,Time) const noexcept {
+            if(h.slot>=handles.size()||h!=handles[h.slot]||unavailable[h.slot])return std::nullopt;
+            OwnedReconnectPlan p{};p.epoch=epochs[h.slot];p.phase=ReconnectPhase::connected;
+            p.transport.emplace();p.transport->attempt=attempts[h.slot];
+            p.transport->phase=OwnedConnectionPhase::connected;
+            p.transport->normal_command=commands[h.slot];return p;
+        }
+        VoiceStageStatus stage_voice(ConnectionPollHandle h,std::uint64_t e,std::uint64_t a,
+            Time now,VoiceCodec,std::span<const std::uint8_t>) noexcept {
+            const auto p=snapshot(h,now);
+            if(!p||p->epoch!=e||p->transport->attempt!=a)return VoiceStageStatus::not_ready;
+            ++calls[h.slot];
+            if(busy[h.slot])return VoiceStageStatus::busy;
+            ++sent[h.slot];return VoiceStageStatus::staged;
+        }
+    } set;
+    using R=PlaybackReactor<Player,2>;
+    Player a,b,replacement;
+    ChannelPlaybackGuard ga,gb;
+    R reactor;
+    PlaybackBindings<Set,R> bindings(set,reactor);
+    constexpr std::string_view uid="AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    ResponseResult snapshot{ResponseInput::completed,CommandRequest{1,7,100},CommandErrorView{}};
+    snapshot.body="cid=42 client_unique_identifier=AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    const auto h0=set.handles[0],h1=set.handles[1];
+    const auto now=Set::Time{};
+    expect(ga.begin(1,7,42,7,uid)&&gb.begin(1,7,42,7,uid),"two independent guards");
+    expect(!bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga),"no attachment before snapshot");
+    expect(ga.confirm_snapshot(1,snapshot)&&gb.confirm_snapshot(1,snapshot),"both snapshots verified");
+    expect(!bindings.attach(h0,1,2,now,a,VoiceCodec::opus_music,ga),"wrong attempt rejected");
+    set.commands[0]=true;
+    expect(!bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga),"admitted commands gate attachment");
+    set.commands[0]=false;
+    const auto at=bindings.attach(h0,1,1,now,a,VoiceCodec::opus_music,ga);
+    const auto bt=bindings.attach(h1,1,1,now,b,VoiceCodec::opus_music,gb);
+    expect(at&&bt&&!bindings.attach(h0,1,1,now,replacement,VoiceCodec::opus_music,ga),"unique bindings");
+    expect(bindings.run_ready(0,now)&&set.calls[0]==1&&set.calls[1]==1,"both packets held independently");
+    ConnectionDispatch sent{ConnectionDispatchKind::io,OwnedConnectionIo{}};
+    sent.io->datagram_sent=true;
+    ConnectionPollItem first{h0,*set.snapshot(h0,now)},second{h1,*set.snapshot(h1,now)};
+    set.busy={false,false};
+    set.commands[0]=true;
+    expect(bindings.notify_after_send(first,sent)&&bindings.notify_after_send(second,sent)&&
+        bindings.run_ready(1,now)&&set.sent[0]==0&&set.sent[1]==1&&set.calls[0]==1,
+        "pending command defers only its own ready held packet");
+    set.commands[0]=false;set.unavailable[0]=true;
+    expect(bindings.run_ready(2,now)&&set.calls[0]==1,"leased or unavailable transport not ticked");
+    set.unavailable[0]=false;
+    ga.close(1);
+    expect(bindings.run_ready(3,now)&&set.calls[0]==1&&
+        reactor.outcome(*at)->state==R::State::blocked,"revoked held packet never stages");
+    // Even a direct reactor call cannot stage revoked audio: the sink
+    // independently rechecks the guard. Owner will normally detach first.
+    expect(reactor.run_ready(3)&&set.calls[0]==1&&
+        reactor.outcome(*at)->state==R::State::failed,"sink independently rejects revoked packet");
+    expect(bindings.detach(h0,*at),"detach revoked attachment");
+    ++set.epochs[0];++set.attempts[0];
+    expect(ga.begin(2,7,42,7,uid)&&!bindings.attach(h0,2,2,now,replacement,VoiceCodec::opus_music,ga),
+        "new epoch needs new snapshot");
+    expect(ga.confirm_snapshot(2,snapshot),"new epoch confirmed");
+    const auto fresh=bindings.attach(h0,2,2,now,replacement,VoiceCodec::opus_music,ga);
+    expect(fresh&&*fresh!=*at&&!bindings.detach(h0,*at)&&!bindings.notify_after_send(first,sent),
+        "old token and send receipt cannot affect replacement");
+    expect(bindings.run_ready(4,now)&&set.sent[0]==1&&replacement.ticks==1&&set.sent[1]==1,
+        "replacement sends only its newly generated packet");
+    expect(bindings.detach(h0,*fresh)&&bindings.detach(h1,*bt),"shared attachments cleaned");
+}
+
+
+#ifdef MSSV_TEST_OWNED_FFMPEG
+// Two real localhost UDP peers, separate server/client keys and command
+// sequences. The test drives both clients on one queue and one reactor.
+// Synthetic media and a deliberately injected owner-classified timeout;
+// no external endpoints, credentials or production retry policy changes.
+struct SharedMediaPeer {
+    using Decoder=std::unique_ptr<OpusDecoder,decltype(&opus_decoder_destroy)>;
+    Fd fd{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    sockaddr_in local{},remote{};
+    Identity server;
+    PublicPoint pin{},client_point{};
+    ClientUid uid{};
+    CryptoMaterial material;
+    Decoder decoder{nullptr,opus_decoder_destroy};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,normal_outgoing_limit> wire{};
+    std::uint16_t client_id;
+    std::uint64_t channel;
+    unsigned attempt=1,phase=0,packets=0;
+    VoiceDeliveryWindow<128> delivery;
+    const std::size_t expected_packets;
+    bool audible=false,body_acked=false,proof_sent=false;
+    bool structured_init=false;
+    std::string_view structured_nickname="shared bot",structured_offset="37";
+
+    SharedMediaPeer(Identity& client,std::uint8_t key,std::uint16_t id,std::uint64_t cid)
+        :client_id(id),channel(cid),expected_packets(id==7?20:100)
+    {
+        expect(fd.fd>=0,"shared peer socket");
+        local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        expect(bind(fd.fd,reinterpret_cast<const sockaddr*>(&local),sizeof(local))==0,"shared peer bind");
+        socklen_t len=sizeof(local);
+        expect(getsockname(fd.fd,reinterpret_cast<sockaddr*>(&local),&len)==0,"shared peer address");
+        std::array<std::uint8_t,32> scalar{};scalar.back()=key;
+        expect(client.import_scalar(scalar)&&client.public_point(client_point)&&client.uid(uid),
+            "shared peer client identity");
+        scalar.back()=static_cast<std::uint8_t>(key+2);
+        expect(server.import_scalar(scalar)&&server.public_point(pin),"shared peer independent server key");
+        reset_decoder();
+        expect(delivery.begin(0,expected_packets),"shared receiver delivery window");
+    }
+    void reset_decoder(){
+        int error=OPUS_OK;decoder.reset(opus_decoder_create(48000,2,&error));
+        expect(decoder&&error==OPUS_OK,"shared independent Opus decoder");
+    }
+    void reset_attempt(){
+        ++attempt;phase=0;packets=0;audible=false;body_acked=false;proof_sent=false;remote={};
+        material.reset();reset_decoder();
+        delivery.reset();
+        expect(delivery.begin(0,expected_packets),"shared receiver fresh epoch window");
+    }
+    void send(std::optional<std::size_t> size){
+        expect(size&&sendto(fd.fd,wire.data(),*size,0,reinterpret_cast<const sockaddr*>(&remote),
+            sizeof(remote))==static_cast<ssize_t>(*size),"shared peer sends");
+    }
+    void init_reply(std::span<const std::uint8_t> bytes){
+        send(seal_init1_packet(Direction::server_to_client,
+            Header{101,0,Type::init1,static_cast<std::uint8_t>(Flag::unencrypted)},bytes,wire));
+    }
+    void command(std::uint16_t id,std::string_view text){
+        send(seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,Type::command,0},
+            Sequence{id,0},{reinterpret_cast<const std::uint8_t*>(text.data()),text.size()},wire));
+    }
+    void ack(std::uint16_t id,std::uint16_t target){
+        send(seal_encrypted_packet(material,Direction::server_to_client,Header{id,0,Type::ack,0},
+            Sequence{id,0},encode_ack(target),wire));
+    }
+    void finish_proof(){
+        expect(phase==6&&body_acked&&!proof_sent,"shared terminal response after body ACK");
+        command(3,"error id=0 msg=ok return_code=1");proof_sent=true;
+    }
+    void pump(std::optional<unsigned> stop_after={}){
+        if(stop_after&&packets>=*stop_after)return;
+        for(unsigned budget=0;budget<32;++budget){
+            sockaddr_in source{};socklen_t len=sizeof(source);
+            const auto n=recvfrom(fd.fd,raw.data(),raw.size(),MSG_DONTWAIT,
+                reinterpret_cast<sockaddr*>(&source),&len);
+            if(n<0){if(errno==EINTR)continue;expect(errno==EAGAIN||errno==EWOULDBLOCK,"shared peer receive");return;}
+            expect(n>0&&len==sizeof(source)&&source.sin_addr.s_addr==htonl(INADDR_LOOPBACK)&&
+                (!remote.sin_port||remote.sin_port==source.sin_port),"shared peer loopback source");
+            remote=source;
+            const auto bytes=std::span{raw}.first(static_cast<std::size_t>(n));
+            const auto header=parse_datagram(Direction::client_to_server,bytes);
+            expect(header.has_value(),"shared peer packet");
+            if(phase<3){
+                const auto init=open_init1_packet(Direction::client_to_server,bytes);
+                expect(init&&init->payload.size()>=5&&init->payload[4]==2*phase,"shared peer Init1 sequence");
+                if(phase==0){
+                    std::array<std::uint8_t,21> echo{};echo[0]=1;echo.back()=7;init_reply(echo);
+                }else if(phase==1){
+                    std::array<std::uint8_t,init_challenge_size> challenge{};
+                    challenge[0]=3;challenge[64]=3;challenge[128]=17;challenge[132]=3;init_reply(challenge);
+                }else{
+                    expect(init->payload.size()>init_reply_prefix_size,"shared identity reply");
+                    const auto cmd=init->payload.subspan(init_reply_prefix_size);
+                    ParsedCommandText parsed{};InitAlpha alpha{},beta{};
+                    beta.fill(static_cast<std::uint8_t>(client_id+attempt));
+                    expect(handshake_detail::parse({reinterpret_cast<const char*>(cmd.data()),cmd.size()},
+                        "clientinitiv",4,parsed)&&handshake_detail::decode(handshake_detail::field(parsed,"alpha"),alpha)==alpha.size(),
+                        "shared peer actual alpha");
+                    std::array<char,108> omega{};
+                    std::array<unsigned char,17> a64{},b64{};
+                    const auto size=server.public_base64(omega);
+                    expect(size&&EVP_EncodeBlock(a64.data(),alpha.data(),10)==16&&EVP_EncodeBlock(b64.data(),beta.data(),10)==16,
+                        "shared negotiation fields");
+                    const std::string offer=std::string("initivexpand alpha=")+reinterpret_cast<const char*>(a64.data())+
+                        " beta="+reinterpret_cast<const char*>(b64.data())+" omega="+std::string(omega.data(),*size);
+                    SharedSecret secret{};
+                    expect(server.legacy_shared_secret(client_point,secret)&&material.initialize(alpha,beta,secret),
+                        "shared independent session keys");
+                    send(seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
+                        {reinterpret_cast<const std::uint8_t*>(offer.data()),offer.size()},wire));
+                }
+                ++phase;continue;
+            }
+            if(phase==3){
+                const auto init=open_bootstrap_packet(Direction::client_to_server,bytes,scratch);
+                expect(init&&init->header.type==Type::ack&&init->size==2&&read_be16(scratch.data())==0,
+                    "shared negotiation ACK");++phase;continue;
+            }
+            if(header->header.type==Type::voice){
+                expect(phase==6&&proof_sent&&body_acked,"no voice before terminal membership proof");
+                const auto v=open_plain_packet(material,Direction::client_to_server,bytes);
+                expect(v&&v->header.client_id==client_id&&v->header.packet_id==packets&&
+                    v->payload.size()>3&&read_be16(v->payload.data())==packets&&v->payload[2]==5,
+                    "shared peer voice route and sequence");
+                std::array<opus_int16,1920> pcm{};
+                const auto audio=v->payload.subspan(3);
+                expect(opus_decode(decoder.get(),audio.data(),static_cast<opus_int32>(audio.size()),pcm.data(),960,0)==960,
+                    "shared peer independent Opus decode");
+                audible=audible||std::any_of(pcm.begin(),pcm.end(),[](auto value){return value>100||value< -100;});
+                expect(delivery.observe(v->header.packet_id)==VoiceDeliveryWindow<128>::Input::unique,
+                    "shared receiver unique voice packet");
+                ++packets;
+                if(stop_after&&packets>=*stop_after)return;
+                continue;
+            }
+            const auto opened=open_encrypted_packet(material,Direction::client_to_server,0,bytes,scratch);
+            expect(opened.has_value(),"shared peer encrypted command or ACK");
+            if(opened->header.type==Type::ack){
+                expect(opened->size==2,"shared peer ACK payload");
+                const auto target=read_be16(scratch.data());
+                expect(target>=1&&target<=3,"shared peer expected ACK");
+                if(target==2)body_acked=true;
+                continue;
+            }
+            expect(opened->header.type==Type::command,"shared peer command lane");
+            const std::string_view text(reinterpret_cast<const char*>(scratch.data()),opened->size);
+            if(phase==4){
+                expect(opened->header.packet_id==1,"shared clientinit sequence");
+                if(structured_init){
+                    ParsedCommandText p{};
+                    expect(parse_command_text(text,CommandTextKind::named,p)&&p.name=="clientinit",
+                        "parse structured clientinit");
+                    const auto matches=[&](std::string_view key,std::string_view value){
+                        std::array<char,128> decoded{};
+                        const auto n=unescape_command_value(handshake_detail::field(p,key),decoded);
+                        return n&&std::string_view(decoded.data(),*n)==value;
+                    };
+                    expect(
+                        p.row_count==1&&p.field_count==14&&
+                        matches("client_nickname",structured_nickname)&&
+                        matches("client_version","3.5.3 [Fixture]")&&
+                        matches("client_platform","Linux")&&
+                        matches("client_version_sign","fixture-signature")&&
+                        matches("client_default_channel","/"+std::to_string(channel))&&
+                        matches("client_default_channel_password","")&&
+                        matches("client_server_password","AAAAAAAAAAAAAAAAAAAAAAAAAAA=")&&
+                        matches("client_key_offset",structured_offset)&&matches("hwid",{uid.data(),uid.size()}),
+                        "daemon assembled clientinit from fields and the selected identity");
+                }else{
+                    expect(text=="clientinit client_nickname=shared","shared clientinit");
+                }
+                ack(0,1);command(1,"initserver aclid="+std::to_string(client_id));++phase;
+            }else{
+                expect(phase==5&&opened->header.packet_id==2&&opened->header.client_id==client_id,"shared self query");
+                ParsedCommandText parsed{};
+                expect(handshake_detail::parse(text,"clientinfo",2,parsed)&&
+                    handshake_detail::field(parsed,"clid")==std::to_string(client_id)&&
+                    handshake_detail::field(parsed,"return_code")=="1","shared exact self query");
+                ack(1,2);
+                std::array<char,256> body{};
+                const auto cid=std::to_string(channel);
+                const std::array<CommandField,2> fields{{{"cid",cid},{"client_unique_identifier",{uid.data(),uid.size()}}}};
+                const auto size=build_command_text("body",fields,body);
+                expect(size&&*size>5,"shared snapshot body");
+                command(2,{body.data()+5,*size-5});++phase;
+            }
+        }
+    }
+};
+
+enum class DaemonSource { wav,mp3,http,radio,https,https_wrong_name,https_untrusted };
+
+void native_daemon_autoplay(const char* executable,bool matching_channel,
+    DaemonSource source=DaemonSource::wav,bool structured_init=false,bool multiple=false,
+    bool duplicate_identity=false)
+{
+    using namespace std::chrono_literals;
+    using Clock=InitState::Clock;
+    const bool live=source==DaemonSource::radio;
+    const bool deny_tls=source==DaemonSource::https_wrong_name||source==DaemonSource::https_untrusted;
+    const bool tls=source==DaemonSource::https||deny_tls;
+    const bool remote=source==DaemonSource::http||live||tls;
+    struct TempFile {
+        char path[40]="/tmp/mssv-native-daemon-XXXXXX";
+        Fd writer{mkstemp(path)};
+        const bool created=writer.fd>=0;
+        ~TempFile(){if(created)(void)unlink(path);}
+        void fill(std::string_view bytes) const
+        {
+            expect(writer.fd>=0,"autoplay temporary file");
+            while(!bytes.empty()){
+                const auto n=write(writer.fd,bytes.data(),bytes.size());
+                if(n<0&&errno==EINTR)continue;
+                expect(n>0,"autoplay write temporary file");
+                bytes.remove_prefix(static_cast<std::size_t>(n));
+            }
+        }
+    } track,credential,config;
+    unsigned char wave_header[]={
+        'R','I','F','F',0x24,0x2c,1,0,'W','A','V','E','f','m','t',' ',16,0,0,0,
+        1,0,2,0,0x80,0xbb,0,0,0x00,0xee,2,0,4,0,16,0,
+        'd','a','t','a',0,0x2c,1,0};
+    track.fill({reinterpret_cast<const char*>(wave_header),sizeof(wave_header)});
+    std::array<char,48000*4*2/5> pcm{};
+    for(std::size_t i=0;i<pcm.size();i+=4){
+        const auto sample=static_cast<std::uint16_t>((i/4%240<120)?4000:-4000);
+        pcm[i]=pcm[i+2]=static_cast<char>(sample&0xff);
+        pcm[i+1]=pcm[i+3]=static_cast<char>(sample>>8);
+    }
+    track.fill({pcm.data(),pcm.size()});
+    for(const auto fd:{track.writer.fd,credential.writer.fd,config.writer.fd})
+        expect(fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"keep writable descriptors out of daemon");
+
+    const auto wait_fixture_child=[](pid_t pid,const char* message){
+        expect(pid>0,message);
+        int status=0;
+        pid_t finished;
+        do {finished=waitpid(pid,&status,0);} while(finished<0&&errno==EINTR);
+        expect(finished==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,message);
+    };
+    std::string input=track.path;
+    std::optional<TempFile> encoded_track;
+    if(source==DaemonSource::mp3){
+        encoded_track.emplace();
+        expect(encoded_track->writer.fd>=0&&fcntl(encoded_track->writer.fd,F_SETFD,FD_CLOEXEC)==0,
+            "MP3 output file");
+        const auto pid=fork();
+        if(pid==0){
+            execl("/usr/bin/ffmpeg","ffmpeg","-v","error","-nostdin","-y","-i",track.path,
+                "-c:a","libmp3lame","-f","mp3",encoded_track->path,static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        wait_fixture_child(pid,"encode a gapless local MP3 fixture");
+        input=encoded_track->path;
+    }
+
+    Fd http_listener{-1},http_client{-1};
+    std::string http_request,http_response;
+    std::size_t http_sent=0;
+    bool origin_contacted=false;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+    std::optional<TempFile> certificate,key;
+    std::unique_ptr<SSL_CTX,decltype(&SSL_CTX_free)> tls_context(nullptr,&SSL_CTX_free);
+    std::unique_ptr<SSL,decltype(&SSL_free)> session(nullptr,&SSL_free);
+    if(tls){
+        certificate.emplace();
+        key.emplace();
+        for(const auto fd:{certificate->writer.fd,key->writer.fd})
+            expect(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"private TLS fixture files");
+        const auto pid=fork();
+        if(pid==0){
+            const Fd quiet{open("/dev/null",O_WRONLY|O_CLOEXEC)};
+            if(quiet.fd<0||dup2(quiet.fd,STDERR_FILENO)<0)_exit(126);
+            const bool wrong_name=source==DaemonSource::https_wrong_name;
+            execl("/usr/bin/openssl","openssl","req","-x509","-newkey","ec",
+                "-pkeyopt","ec_paramgen_curve:prime256v1","-noenc","-days","1",
+                "-subj",wrong_name?"/CN=127.0.0.2":"/CN=127.0.0.1",
+                "-addext",wrong_name?"subjectAltName=IP:127.0.0.2":"subjectAltName=IP:127.0.0.1",
+                "-keyout",key->path,"-out",certificate->path,static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        wait_fixture_child(pid,"create disposable TLS origin certificate");
+        tls_context.reset(SSL_CTX_new(TLS_server_method()));
+        expect(tls_context&&SSL_CTX_use_certificate_file(tls_context.get(),certificate->path,SSL_FILETYPE_PEM)==1&&
+            SSL_CTX_use_PrivateKey_file(tls_context.get(),key->path,SSL_FILETYPE_PEM)==1,
+            "load TLS origin certificate");
+    }
+#endif
+    if(remote){
+        http_listener.fd=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+        sockaddr_in local{};
+        local.sin_family=AF_INET;
+        local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        socklen_t len=sizeof(local);
+        expect(http_listener.fd>=0&&bind(http_listener.fd,reinterpret_cast<const sockaddr*>(&local),len)==0&&
+            listen(http_listener.fd,1)==0&&getsockname(http_listener.fd,reinterpret_cast<sockaddr*>(&local),&len)==0,
+            "local HTTP audio origin");
+        input=std::string(tls?"https://127.0.0.1:":"http://127.0.0.1:")+
+            std::to_string(ntohs(local.sin_port))+"/audio";
+        http_response="HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nConnection: close\r\n";
+        if(live){
+            // Advertise a long stream. Keep the connection open after
+            // the initial burst so playback must begin before EOF.
+            wave_header[6]=wave_header[42]=64;
+        }else{
+            http_response+="Content-Length: "+std::to_string(sizeof(wave_header)+pcm.size())+"\r\n";
+        }
+        http_response+="\r\n";
+        http_response.append(reinterpret_cast<const char*>(wave_header),sizeof(wave_header));
+        http_response.append(pcm.data(),pcm.size());
+        if(live)
+            for(unsigned i=0;i<15;++i)http_response.append(pcm.data(),pcm.size());
+    }
+    const auto serve_http=[&]{
+        if(http_listener.fd<0||http_sent==http_response.size())return;
+        if(http_client.fd<0){
+            http_client.fd=accept4(http_listener.fd,nullptr,nullptr,SOCK_CLOEXEC|SOCK_NONBLOCK);
+            if(http_client.fd<0){expect(errno==EAGAIN||errno==EINTR,"accept HTTP fixture");return;}
+            origin_contacted=true;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+            if(tls){
+                session.reset(SSL_new(tls_context.get()));
+                expect(session&&SSL_set_fd(session.get(),http_client.fd)==1,"start local TLS origin");
+                SSL_set_accept_state(session.get());
+            }
+#endif
+        }
+#ifdef MSSV_TEST_DAEMON_HTTPS
+        const auto handle_tls_wait=[&](int result){
+            const int error=SSL_get_error(session.get(),result);
+            if(error==SSL_ERROR_WANT_READ||error==SSL_ERROR_WANT_WRITE)return;
+            expect(deny_tls&&http_request.empty(),"TLS origin closed before the HTTP request");
+            session.reset();
+            (void)close(http_client.fd);http_client.fd=-1;
+            (void)close(http_listener.fd);http_listener.fd=-1;
+        };
+#endif
+        if(!http_request.ends_with("\r\n\r\n")){
+            std::array<char,4096> request{};
+            ssize_t n=0;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+            if(session){
+                const int result=SSL_read(session.get(),request.data(),static_cast<int>(request.size()));
+                if(result<=0){handle_tls_wait(result);return;}
+                n=result;
+            }else
+#endif
+            {
+                n=recv(http_client.fd,request.data(),request.size(),0);
+                if(n<0){expect(errno==EAGAIN||errno==EINTR,"read HTTP fixture");return;}
+            }
+            expect(n>0,"decoder sent an HTTP request");
+            http_request.append(request.data(),static_cast<std::size_t>(n));
+            expect(http_request.size()<=4096,"bounded HTTP request");
+            if(!http_request.ends_with("\r\n\r\n"))return;
+            expect(http_request.starts_with("GET /audio HTTP/1.1\r\n"),"fetch selected radio URL");
+        }
+        ssize_t n=0;
+#ifdef MSSV_TEST_DAEMON_HTTPS
+        if(session){
+            const int result=SSL_write(session.get(),http_response.data()+http_sent,
+                static_cast<int>(http_response.size()-http_sent));
+            if(result<=0){handle_tls_wait(result);return;}
+            n=result;
+        }else
+#endif
+        {
+            n=send(http_client.fd,http_response.data()+http_sent,http_response.size()-http_sent,MSG_NOSIGNAL);
+            if(n<0){expect(errno==EAGAIN||errno==EINTR,"send HTTP audio");return;}
+        }
+        http_sent+=static_cast<std::size_t>(n);
+        if(http_sent==http_response.size()&&!live){
+#ifdef MSSV_TEST_DAEMON_HTTPS
+            if(session){(void)SSL_shutdown(session.get());session.reset();}
+#endif
+            (void)close(http_client.fd);http_client.fd=-1;
+            (void)close(http_listener.fd);http_listener.fd=-1;
+        }
+    };
+    credential.fill("fixture:local-token\n");
+    Identity identity;
+    SharedMediaPeer peer(identity,1,7,42);
+    const auto configure=[&](const TempFile& target,SharedMediaPeer& server,const Identity& key,
+        std::string_view name,std::uint64_t channel,bool structured,std::uint64_t offset){
+        server.structured_init=structured;
+        std::array<char,225> encoded{};
+        const auto size=structured?key.official_identity(offset,encoded):key.combined_base64(encoded);
+        expect(size.has_value(),"autoplay synthetic identity");
+        std::string hex;
+        for(const auto byte:server.pin){
+            constexpr std::string_view digits="0123456789abcdef";
+            hex+=digits[byte>>4];hex+=digits[byte&15];
+        }
+        std::string body=std::string(name)+"\n127.0.0.1\n"+std::to_string(ntohs(server.local.sin_port))+
+            "\nlegacy\n"+std::to_string(channel)+"\n"+hex+"\n"+std::string(encoded.data(),*size)+
+            (structured?"\nfields\n":"\nclientinit client_nickname=shared\n")+input+"\n";
+        if(structured)
+            body+=std::string(server.structured_nickname)+"\n3.5.3 [Fixture]\nLinux\nfixture-signature\n/"+
+                std::to_string(channel)+"\n\nAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n";
+        if(live)body+="radio\n";
+        target.fill(body);
+    };
+    configure(config,peer,identity,"autoplay",matching_channel?42:43,structured_init,37);
+    Identity second_identity;
+    std::optional<SharedMediaPeer> second;
+    std::optional<TempFile> second_config,decoder,decoder_marker;
+    Fd second_profile{-1};
+    if(multiple){
+        second.emplace(second_identity,2,7,43);
+        second->structured_nickname="another bot";
+        second->structured_offset="59";
+        second_config.emplace();
+        decoder.emplace();
+        decoder_marker.emplace();
+        for(const auto fd:{second_config->writer.fd,decoder->writer.fd,decoder_marker->writer.fd})
+            expect(fd>=0&&fcntl(fd,F_SETFD,FD_CLOEXEC)==0,"private multi-profile fixture files");
+        if(duplicate_identity)
+            configure(*second_config,peer,identity,"second",42,true,59);
+        else
+            configure(*second_config,*second,second_identity,"second",43,true,59);
+        second_profile.fd=open(second_config->path,O_RDONLY);
+        expect(second_profile.fd>=0,"open second profile");
+        decoder->fill(std::string("#!/bin/sh\nprintf ffmpeg > '")+decoder_marker->path+
+            "'\nexec /usr/bin/ffmpeg \"$@\"\n");
+        expect(fchmod(decoder->writer.fd,0700)==0,"make test decoder launcher executable");
+        (void)close(decoder->writer.fd);decoder->writer.fd=-1;
+    }
+    Fd secret{open(credential.path,O_RDONLY)},profile{open(config.path,O_RDONLY)};
+    Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0)};
+    expect(listener.fd>=0&&secret.fd>=0&&profile.fd>=0,"autoplay inherited descriptors");
+    sockaddr_un address{};
+    address.sun_family=AF_UNIX;
+    const auto alias="mssv-daemon-autoplay-"+std::to_string(getpid())+(matching_channel?"-ok":"-deny");
+    std::copy(alias.begin(),alias.end(),address.sun_path+1);
+    expect(bind(listener.fd,reinterpret_cast<const sockaddr*>(&address),
+        static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+alias.size()))==0&&
+        listen(listener.fd,4)==0,"autoplay listen");
+    int pipe[2]{};
+    expect(pipe2(pipe,O_CLOEXEC|O_NONBLOCK)==0,"autoplay event pipe");
+    Fd events{pipe[0]},writer{pipe[1]};
+    const auto ls=std::to_string(listener.fd),cs=std::to_string(secret.fd),ps=std::to_string(profile.fd),
+        extra=std::to_string(second_profile.fd);
+    struct Child {
+        pid_t pid;
+        ~Child(){
+            if(pid>0){(void)kill(pid,SIGKILL);while(waitpid(pid,nullptr,0)<0&&errno==EINTR){}}
+        }
+    } child{fork()};
+    if(child.pid==0){
+        if(dup2(writer.fd,STDOUT_FILENO)<0)_exit(126);
+#ifdef MSSV_TEST_DAEMON_HTTPS
+        if(tls){
+            const int configured=source==DaemonSource::https_untrusted?unsetenv("SSL_CERT_FILE"):
+                setenv("SSL_CERT_FILE",certificate->path,1);
+            if(configured!=0)_exit(126);
+        }
+#endif
+        if(multiple){
+            if(setenv("MSSV_NATIVE_FFMPEG",decoder->path,1)!=0)_exit(126);
+            execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
+                "--autoplay-fd",ps.c_str(),"--autoplay-fd",extra.c_str(),static_cast<char*>(nullptr));
+            _exit(127);
+        }
+        execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
+            "--autoplay-fd",ps.c_str(),static_cast<char*>(nullptr));
+        _exit(127);
+    }
+    expect(child.pid>0,"start actual Native Daemon");
+    (void)close(writer.fd);writer.fd=-1;
+
+    std::string log;
+    const auto read_events=[&]{
+        std::array<char,1024> buffer{};
+        const auto n=read(events.fd,buffer.data(),buffer.size());
+        if(n>0)log.append(buffer.data(),static_cast<std::size_t>(n));
+        else expect(n==0||errno==EAGAIN||errno==EINTR,"read autoplay events");
+        expect(log.size()<4096,"bounded event output");
+    };
+    if(duplicate_identity){
+        int status=0;
+        pid_t finished=0;
+        const auto limit=Clock::now()+3s;
+        while(Clock::now()<limit){
+            finished=waitpid(child.pid,&status,WNOHANG);
+            if(finished<0&&errno==EINTR)continue;
+            if(finished!=0)break;
+            poll(nullptr,0,10);
+        }
+        const bool rejected=finished==child.pid&&WIFEXITED(status)&&WEXITSTATUS(status)==2;
+        if(finished==child.pid)child.pid=-1;
+        expect(rejected,"duplicate endpoint identity rejected before daemon readiness");
+        read_events();
+        expect(log.empty(),"duplicate endpoint identity cannot publish readiness or playback");
+        pollfd first_peer{peer.fd.fd,POLLIN,0};
+        expect(poll(&first_peer,1,0)==0,
+            "rejected startup sends no datagrams to the first loopback peer");
+        return;
+    }
+    const std::string_view ready="MSSV_NATIVE_DAEMON_LOCAL_READY\nMSSV_NATIVE_AUTOPLAY_CONNECTING\n"
+        "MSSV_NATIVE_AUTOPLAY_CONNECTED\n";
+    const std::string expected=std::string(ready)+(matching_channel?
+        "MSSV_NATIVE_AUTOPLAY_CHANNEL_VERIFIED\nMSSV_NATIVE_AUTOPLAY_PLAYING\n":
+        "MSSV_NATIVE_AUTOPLAY_FAILED\n")+
+        (deny_tls?"MSSV_NATIVE_AUTOPLAY_FAILED\n":
+            matching_channel&&!live?"MSSV_NATIVE_AUTOPLAY_COMPLETED\n":"");
+    const auto deadline=Clock::now()+7s;
+    const auto events_match=[&](bool stopped){
+        constexpr std::string_view stop="MSSV_NATIVE_DAEMON_LOCAL_STOPPED\n";
+        const std::string_view actual=log;
+        if(!multiple)
+            return actual==(stopped?expected+(live?"MSSV_NATIVE_AUTOPLAY_CANCELLED\n":"")+
+                std::string(stop):expected);
+        constexpr std::string_view local="MSSV_NATIVE_DAEMON_LOCAL_READY\n";
+        if(!actual.starts_with(local)||(stopped&&!actual.ends_with(stop)))return false;
+        auto lines=actual.substr(local.size(),actual.size()-local.size()-(stopped?stop.size():0));
+        std::array<std::string,2> sequence{};
+        while(!lines.empty()){
+            const auto nl=lines.find('\n');
+            if(nl==std::string_view::npos)return false;
+            const auto line=lines.substr(0,nl);
+            const auto bot=line.ends_with(" bot=0")?0u:line.ends_with(" bot=1")?1u:2u;
+            if(bot==sequence.size())return false;
+            sequence[bot].append(line.substr(0,line.size()-6));
+            sequence[bot]+='\n';
+            lines.remove_prefix(nl+1);
+        }
+        const auto wanted=std::string_view(expected).substr(local.size());
+        return sequence[0]==wanted&&sequence[1]==wanted;
+    };
+    while((!events_match(false)||(live&&peer.packets<20))&&Clock::now()<deadline){
+        peer.pump(live?std::optional<unsigned>{20}:std::nullopt);
+        if(peer.body_acked&&!peer.proof_sent)peer.finish_proof();
+        if(second){
+            second->pump();
+            if(second->body_acked&&!second->proof_sent)second->finish_proof();
+        }
+        serve_http();
+        pollfd fds[]={{peer.fd.fd,POLLIN,0},{events.fd,POLLIN,0}};
+        (void)poll(fds,2,10);
+        read_events();
+    }
+    if(!live)peer.pump();
+    if(second)second->pump();
+    const auto observed=peer.delivery.receipt();
+    const char* case_name=tls?(source==DaemonSource::https?"https":
+        source==DaemonSource::https_wrong_name?"wrong-name":"untrusted-ca"):
+        live?"radio":remote?"http":source==DaemonSource::mp3?"mp3":
+        matching_channel?"wav":"denied";
+    std::cout<<"Native daemon fixture source="<<case_name<<" packets="<<peer.packets
+        <<" expected_events="<<events_match(false)<<'\n';
+    expect(events_match(false),"ordered and redacted daemon playback events");
+    expect(matching_channel&&!deny_tls?(peer.packets==20&&peer.audible&&observed.unique==20&&
+        !observed.missing&&!observed.duplicates&&!observed.reordered):peer.packets==0,
+        "independent Opus decode or denied source");
+    if(second){
+        std::array<char,6> marker{};
+        expect(second->packets==20&&second->audible&&second->delivery.receipt().unique==20&&
+            pread(decoder_marker->writer.fd,marker.data(),marker.size(),0)==6&&
+            std::string_view(marker.data(),marker.size())=="ffmpeg",
+            "second bot retained its identity, nickname and channel and used the selected decoder");
+    }
+    if(deny_tls)
+        expect(origin_contacted&&http_request.empty()&&http_sent==0,"reject TLS before requesting audio");
+    else if(remote)
+        expect(live?(http_sent>=sizeof(wave_header)+pcm.size()&&http_client.fd>=0):
+            http_sent==http_response.size(),"HTTP origin served audio and radio stayed open");
+    expect(kill(child.pid,SIGTERM)==0,"signal daemon after playback decision");
+    const auto shutdown=Clock::now()+3s;
+    int status=0;
+    while(Clock::now()<shutdown){
+        const auto stopped=waitpid(child.pid,&status,WNOHANG);
+        if(stopped==child.pid){
+            child.pid=-1;
+            read_events();
+            expect(WIFEXITED(status)&&WEXITSTATUS(status)==0&&events_match(true),"daemon clean shutdown");
+            return;
+        }
+        expect(stopped==0||errno==EINTR,"wait for daemon exit");
+        (void)poll(nullptr,0,10);
+    }
+    expect(false,"daemon shutdown deadline");
+}
+
+void shared_authenticated_media_reconnect(const char* ffmpeg)
+{
+    using namespace std::chrono_literals;
+    using namespace mssv;
+    using Clock=InitState::Clock;
+    using Q=ConnectionWorkQueue<2,2,2,2,2>;
+    using R=PlaybackReactor<NativePlaybackSession,2>;
+    auto ia=std::make_unique<Identity>(),ib=std::make_unique<Identity>();
+    SharedMediaPeer pa(*ia,1,7,42),pb(*ib,2,8,43);
+    std::array<SharedMediaPeer*,2> peers{&pa,&pb};
+    ReconnectConfig config;
+    const std::array<std::string_view,1> delays{"100ms"};
+    expect(config.set(ReconnectReason::timeout,delays),"shared fixture retry delay");
+    using Lifecycle=NativeBotLifecycle<Q,R,2>;
+    using Stop=Lifecycle::Stop;
+    using Owner=Lifecycle::Owner;
+    Lifecycle bots;
+    auto& set=bots.connections();
+    auto& reactor=bots.reactor();
+    auto& bindings=bots.bindings();
+    auto& queue=bots.queue();
+    const auto a=bots.create(std::move(ia),pa.pin,config,pa.channel,"first","one.invalid",Clock::now(),false);
+    const auto b=bots.create(std::move(ib),pb.pin,config,pb.channel,"second","two.invalid",Clock::now(),false);
+    expect(a&&b&&bots.registry().size()==2,"shared lifecycle creates independent bots");
+    const auto ha=bots.registry().transport(*a),hb=bots.registry().transport(*b);
+    expect(ha&&hb&&ha->slot==0&&hb->slot==1,"shared actual connections registered");
+    const std::array<ConnectionPollHandle,2> handles{*ha,*hb};
+    auto& first=*bots.playback(*a);
+    auto& second=*bots.playback(*b);
+    std::array<Owner*,2> owners{&first,&second};
+    RuntimePoll<Q,R> runtime;
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    const auto launch=[&](std::size_t i){
+        const auto now=Clock::now();
+        return ReconnectLaunch{reinterpret_cast<const sockaddr*>(&peers[i]->local),sizeof(sockaddr_in),
+            ClientHandshakeMode::legacy,1,now+5s,"clientinit client_nickname=shared"};
+    };
+    expect(bots.connect(*a,Clock::now(),launch(0))&&bots.connect(*b,Clock::now(),launch(1))&&
+        !bots.connect(*a,Clock::now(),launch(0)),"shared guarded owners connect once");
+    expect(first.start_media(Clock::now(),ffmpeg,nullptr,0)==Owner::Start::not_ready&&
+        mssv_session_active_count()==0,"owner refuses premature decoder spawn");
+    const auto nanos=[](Clock::time_point now){return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());};
+    const auto start_media=[&](std::size_t i){
+        const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-cpucount","1",
+            "-filter_threads","1","-threads","1","-f","lavfi","-i",
+            i==0?"sine=frequency=440:sample_rate=48000:duration=0.4":"sine=frequency=660:sample_rate=48000:duration=2",
+            "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
+        expect(owners[i]->start_media(Clock::now(),ffmpeg,args,static_cast<std::uint32_t>(std::size(args)))==
+            Owner::Start::started&&owners[i]->token().has_value(),"shared guarded owner starts and attaches media");
+    };
+    const auto deadline=Clock::now()+12s;
+    std::optional<PlaybackProbe::Context> stale_context;
+    std::optional<R::Token> stale_token;
+    unsigned other_at_failure=0,first_packets=0;
+    bool injected=false,retried=false,done=false,observed_lease=false;
+    struct RetryFixture {
+        SharedMediaPeer& peer;
+        BotRegistration bot;
+        bool& expected;
+        bool launched=false;
+    } retry_fixture{pa,*a,injected};
+    const auto prepare_retry=[](void* context,BotRegistration bot,Clock::time_point now)
+        ->std::optional<ReconnectLaunch>{
+        auto& fixture=*static_cast<RetryFixture*>(context);
+        expect(bot==fixture.bot&&fixture.expected&&!fixture.launched,"only the failed bot retries");
+        fixture.peer.pump();
+        fixture.peer.reset_attempt();
+        fixture.launched=true;
+        return ReconnectLaunch{reinterpret_cast<const sockaddr*>(&fixture.peer.local),sizeof(sockaddr_in),
+            ClientHandshakeMode::legacy,1,now+5s,"clientinit client_nickname=shared"};
+    };
+    while(Clock::now()<deadline){
+        for(auto* peer:peers)peer->pump();
+        // Hold both terminal replies until a body ACK proves the
+        // response has arrived. Explicitly require no decoder or voice yet.
+        for(std::size_t i=0;i<2;++i){
+            auto& peer=*peers[i];
+            if(peer.body_acked&&!peer.proof_sent){
+                expect(!owners[i]->token()&&!owners[i]->guard().permits(peer.attempt)&&peer.packets==0,
+                    "shared body alone cannot authorize playback");
+                peer.finish_proof();
+            }
+        }
+        if(!injected&&pa.packets>=3&&pb.packets>=1&&pa.audible&&pb.audible&&first.token()&&second.token()){
+            const auto now=Clock::now();const auto p=set.snapshot(*ha,now);
+            expect(p&&p->transport&&p->epoch==1,"shared first epoch snapshot");
+            ConnectionPollItem old{*ha,*p};
+            stale_context=first.context(old);stale_token=first.token();
+            first_packets=pa.packets;other_at_failure=pb.packets;
+            // The test injects a classified timeout; the owner retires the
+            // matching guard, attachment, transport and decoder in order.
+            expect(bots.fail(*a,2,now,ReconnectReason::timeout)==Stop::stale&&first.token()&&
+                bots.fail(*a,1,now,ReconnectReason::timeout)==Stop::pending,
+                "classified timeout detaches media and queues process cleanup");
+            expect(!first.token()&&!first.guard().permits(1)&&!set.snapshot(*ha,Clock::now())&&
+                bots.erase(*a,now)==Stop::busy&&!bots.retry(*a,1,now,launch(0))&&
+                second.guard().permits(1),
+                "cleanup lease blocks reuse while the other session remains permitted");
+            injected=true;
+        }
+        const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
+        expect(!round.error&&!round.polled.control_events,"shared owner poll");
+        for(std::size_t j=0;j<round.count;++j){
+            const auto& item=round.polled.items[j];
+            const auto i=item.handle.slot;
+            expect(i<2&&item.handle==handles[i],"shared dispatch routes by handle");
+            if(!observed_lease&&round.dispatched[j].admission==Q::WorkAdmission::submitted){
+                const auto bot=i==0?*a:*b;
+                expect(bots.disconnect(bot,Clock::now())==Stop::busy&&
+                    bots.erase(bot,Clock::now())==Stop::busy&&bots.registry().transport(bot)==item.handle,
+                    "leased bot cannot be closed or released");
+                observed_lease=true;
+            }
+        }
+        expect(bots.drive(round,prepare_retry,&retry_fixture),"shared daemon owner drives the round");
+        if(retry_fixture.launched&&!retried){
+            const auto fresh=set.snapshot(*ha,Clock::now());
+            const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
+            expect(fresh&&fresh->epoch==2&&fresh->transport&&
+                !bots.retry(*a,1,Clock::now(),launch(0))&&
+                stale_context&&!PlaybackProbe::receive(&*stale_context,Type::command,confirmation,"initserver aclid=7")&&
+                stale_token&&!bindings.detach(*ha,*stale_token)&&!first.guard().permits(2),
+                "shared stale callback and token rejected across actual retry");
+            retried=true;
+        }
+        for(std::size_t i=0;i<2;++i){
+            const auto p=set.snapshot(handles[i],Clock::now());
+            if(!p||p->phase!=ReconnectPhase::connected||!p->transport)continue;
+            if(p->transport->normal_command||p->transport->low_command)continue;
+            if(!owners[i]->token()&&owners[i]->guard().permits(p->epoch)&&!p->transport->write_interest)
+                start_media(i);
+        }
+        bool complete=retried;
+        for(std::size_t i=0;i<2;++i){
+            const auto token=owners[i]->token();
+            if(!token){complete=false;continue;}
+            const auto out=reactor.outcome(*token);
+            expect(out&&out->state!=R::State::failed&&out->state!=R::State::idle,"shared media healthy");
+            const auto p=set.snapshot(handles[i],Clock::now());
+            complete=complete&&out->state==R::State::completed&&p&&p->transport&&!p->transport->write_interest;
+        }
+        if(complete){
+            for(auto* peer:peers)peer->pump();
+            done=true;break;
+        }
+    }
+    expect(done&&injected&&retried&&observed_lease&&first_packets>=3&&first_packets<20&&
+        pa.attempt==2&&pa.packets==20&&pa.audible&&pb.attempt==1&&pb.packets==100&&pb.audible&&
+        pb.packets>other_at_failure,"shared real UDP reconnect and continuous unaffected playback");
+    // Only completed streams have a known full expected count. The first
+    // interrupted epoch is deliberately excluded from loss measurement.
+    const auto da=pa.delivery.receipt(),db=pb.delivery.receipt();
+    expect(da.expected==20&&da.unique==20&&da.missing==0&&da.duplicates==0&&
+        da.reordered==0&&da.outside==0&&db.expected==100&&db.unique==100&&
+        db.missing==0&&db.duplicates==0&&db.reordered==0&&db.outside==0,
+        "shared independent receiver delivery receipts");
+    std::cout<<"shared local voice delivery: restarted=20/20 uninterrupted=100/100 missing=0 duplicates=0 reordered=0\n";
+    const auto connected=bots.registry().list(Clock::now());
+    expect(connected.count==2&&connected.items[0].status==PanelBotStatus::connected&&
+        connected.items[1].status==PanelBotStatus::connected,"lifecycle reports confirmed bot status");
+    pa.command(4,"notifyclientmoved clid=7 ctid=84 reasonid=0");
+    const auto revocation_deadline=Clock::now()+1s;
+    while(first.token()&&Clock::now()<revocation_deadline){
+        const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
+        expect(bots.drive(round),"shared daemon owner applies incoming channel revocation");
+    }
+    expect(!first.token()&&!first.guard().permits(2)&&!set.snapshot(*ha,Clock::now())&&
+        bots.disconnect(*a,Clock::now())==Stop::busy&&second.token(),
+        "revocation closes audio immediately while decoder cleanup owns the slot");
+    const auto cleanup_deadline=Clock::now()+2s;
+    while(!set.snapshot(*ha,Clock::now())&&Clock::now()<cleanup_deadline){
+        const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
+        expect(bots.drive(round),"owner keeps polling during detached decoder cleanup");
+    }
+    const auto revoked=set.snapshot(*ha,Clock::now());
+    expect(revoked&&revoked->phase==ReconnectPhase::stopped&&!revoked->transport&&
+        !first.token()&&second.token()&&second.guard().permits(1),
+        "channel revocation closes only the matching transport and media");
+    std::cout<<"Native daemon owner: shared poll dispatch and isolated channel revocation PASS\n";
+    expect(bots.disconnect(*a,Clock::now())==Stop::stopped&&
+        bots.disconnect(*a,Clock::now())==Stop::stopped&&!first.token()&&second.token()&&
+        bots.connect(*a,Clock::now(),launch(0))&&bots.erase(*a,Clock::now())==Stop::stopped&&
+        !set.snapshot(*ha,Clock::now()),"disconnect, explicit reconnect and erase one bot");
+    auto replacement_key=std::make_unique<Identity>();
+    std::array<std::uint8_t,32> scalar{};
+    scalar.back()=19;
+    expect(replacement_key->import_scalar(scalar),"replacement synthetic identity");
+    const auto replacement=bots.create(std::move(replacement_key),pa.pin,config,pa.channel,
+        "first","one.invalid",Clock::now());
+    expect(replacement&&replacement->id==a->id&&replacement->generation!=a->generation&&
+        bots.erase(*a,Clock::now())==Stop::missing&&!bots.playback(*a)&&
+        bots.registry().view(*replacement,Clock::now()).has_value(),
+        "stale generation cannot operate on replacement");
+    expect(bots.disconnect(*b,Clock::now())==Stop::pending&&
+        bots.shutdown()&&queue.outstanding()==0&&bots.registry().size()==0&&
+        !set.snapshot(*hb,Clock::now())&&mssv_session_active_count()==0&&
+        !bots.connect(*replacement,Clock::now(),launch(0)),"shutdown closes workers, transports and decoders");
+    std::cout<<"Native decoder cleanup: shared worker, fenced bot reuse and shutdown PASS\n";
+    std::cout<<"Native bot lifecycle: leased ownership, reconnect, generation reuse and shutdown PASS\n";
+    std::cout<<"shared authenticated UDP: two independent audible streams, fresh retry, 20/100 packets, cleanup PASS\n";
+}
+#endif
+
 void loopback_init_exchange(unsigned identity_mode=0)
 {
     using namespace std::chrono_literals;
@@ -237,16 +1216,38 @@ void loopback_init_exchange(unsigned identity_mode=0)
             ModernHandshakeFields other{};
             const auto n=seal_bootstrap_packet(Direction::server_to_client,Header{0,0,Type::command,0},
                 {reinterpret_cast<const std::uint8_t*>(command.data()),command.size()},wire);
-            expect(n&&sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
-                static_cast<ssize_t>(*n),"negotiation wire fixture");
+            expect(n.has_value(),"negotiation wire fixture");
+            const std::uint16_t initial_count=identity_mode==12?3:1;
+            if(initial_count==1){
+                expect(sendto(peer.fd,wire.data(),*n,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+                    static_cast<ssize_t>(*n),"single negotiation wire fixture");
+            }else{
+                const auto fragmented=command+std::string(1,'\0');
+                const auto cut=fragmented.size()/3;
+                for(const std::uint16_t id:std::array<std::uint16_t,3>{2,0,1}){
+                    const auto off=id*cut;
+                    const auto length=id==2?fragmented.size()-off:cut;
+                    const auto size=seal_bootstrap_packet(Direction::server_to_client,
+                        Header{id,0,Type::command,static_cast<std::uint8_t>(id==1?0:static_cast<unsigned>(Flag::fragmented))},
+                        {reinterpret_cast<const std::uint8_t*>(fragmented.data()+off),length},wire);
+                    expect(size&&sendto(peer.fd,wire.data(),*size,0,reinterpret_cast<sockaddr*>(&client),client_len)==
+                        static_cast<ssize_t>(*size),"out-of-order fragment fixture");
+                }
+            }
             readable(fd);
             expect(driver.receive_owned_negotiation(attempt+1,10000,raw,scratch,decoded)==N::stale&&
                 driver.receive_owned_negotiation(attempt,3000,raw,scratch,other)==N::invalid&&
                 driver.receive_owned_negotiation(attempt,3000,raw,raw,decoded)==N::invalid,
                 "stale mode and alias do not consume candidate");
             if(identity_mode==12){
-                expect(service_owned_handshake_io(driver,attempt,start+3s,true,false,raw,scratch)==
-                    OwnedHandshakeStep::progress&&!driver.ready(),"dispatcher admits owned candidate");
+                for(std::uint16_t i=0;i<initial_count;++i){
+                    expect(service_owned_handshake_io(driver,attempt,start+3s,true,false,raw,scratch)==
+                        OwnedHandshakeStep::progress&&!driver.ready(),"dispatcher collects owned fragments");
+                    if(i+1<initial_count){
+                        const auto plan=driver.owned_bootstrap_plan(attempt,start+3s);
+                        expect(plan&&plan->phase==UdpOwnedPhase::negotiation,"incomplete candidate cannot activate");
+                    }
+                }
                 expect(driver.poll_owned_init_retry(attempt,start+3s)==P::failed&&driver.fd()==fd,
                     "candidate stops step4 retries");
             }else expect(driver.receive_owned_negotiation(attempt,3000,raw,scratch,decoded)==N::candidate&&
@@ -268,7 +1269,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
             if(identity_mode==12)expect(service_owned_handshake_io(driver,attempt,start+3s,false,true,
                 raw,scratch)==OwnedHandshakeStep::progress,"dispatcher commits initial ACK");
             else expect(driver.poll_initial_ack(attempt,3000)==P::sent,"initial ACK sent");
-            expect(driver.poll_initial_ack(attempt,3000)==P::idle,"exactly one bootstrap ACK");
+            for(std::uint16_t i=1;i<initial_count;++i)
+                expect(driver.poll_initial_ack(attempt,3000)==P::sent,"remaining bootstrap ACK");
+            expect(driver.poll_initial_ack(attempt,3000)==P::idle,"exact bootstrap ACK count");
             readable(peer.fd);
             const auto ack=recv(peer.fd,raw.data(),raw.size(),0);
             expect(ack>0,"initial ACK wire");
@@ -277,6 +1280,15 @@ void loopback_init_exchange(unsigned identity_mode=0)
             expect(ack_view&&ack_view->header.type==Type::ack&&ack_view->header.packet_id==0&&
                 ack_view->header.client_id==0&&ack_view->size==2&&read_be16(scratch.data())==0,
                 "initial ACK uses public bootstrap key and correct counter");
+            for(std::uint16_t i=1;i<initial_count;++i){
+                readable(peer.fd);
+                const auto bytes=recv(peer.fd,raw.data(),raw.size(),0);
+                expect(bytes>0,"fragment ACK wire");
+                const auto packet=open_bootstrap_packet(Direction::client_to_server,
+                    std::span{raw}.first(static_cast<std::size_t>(bytes)),scratch);
+                expect(packet&&packet->header.type==Type::ack&&packet->header.packet_id==i&&
+                    packet->size==2&&read_be16(scratch.data())==i,"fragment ACK order");
+            }
             if(identity_mode==11){
                 const auto initial_ack=raw;
                 const auto repeat=[&](std::span<const std::uint8_t> packet){
@@ -391,9 +1403,10 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 send_confirm(0);
                 expect(driver.receive_one(1,3002,raw,scratch)==UdpCommandInput::ignored&&!driver.ready(),
                     "consumed bootstrap command ID cannot confirm");
-                send_confirm(1);
+                const std::uint16_t next=identity_mode==12?3:1;
+                send_confirm(next);
                 expect(driver.receive_one(1,3003,raw,scratch)==UdpCommandInput::admitted,
-                    "session command ID continues at one");
+                    "session command ID continues after all bootstrap fragments");
                 std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
                 std::array<std::uint8_t,command_text_limit> text{};
                 expect(driver.take(1,3003,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
@@ -403,9 +1416,9 @@ void loopback_init_exchange(unsigned identity_mode=0)
                 expect(ack>0,"session ACK wire");
                 const auto decoded=open_encrypted_packet(material,Direction::client_to_server,0,
                     std::span{raw}.first(static_cast<std::size_t>(ack)),scratch);
-                expect(decoded&&decoded->header.type==Type::ack&&decoded->header.packet_id==1&&
-                    decoded->header.client_id==7&&decoded->size==2&&read_be16(scratch.data())==1,
-                    "encrypted ACK counter continues at one");
+                expect(decoded&&decoded->header.type==Type::ack&&decoded->header.packet_id==next&&
+                    decoded->header.client_id==7&&decoded->size==2&&read_be16(scratch.data())==next,
+                    "encrypted ACK counter continues after all bootstrap ACKs");
             }
             expect(driver.close(1),"legacy identity session close");
         }
@@ -1125,6 +2138,604 @@ void owned_reconnect_lifecycle()
     expect(!retry.start(start+6s,launch)&&retry.phase()==ReconnectPhase::stopped&&
         owner.attempt()==0,"retry invalid launch stops without implicit loop");
 }
+void native_http_local_pool()
+{
+    using Pool=NativeHttpLocalPool<2,1024>;
+    using namespace std::chrono_literals;
+    const auto now=Pool::Time{};
+    // Abstract local fixture: no filesystem entry, no public IP or port.
+    Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0)};
+    expect(listener.fd>=0,"HTTP pool fixture socket");
+    sockaddr_un address{};address.sun_family=AF_UNIX;
+    const auto name="mssv-http-pool-test-"+std::to_string(getpid());
+    std::copy(name.begin(),name.end(),address.sun_path+1);
+    const auto len=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+name.size());
+    expect(bind(listener.fd,reinterpret_cast<sockaddr*>(&address),len)==0&&listen(listener.fd,4)==0,
+        "HTTP pool fixture bind/listen");
+    Pool pool;
+    expect(pool.adopt_listener(listener.fd,getuid(),1s),"HTTP pool trusted local listener");
+    listener.fd=-1;
+    const auto connect_peer=[&](){
+        const int fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+        expect(fd>=0&&connect(fd,reinterpret_cast<sockaddr*>(&address),len)==0,
+            "HTTP pool fixture connect");
+        return fd;
+    };
+    Fd a{connect_peer()},b{connect_peer()};
+    const auto rights=[](void*,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        return p.status==ApiAuthStatus::anonymous&&command=="cmd.bot.list"&&
+            scope.kind==ApiReadScope::Kind::global;
+    };
+    const auto dispatch=[&](Pool::Round& round,Pool::Time at){
+        pool.dispatch<4>(round,at,true,nullptr,nullptr,rights,nullptr,{},{});
+    };
+    const auto ready=[&](Pool::Time at){
+        auto round=pool.prepare(at,0);
+        expect(poll(round.fds.data(),round.count,0)>=0,"HTTP pool poll");
+        dispatch(round,at);return round;
+    };
+    (void)ready(now);(void)ready(now);
+    expect(pool.size()==2&&pool.prepare(now,5000).count==2&&
+        pool.prepare(now,5000).timeout_ms==1000,"HTTP pool full backpressure and deadline clamp");
+    constexpr std::string_view request="GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n";
+    expect(send(a.fd,request.data(),request.size(),MSG_NOSIGNAL)==static_cast<ssize_t>(request.size()),
+        "HTTP pool first peer request");
+    auto stale=ready(now);
+    (void)ready(now);
+    std::array<char,1024> wire{};
+    const auto n=recv(a.fd,wire.data(),wire.size(),MSG_DONTWAIT);
+    expect(n>0&&std::string_view(wire.data(),static_cast<std::size_t>(n)).ends_with("\r\n\r\n[]")&&
+        pool.size()==1,"HTTP pool first peer finishes while second stalls");
+    Fd c{connect_peer()};
+    (void)ready(now);
+    expect(pool.size()==2,"HTTP pool reuses released slot");
+    dispatch(stale,now); // old first slot generation must not affect c
+    expect(pool.size()==2,"HTTP pool ignores old readiness after reuse");
+    auto expired=pool.prepare(now+1s,5000);
+    expect(expired.timeout_ms==0,"HTTP pool expired connections wake");
+    dispatch(expired,now+1s);
+    expect(pool.size()==0,"HTTP pool all absolute deadlines cleaned");
+    pool.shutdown();
+    expect(pool.prepare(now+1s,0).count==0,"HTTP pool shutdown closes listener");
+    std::cout<<"Native HTTP local pool: verified peer admission, concurrent sockets, capacity and stale readiness PASS\n";
+}
+void native_http_local_connection()
+{
+    using Connection=NativeHttpReadConnection<1024>;
+    using Phase=Connection::Phase;
+    using namespace std::chrono_literals;
+    const auto now=Connection::Time{};
+    int pair[2]{};
+    expect(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,pair)==0,
+        "HTTP local stream pair");
+    Fd peer{pair[1]},owner{pair[0]};
+    Connection connection;
+    expect(!connection.adopt(owner.fd,now,now+1s,false)&&
+        !connection.adopt(owner.fd,now,now,true),"HTTP local trust/deadline admission");
+    expect(connection.adopt(owner.fd,now,now+1s,true),"HTTP local verified adoption");
+    owner.fd=-1;
+    unsigned checks=0;
+    const auto rights=[](void* context,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        ++*static_cast<unsigned*>(context);
+        return p.status==ApiAuthStatus::authenticated&&p.user()=="test"&&
+            command=="cmd.bot.list"&&scope.kind==ApiReadScope::Kind::global;
+    };
+    const auto token=[](void*,std::string_view uid) noexcept->std::optional<std::string_view>{
+        return uid=="test"?std::optional<std::string_view>{"token"}:std::nullopt;
+    };
+    const auto step=[&](Connection& c,Connection::Time time,short events){
+        c.step<4>(time,events,false,token,nullptr,rights,&checks,{},{});
+    };
+    const auto send_part=[&](int fd,std::string_view part){
+        expect(send(fd,part.data(),part.size(),MSG_NOSIGNAL)==static_cast<ssize_t>(part.size()),
+            "HTTP local send fragment");
+    };
+    send_part(peer.fd,"GET /api/bot/list HTTP/1.1\r\nHost: x\r\n");
+    step(connection,now,POLLIN);
+    expect(connection.phase()==Phase::reading&&checks==0,"HTTP local incomplete not dispatched");
+    send_part(peer.fd,"Authorization: Basic dGVzdDp0b2tlbg==\r\n\r\n");
+    step(connection,now,POLLIN);
+    expect(connection.phase()==Phase::writing&&checks==1&&connection.interest()==POLLOUT,
+        "HTTP local authenticated dispatch once");
+    step(connection,now,POLLOUT);
+    expect(connection.phase()==Phase::closed&&connection.fd()==-1,"HTTP local close after response");
+    std::array<char,1024> wire{};
+    auto n=recv(peer.fd,wire.data(),wire.size(),0);
+    expect(n>0&&std::string_view(wire.data(),static_cast<std::size_t>(n)).starts_with("HTTP/1.1 200 OK\r\n")&&
+        std::string_view(wire.data(),static_cast<std::size_t>(n)).ends_with("\r\n\r\n[]")&&
+        recv(peer.fd,wire.data(),wire.size(),0)==0,"HTTP local real stream success and EOF");
+    int denied[2]{};
+    expect(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,denied)==0,
+        "HTTP denied pair");
+    Fd denied_peer{denied[1]},denied_owner{denied[0]};
+    Connection unauthorized;
+    expect(unauthorized.adopt(denied_owner.fd,now,now+1s,true),"HTTP denied adopt");
+    denied_owner.fd=-1;
+    send_part(denied_peer.fd,"GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n");
+    step(unauthorized,now,POLLIN);step(unauthorized,now,POLLOUT);
+    n=recv(denied_peer.fd,wire.data(),wire.size(),0);
+    expect(n>0&&std::string_view(wire.data(),static_cast<std::size_t>(n)).starts_with("HTTP/1.1 401 Unauthorized\r\n")&&
+        checks==1&&unauthorized.phase()==Phase::closed,"HTTP local denied without rights");
+    int stalled[2]{};
+    expect(socketpair(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0,stalled)==0,
+        "HTTP deadline pair");
+    Fd stalled_peer{stalled[1]},stalled_owner{stalled[0]};
+    Connection timeout;
+    expect(timeout.adopt(stalled_owner.fd,now,now+1s,true),"HTTP deadline adopt");
+    stalled_owner.fd=-1;
+    send_part(stalled_peer.fd,"GET ");
+    step(timeout,now,POLLIN);
+    step(timeout,now+1s,0);
+    expect(timeout.phase()==Phase::closed&&checks==1,"HTTP absolute deadline cleanup");
+    std::cout<<"Native HTTP local stream: nonblocking fragments, authenticated JSON, denial and deadline cleanup PASS\n";
+}
+void native_http_response_framing()
+{
+    using W=HttpWriteStatus;
+    using A=BotReadApiStatus;
+    using H=HttpReadStatus;
+    const auto request=parse_native_http_read_request(
+        "GET /api/bot/list HTTP/1.1\r\nHost: test.invalid\r\n\r\n");
+    std::array<char,1024> output{};
+    output.fill('X');const auto untouched=output;
+    const BotReadApiResult ok{A::ready,2,2};
+    const auto measure=write_native_http_read_response(request,ok,"[]",{});
+    expect(measure.status==W::capacity&&measure.http_status==200&&measure.size==0,
+        "HTTP response sizing");
+    const auto short_write=write_native_http_read_response(request,ok,"[]",
+        std::span{output}.first(measure.required-1));
+    expect(short_write.status==W::capacity&&output==untouched,
+        "HTTP response no partial write");
+    const auto complete=write_native_http_read_response(request,ok,"[]",
+        std::span{output}.first(measure.required));
+    constexpr std::string_view expected="HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        "Content-Length: 2\r\nCache-Control: no-cache, no-store, must-revalidate\r\n"
+        "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n[]";
+    expect(complete.status==W::ready&&complete.size==complete.required&&
+        std::string_view(output.data(),complete.size)==expected&&output[complete.size]=='X',
+        "HTTP exact successful framing");
+    output=untouched;
+    expect(write_native_http_read_response(request,ok,"[",output).status==W::invalid&&
+        write_native_http_read_response({H::incomplete},ok,"[]",output).status==W::incomplete&&
+        output==untouched,"HTTP invalid or incomplete writes nothing");
+    const auto error=[&](A status,unsigned code){
+        const auto r=write_native_http_read_response(request,{status},"PRIVATE",output);
+        expect(r.status==W::ready&&r.http_status==code,"HTTP error status");
+        const auto wire=std::string_view(output.data(),r.size);
+        const auto sep=wire.find("\r\n\r\n");
+        expect(sep!=std::string_view::npos&&wire.find("PRIVATE")==std::string_view::npos&&
+            wire.find("Connection: close\r\n")!=std::string_view::npos&&
+            wire.find("Content-Length: "+std::to_string(wire.size()-sep-4)+"\r\n")!=
+                std::string_view::npos,"HTTP error fixed body and byte length");
+        return std::string(wire);
+    };
+    const auto auth=error(A::unauthorized,401);
+    expect(auth.find("WWW-Authenticate: Basic realm=\"TS3AudioBot\"\r\n")!=std::string::npos&&
+        auth.find("\"ErrorCode\":2")!=std::string::npos,"HTTP 401 challenge");
+    const auto forbidden=error(A::forbidden,403);
+    expect(forbidden==error(A::not_found,403),"HTTP hide denied/missing target distinction");
+    (void)error(A::malformed,400);
+    (void)error(A::unsupported,404);
+    expect(error(A::method_not_allowed,405).find("Allow: GET\r\n")!=std::string::npos,
+        "HTTP method allow header");
+    (void)error(A::unavailable,503);
+    (void)error(A::capacity,500);
+    (void)error(A::invalid_snapshot,500);
+    const auto head=parse_native_http_read_request(
+        "HEAD /api/bot/list HTTP/1.1\r\nHost: test.invalid\r\n\r\n");
+    const auto no_body=write_native_http_read_response(head,{A::method_not_allowed},{},output);
+    expect(no_body.status==W::ready&&no_body.http_status==405&&
+        std::string_view(output.data(),no_body.size).ends_with("\r\n\r\n"),
+        "HTTP HEAD must omit response body");
+    const auto bad=write_native_http_read_response({H::malformed},ok,"PRIVATE",output);
+    expect(bad.status==W::ready&&bad.http_status==400&&
+        std::string_view(output.data(),bad.size).find("PRIVATE")==std::string_view::npos,
+        "HTTP malformed request cannot use success body");
+    const auto large=write_native_http_read_response({H::too_large},ok,"PRIVATE",output);
+    expect(large.status==W::ready&&large.http_status==431,"HTTP header limit response");
+    std::cout<<"Native HTTP response: byte framing, redacted errors, existence hiding and atomic capacity PASS\n";
+}
+void native_http_read_framing()
+{
+    using S=HttpReadStatus;
+    const std::string request="GET /api/bot/use/0/(/bot/info) HTTP/1.1\r\n"
+        "Host: test.invalid\r\nAuthorization: Basic dGVzdDp0b2tlbg==\r\n"
+        "Content-Length: 0\r\n\r\n";
+    for(std::size_t n=0;n<request.size();++n){
+        const auto part=parse_native_http_read_request(std::string_view(request).substr(0,n));
+        expect(part.status==S::incomplete&&!part.authorization&&part.target.empty(),
+            "HTTP fragment remains incomplete without credential views");
+    }
+    const auto parsed=parse_native_http_read_request(request);
+    expect(parsed.status==S::ready&&parsed.method=="GET"&&
+        parsed.target=="/api/bot/use/0/(/bot/info)"&&
+        parsed.authorization=="Basic dGVzdDp0b2tlbg==","HTTP complete raw target and auth");
+    const auto anonymous=parse_native_http_read_request("GET /api/bot/list HTTP/1.1\r\nhost: x\r\n\r\n");
+    expect(anonymous.status==S::ready&&!anonymous.authorization,"HTTP header absent");
+    const auto empty=parse_native_http_read_request(
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nAuthorization:\t \r\n\r\n");
+    expect(empty.status==S::ready&&empty.authorization&&empty.authorization->empty(),
+        "HTTP empty authorization remains present");
+    for(const auto bad:{
+        "GET /api/bot/list HTTP/1.1\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\nHost: x\n\n",
+        "GET /api/bot/list HTTP/1.1\rHost: x\r\n\r\n",
+        "GET /api/bot/list HTTP/1.0\r\nHost: x\r\n\r\n",
+        "GET  /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nHOST: y\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nAuthorization: a\r\naUTHORIZATION: b\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nAuthorization : a\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\n Authorization: a\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\ncontent-length: 0\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\n\r\n",
+        "GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\nX"})
+        expect(parse_native_http_read_request(bad).status==S::malformed,
+            "HTTP rejects ambiguous framing or body");
+    expect(parse_native_http_read_request(request+request).status==S::malformed,
+        "HTTP rejects pipelined input");
+    expect(parse_native_http_read_request(std::string(native_http_read_limit,'x')).status==S::too_large&&
+        parse_native_http_read_request(std::string(native_http_read_limit+1,'x')).status==S::too_large,
+        "HTTP bounded incomplete input");
+    std::string many="GET /api/bot/list HTTP/1.1\r\nHost: x\r\n";
+    for(unsigned i=0;i<64;++i)many+="X: y\r\n";
+    many+="\r\n";
+    expect(parse_native_http_read_request(many).status==S::too_large,"HTTP bounded header count");
+    std::cout<<"Native HTTP read framing: fragments, duplicate auth, body and pipeline rejection PASS\n";
+}
+void native_bot_read_api_dispatch()
+{
+    using S=BotReadApiStatus;
+    using K=ApiReadScope::Kind;
+    using B=PanelBotStatus;
+    struct Policy {
+        unsigned calls=0;
+        bool global=true,other=false,offline=true,anonymous=false,info=true;
+        std::uint64_t generation=7;
+    } policy;
+    const auto lookup=[](void*,std::string_view uid) noexcept
+        ->std::optional<std::string_view>{
+        return uid=="test"?std::optional<std::string_view>{"token"}:std::nullopt;
+    };
+    const auto rights=[](void* context,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        auto& f=*static_cast<Policy*>(context);++f.calls;
+        if(p.status==ApiAuthStatus::anonymous&&!f.anonymous)return false;
+        if(p.status==ApiAuthStatus::authenticated&&p.user()!="test")return false;
+        if(command=="cmd.bot.info"&&!f.info)return false;
+        if(scope.kind==K::global)return f.global;
+        if(scope.kind==K::offline_template)return f.offline&&scope.name=="offline";
+        return scope.registration&&(scope.registration->id==0?
+            scope.registration->generation==f.generation:f.other);
+    };
+    std::array<ActiveBotView,2> active{{
+        {{0,7},{0,1},"radio-a","test.invalid",B::connected},
+        {{1,1},{1,1},"radio-b",{},B::connecting}
+    }};
+    const std::array<OfflineBotTemplateView,1> templates{{{"offline","off.invalid"}}};
+    std::array<char,512> buffer{};
+    buffer.fill('X');const auto untouched=buffer;
+    constexpr std::string_view valid="Basic dGVzdDp0b2tlbg==";
+    const auto call=[&](std::string_view path,std::optional<std::string_view> auth=
+        std::string_view{"Basic dGVzdDp0b2tlbg=="},bool use_policy=true){
+        return dispatch_bot_read_api<4>("GET",path,auth,true,lookup,nullptr,
+            use_policy?+rights:nullptr,&policy,active,templates,buffer);
+    };
+    expect(call("/api/bot/list","Basic invalid").status==S::unauthorized&&
+        policy.calls==0&&buffer==untouched,"read API authenticates before rights and output");
+    expect(call("/api/bot/list",{}).status==S::forbidden&&buffer==untouched,
+        "read API anonymous is not authorized by authentication alone");
+    expect(call("/api/bot/list",valid,false).status==S::forbidden&&buffer==untouched,
+        "read API missing policy denies");
+    policy.global=false;
+    expect(call("/api/bot/use/999/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API command denial before missing target");
+    policy.global=true;
+    expect(call("/api/bot/list").status==S::forbidden&&buffer==untouched,
+        "read API list cannot leak another bot");
+    expect(call("/api/bot/use/1/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API selected bot scope");
+    policy.info=false;
+    expect(call("/api/bot/use/0/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API nested command right required");
+    policy.info=true;
+    active[0].registration.generation=8;
+    expect(call("/api/bot/use/0/(/bot/info)").status==S::forbidden&&buffer==untouched,
+        "read API recycled ID needs new generation authorization");
+    active[0].registration.generation=7;
+    const auto result=call("/api/bot/use/0/(/bot/info)");
+    expect(result.status==S::ready&&std::string_view(buffer.data(),result.size)==
+        R"json({"Id":0,"Name":"radio-a","Server":"test.invalid","Status":2})json",
+        "read API authorized nested info response");
+    buffer=untouched;
+    expect(call("/api/bot/info/template/radio-b").status==S::forbidden&&buffer==untouched,
+        "read API active template cannot bypass scope");
+    policy.offline=false;
+    expect(call("/api/bot/info/template/offline").status==S::forbidden&&buffer==untouched,
+        "read API offline template scope");
+    policy.offline=true;
+    const auto off=call("/api/bot/info/template/offline");
+    expect(off.status==S::ready&&std::string_view(buffer.data(),off.size)==
+        R"json({"Id":null,"Name":"offline","Server":"off.invalid","Status":0})json",
+        "read API authorized offline info");
+    buffer=untouched;
+    expect(call("/api/bot/use/999/(/bot/info)").status==S::not_found&&
+        call("/api/bot/info/template/missing").status==S::not_found&&buffer==untouched,
+        "read API missing target no body");
+    active[1].status.reset();
+    expect(call("/api/bot/list").status==S::unavailable&&buffer==untouched,
+        "read API leased snapshot unavailable");
+    active[1].status=B::connecting;
+    policy.other=true;
+    const auto all=call("/api/bot/list");
+    expect(all.status==S::ready&&std::string_view(buffer.data(),all.size).starts_with("[")&&
+        std::string_view(buffer.data(),all.size).find("radio-b")!=std::string_view::npos,
+        "read API all scopes explicitly authorized");
+    buffer=untouched;
+    expect(call("/api/bot/use/0/(/bot/disconnect)").status==S::unsupported&&buffer==untouched,
+        "read API no mutation dispatch");
+    std::cout<<"Native read API: authentication, command/scope rights, generation and bounded JSON PASS\n";
+}
+void native_api_authentication()
+{
+    using S=ApiAuthStatus;
+    struct Fixture {
+        bool active=true;
+        unsigned calls=0;
+    } fixture;
+    const auto lookup=[](void* context,std::string_view uid) noexcept
+        ->std::optional<std::string_view>{
+        auto& f=*static_cast<Fixture*>(context);
+        ++f.calls;
+        if(f.active&&uid=="test")return "token";
+        return std::nullopt;
+    };
+    expect(authenticate_native_api({},false,lookup,&fixture).status==S::denied&&
+        authenticate_native_api({},true,lookup,&fixture).status==S::anonymous&&
+        fixture.calls==0,"API auth explicit anonymous policy");
+    // All credentials here are synthetic, never production tokens.
+    const auto principal=authenticate_native_api("bAsIc dGVzdDp0b2tlbg==",false,lookup,&fixture);
+    expect(principal.status==S::authenticated&&principal.user()=="test"&&fixture.calls==1,
+        "API auth valid case insensitive Basic scheme");
+    expect(authenticate_native_api("Basic dGVzdDp0b2tlbg==",true,nullptr).status==S::denied,
+        "API auth missing lookup fails closed");
+    const auto before=fixture.calls;
+    for(const auto invalid:{
+        "", "Basic", "Basic ", "Bearer dGVzdDp0b2tlbg==",
+        "Basic  dGVzdDp0b2tlbg==", "Basic dGVzdDp0b2tlbg== ",
+        "Basic dGVzdDp0b2tlbg=", "Basic dGVzdDp0b2tlbh==",
+        "Basic dGVzdDp0b2tlbg=A", "Basic dGVzdDp0b2tlbg!!",
+        "Basic dGVzdA==", "Basic OnRva2Vu", "Basic dGVzdDo=",
+        "Basic dGVzdDp0b2sA", "Basic dGVzdDp0b2sK",
+        "Basic dGVzdDrArw=="})
+        expect(authenticate_native_api(invalid,true,lookup,&fixture).status==S::denied,
+            "API auth malformed header never anonymous");
+    expect(fixture.calls==before,"API auth rejects malformed credentials before lookup");
+    const auto denied=authenticate_native_api("Basic dGVzdDp3cm9uZw==",true,lookup,&fixture);
+    expect(denied.status==S::denied&&denied.user().empty(),"API auth wrong token no principal");
+    expect(authenticate_native_api("Basic b3RoZXI6dG9rZW4=",true,lookup,&fixture).status==S::denied,
+        "API auth unknown UID");
+    fixture.active=false;
+    expect(authenticate_native_api("Basic dGVzdDp0b2tlbg==",true,lookup,&fixture).status==S::denied,
+        "API auth revoked/expired token rejected by active lookup");
+    const std::string huge="Basic "+std::string(520,'A');
+    expect(authenticate_native_api(huge,true,lookup,&fixture).status==S::denied,
+        "API auth bounded header");
+    std::cout<<"Native API Basic authentication: strict decoding, active token lookup and fail-closed anonymous policy PASS\n";
+}
+void native_bot_route_parsing()
+{
+    using S=BotRouteStatus;
+    using K=BotRouteKind;
+    const auto list=parse_bot_route("GET","/api/bot/list");
+    expect(list.status==S::ready&&list.kind==K::list,"route exact bot list");
+    auto route=parse_bot_route("GET","/api/bot/use/0/(/bot/info)");
+    expect(route.status==S::ready&&route.kind==K::info&&route.id==0,"route nested bot info");
+    route=parse_bot_route("GET","/api/bot/use/2147483647/(/bot/info)");
+    expect(route.status==S::ready&&route.id==2147483647u,"route int32 max");
+    route=parse_bot_route("GET","/api/bot/info/template/radio%20%28A%29%2F%252F%2B+");
+    expect(route.status==S::ready&&route.kind==K::template_info&&
+        route.template_name()=="radio (A)/%2F++","route decode argument once, no form decoding");
+    route=parse_bot_route("GET","/api/bot/info/template/%D8%A2");
+    expect(route.status==S::ready&&route.template_name()=="\xd8\xa2","route UTF-8 argument");
+    for(const auto invalid:{
+        "/api/bot/use/-1/(/bot/info)","/api/bot/use/2147483648/(/bot/info)",
+        "/api/bot/use/%31/(/bot/info)","/api/bot/use//(/bot/info)",
+        "/api/bot/info/template/","/api/bot/info/template/a/b",
+        "/api/bot/info/template/a(/bot/list)","/api/bot/info/template/%00",
+        "/api/bot/info/template/%0A","/api/bot/info/template/%C0%AF",
+        "/api/bot/info/template/%","/api/bot/info/template/%GG",
+        "/api/bot/list?x=1","/api/bot/list#x","http://test.invalid/api/bot/list",
+        "/api/bot/info/template/a\\b"})
+        expect(parse_bot_route("GET",invalid).status==S::malformed,"route malformed rejected");
+    for(const auto unsupported:{
+        "/api/bot/list/","/api/bot/%6cist","/api/bot/use/0/%28/bot/info%29",
+        "/api/bot/use/0/(/bot/disconnect)","/api/bot/use/0/(/bot/info)/extra",
+        "/api/bot/connect/template/radio","/api/xecute/(/bot/list)","/other"})
+        expect(parse_bot_route("GET",unsupported).status==S::unsupported,
+            "route unsupported cannot dispatch another command");
+    expect(parse_bot_route("POST","/api/bot/list").status==S::method_not_allowed&&
+        parse_bot_route("HEAD","/api/bot/list").status==S::method_not_allowed,
+        "route method restriction");
+    const std::string base="/api/bot/info/template/";
+    expect(parse_bot_route("GET",base+std::string(128,'a')).status==S::ready&&
+        parse_bot_route("GET",base+std::string(129,'a')).status==S::malformed&&
+        parse_bot_route("GET",base+std::string(1024,'a')).status==S::malformed,
+        "route bounded target and decoded name");
+    std::cout<<"Native bot routes: exact read-only grammar, single decode and bounded rejection PASS\n";
+}
+void native_bot_json_projection()
+{
+    using S=PanelBotStatus;
+    using R=BotJsonStatus;
+    // Source-derived BotInfo JSON fixtures (Newtonsoft default settings):
+    // exact casing, numeric enum, null fields and no transport metadata.
+    const PanelBotInfoView active{0,"radio\"\\\xe2\x80\xa8","test.invalid",S::connected};
+    const PanelBotInfoView offline{{},"radio-\xd8\xa2",{},S::offline};
+    const PanelBotInfoView anonymous{1,{},std::string_view{},S::connecting};
+    constexpr std::string_view expected_active=R"json({"Id":0,"Name":"radio\"\\\u2028","Server":"test.invalid","Status":2})json";
+    constexpr std::string_view expected_offline="{\"Id\":null,\"Name\":\"radio-\xd8\xa2\",\"Server\":null,\"Status\":0}";
+    constexpr std::string_view expected_anonymous=R"json({"Id":1,"Name":null,"Server":"","Status":1})json";
+    std::array<char,512> buffer{};
+    buffer.fill('X');
+    const auto first=serialize_bot_info(active,buffer);
+    expect(first.status==R::ready&&first.size==expected_active.size()&&
+        first.required==first.size&&std::string_view(buffer.data(),first.size)==expected_active&&
+        buffer[first.size]=='X',"bot JSON escaped active fixture and untouched suffix");
+    const auto measured=serialize_bot_info(active,{});
+    expect(measured.status==R::capacity&&measured.size==0&&measured.required==first.size,
+        "bot JSON sizing without output");
+    buffer.fill('X');
+    const auto before=buffer;
+    const auto short_result=serialize_bot_info(active,std::span{buffer}.first(first.size-1));
+    expect(short_result.status==R::capacity&&short_result.size==0&&
+        short_result.required==first.size&&buffer==before,"bot JSON short buffer atomic");
+    const auto exact=serialize_bot_info(active,std::span{buffer}.first(first.size));
+    expect(exact.status==R::ready&&std::string_view(buffer.data(),exact.size)==expected_active&&
+        buffer[exact.size]=='X',"bot JSON exact capacity");
+    BotCatalog<3> catalog{BotCatalogStatus::ready,{active,offline,anonymous},3};
+    const std::string list_expected="["+std::string(expected_active)+","+
+        std::string(expected_offline)+","+std::string(expected_anonymous)+"]";
+    auto list=serialize_bot_list(catalog,buffer);
+    expect(list.status==R::ready&&std::string_view(buffer.data(),list.size)==list_expected,
+        "bot JSON list fixture");
+    buffer.fill('X');
+    const auto untouched=buffer;
+    auto bad=catalog;bad.items[2].id.reset();
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON invalid last item leaves no partial body");
+    bad=catalog;bad.items[0].name="\xc0\xaf";
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON rejects invalid UTF-8");
+    bad=catalog;bad.items[0].server=std::string_view("a\0b",3);
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON rejects embedded NUL");
+    bad=catalog;bad.count=4;
+    expect(serialize_bot_list(bad,buffer).status==R::invalid&&buffer==untouched,
+        "bot JSON rejects invalid count");
+    bad=catalog;bad.status=BotCatalogStatus::unavailable;
+    expect(serialize_bot_list(bad,buffer).status==R::unavailable&&buffer==untouched,
+        "bot JSON unavailable is not empty success");
+    bad=catalog;bad.count=0;
+    list=serialize_bot_list(bad,buffer);
+    expect(list.status==R::ready&&list.size==2&&std::string_view(buffer.data(),2)=="[]",
+        "bot JSON empty array");
+    std::cout<<"Native bot JSON: bounded list/info, nullability, escaping and atomic capacity PASS\n";
+}
+void native_bot_catalog_projection()
+{
+    using S=PanelBotStatus;
+    using R=BotCatalogStatus;
+    // Independent source-derived fixture: named active, shadowed template,
+    // offline template, then anonymous active (regardless of input order).
+    const std::array<ActiveBotView,3> active{{
+        {{0,1},{0,1},{},{},S::connecting},
+        {{1,1},{1,1},"radio-a","active.invalid",S::connected},
+        {{2,1},{2,1},"Radio-A",{},S::connecting},
+    }};
+    const std::array<OfflineBotTemplateView,2> templates{{
+        {"radio-a","template.invalid"},
+        {"radio-b","offline.invalid"},
+    }};
+    const auto catalog=project_bot_catalog<4>(active,templates);
+    expect(catalog.status==R::ready&&catalog.count==4&&
+        catalog.items[0].id==1&&catalog.items[0].name=="radio-a"&&
+        catalog.items[0].server=="active.invalid"&&catalog.items[0].status==S::connected&&
+        catalog.items[1].id==2&&catalog.items[1].name=="Radio-A"&&
+        !catalog.items[1].server&&catalog.items[1].status==S::connecting&&
+        !catalog.items[2].id&&catalog.items[2].name=="radio-b"&&
+        catalog.items[2].server=="offline.invalid"&&catalog.items[2].status==S::offline&&
+        catalog.items[3].id==0&&!catalog.items[3].name&&!catalog.items[3].server,
+        "catalog managed group order, case, nullability and status");
+    expect(catalog.by_id(0).has_value()&&!catalog.by_id(3)&&
+        catalog.by_template("radio-a")->id==1&&
+        !catalog.by_template("radio-b")->id&&!catalog.by_template("missing")&&
+        !catalog.by_template(""),"catalog active ID and template lookup");
+    const auto empty=project_bot_catalog<4>({},{});
+    expect(empty.status==R::ready&&empty.count==0,"catalog empty result");
+    const auto overflow=project_bot_catalog<3>(active,templates);
+    expect(overflow.status==R::capacity&&overflow.count==0&&!overflow.by_id(1),
+        "catalog capacity rejection has no partial result");
+    auto invalid=active;
+    invalid[1].status.reset();
+    const auto unavailable=project_bot_catalog<4>(invalid,templates);
+    expect(unavailable.status==R::unavailable&&unavailable.count==0&&
+        !unavailable.by_template("radio-a"),"catalog leased bot is not false offline");
+    invalid=active;invalid[1].registration.id=0;
+    expect(project_bot_catalog<4>(invalid,templates).status==R::invalid,"catalog duplicate ID");
+    invalid=active;invalid[2].name="radio-a";
+    expect(project_bot_catalog<4>(invalid,templates).status==R::invalid,"catalog duplicate active name");
+    invalid=active;invalid[1].status=S::offline;
+    expect(project_bot_catalog<4>(invalid,templates).status==R::invalid,"catalog invalid active state");
+    auto bad_templates=templates;bad_templates[1].name="radio-a";
+    expect(project_bot_catalog<4>(active,bad_templates).status==R::invalid,"catalog duplicate template");
+    bad_templates=templates;bad_templates[1].name="";
+    expect(project_bot_catalog<4>(active,bad_templates).status==R::invalid,"catalog unnamed template rejected");
+    bad_templates=templates;bad_templates[1].server="bad\naddress";
+    expect(project_bot_catalog<4>(active,bad_templates).status==R::invalid,"catalog control bytes rejected");
+    std::cout<<"Native bot catalog: managed group order, template shadowing, nullable fields and bounded failures PASS\n";
+}
+void native_bot_registry_lifecycle()
+{
+    using namespace std::chrono_literals;
+    const InitState::Time now{};
+    Fd peer{socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,IPPROTO_UDP)};
+    expect(peer.fd>=0,"registry loopback peer");
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    expect(bind(peer.fd,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"registry bind");
+    socklen_t len=sizeof(address);
+    expect(getsockname(peer.fd,reinterpret_cast<sockaddr*>(&address),&len)==0,"registry address");
+    Identity ia,ib,server;
+    std::array<std::uint8_t,32> scalar{};scalar.back()=1;
+    expect(ia.import_scalar(scalar),"registry identity A");
+    scalar.back()=2;expect(ib.import_scalar(scalar),"registry identity B");
+    scalar.back()=3;PublicPoint pin{};
+    expect(server.import_scalar(scalar)&&server.public_point(pin),"registry pin");
+    std::array<char,64> body_a{},body_b{};
+    OwnedConnection<2,2> a(ia,pin,body_a),b(ib,pin,body_b);
+    ReconnectConfig config;
+    OwnedReconnect<2,2> ra(a,config),rb(b,config);
+    using Set=ConnectionPollSet<2,2,2>;
+    Set set;
+    NativeBotRegistry<Set,2> registry(set);
+    expect(!registry.attach(ra,"bad\nname","test.invalid",now),"registry control text rejected");
+    const auto first=registry.attach(ra,"radio-a","test.invalid",now);
+    expect(first&&first->id==0&&!registry.attach(rb,"radio-a","test.invalid",now)&&
+        !registry.attach(ra,"different","test.invalid",now),"registry unique name and transport");
+    const auto second=registry.attach(rb,"","",now);
+    expect(second&&second->id==1&&registry.size()==2&&
+        registry.by_name("radio-a")==first&&!registry.by_name("")&&registry.by_id(1)==second,
+        "registry distinct ids and anonymous bot");
+    const auto list=registry.list(now);
+    expect(list.count==2&&list.items[0].name=="radio-a"&&
+        list.items[0].server=="test.invalid"&&list.items[0].status==PanelBotStatus::connecting&&
+        !list.items[1].name&&!list.items[1].server,"registry snapshot metadata");
+    ReconnectLaunch launch{reinterpret_cast<const sockaddr*>(&address),len,
+        ClientHandshakeMode::legacy,1,now+1s,"clientinit client_nickname=bot"};
+    expect(registry.start(*first,now,launch)&&registry.start(*second,now,launch)&&
+        !registry.start(*first,now,launch),"registry starts each transport once");
+    const auto ha=registry.transport(*first),hb=registry.transport(*second);
+    expect(ha&&hb&&*ha!=*hb&&set.wait(now,0).count==2,"registry shared real sockets");
+    expect(!registry.release(*first,now,true)&&set.stop(*ha,1)&&
+        !registry.release(*first,now,false)&&registry.release(*first,now,true),
+        "registry retains until transport and media cleanup");
+    const auto replacement=registry.attach(ra,"radio-a","test.invalid",now);
+    expect(replacement&&replacement->id==first->id&&replacement->generation!=first->generation&&
+        !registry.view(*first,now)&&!registry.start(*first,now,launch)&&
+        !registry.release(*first,now,true)&&registry.view(*second,now).has_value(),
+        "registry stale generation cannot affect replacement or other bot");
+    registry.close_admission();
+    expect(registry.closing()&&!registry.start(*replacement,now,launch)&&
+        set.stop(*hb,1)&&registry.release(*second,now,true)&&
+        registry.release(*replacement,now,true)&&registry.size()==0&&
+        !registry.attach(ra,"radio-a","test.invalid",now)&&!a.attempt()&&!b.attempt(),
+        "registry shutdown closes admission and drains registrations");
+    std::cout<<"Native active bot registry: bounded IDs, stale generation and cleanup PASS\n";
+}
 void shared_connection_poll_set()
 {
     using namespace std::chrono_literals;
@@ -1182,13 +2793,40 @@ void shared_connection_poll_set()
     } media_sink;
     using MediaReactor=mssv::PlaybackReactor<MediaFixture,1>;
     MediaReactor playback;
-    RuntimePoll<Queue,MediaReactor> runtime;
     const auto media_token=playback.attach(media,media_sink);
     expect(media_token&&playback.run_ready(0)&&media.ticks==1&&
         !playback.interest(*media_token)->immediate,"runtime registers decoder read interest");
     const char media_byte='m';
     expect(write(media_write.fd,&media_byte,1)==1,"runtime media wake");
-    const auto iteration=runtime.run_once(queue,playback,0,100,3,raw,scratch);
+    using HttpPool=NativeHttpLocalPool<2,1024>;
+    HttpPool http;
+    Fd listener{socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0)};
+    expect(listener.fd>=0,"unified HTTP listener");
+    sockaddr_un local{};local.sun_family=AF_UNIX;
+    const auto local_name="mssv-unified-test-"+std::to_string(getpid());
+    std::copy(local_name.begin(),local_name.end(),local.sun_path+1);
+    const auto local_len=static_cast<socklen_t>(offsetof(sockaddr_un,sun_path)+1+local_name.size());
+    expect(bind(listener.fd,reinterpret_cast<sockaddr*>(&local),local_len)==0&&listen(listener.fd,4)==0&&
+        http.adopt_listener(listener.fd,getuid(),5s),"unified HTTP listener admission");
+    listener.fd=-1;
+    Fd http_peer{socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0)};
+    expect(http_peer.fd>=0&&connect(http_peer.fd,reinterpret_cast<sockaddr*>(&local),local_len)==0,
+        "unified HTTP local peer");
+    NativeServicePoll<Queue,MediaReactor,HttpPool> service(http);
+    unsigned rights_calls=0;
+    const auto rights=[](void* context,const ApiPrincipal& p,std::string_view command,
+        const ApiReadScope& scope) noexcept{
+        ++*static_cast<unsigned*>(context);
+        return p.status==ApiAuthStatus::anonymous&&command=="cmd.bot.list"&&
+            scope.kind==ApiReadScope::Kind::global;
+    };
+    const auto finish=[&](auto now){
+        return service.finish_http<4>(now,true,nullptr,nullptr,rights,&rights_calls,{},{});
+    };
+    const auto iteration=service.wait(queue,playback,start,0,100,3,raw,scratch);
+    expect(service.pending()&&http.size()==0&&
+        service.wait(queue,playback,start,0,0,3,raw,scratch).error==EBUSY,
+        "unified round waits for owner policy and rejects overlapping wait");
     expect(media.ticks==1&&playback.interest(*media_token)->immediate,
         "single wait marks media readiness without ticking before connection policy");
     expect(playback.run_ready(0)&&media.ticks==2,"owner dispatches media after connection policy");
@@ -1207,6 +2845,11 @@ void shared_connection_poll_set()
         expect(n>0&&open_init1_packet(Direction::client_to_server,
             std::span{raw}.first(static_cast<std::size_t>(n))),"poll actual bot datagram");
     }
+    expect(finish(start)&&http.size()==1&&!finish(start)&&rights_calls==0,
+        "unified same UDP/media wait accepts HTTP only after owner policy");
+    constexpr std::string_view http_request="GET /api/bot/list HTTP/1.1\r\nHost: x\r\n\r\n";
+    expect(send(http_peer.fd,http_request.data(),http_request.size(),MSG_NOSIGNAL)==
+        static_cast<ssize_t>(http_request.size()),"unified HTTP request");
     const auto second=set.wait(start,0);
     expect(!second.error&&second.items[0].handle==*hb,"poll rotates order");
     expect(set.dispatch_one(second.items[0],start,raw,scratch).kind==K::idle,
@@ -1253,11 +2896,27 @@ void shared_connection_poll_set()
     expect(!app_only.error&&(app_only.control_events&POLLIN)&&!app_only.worker_events,
         "poll application wake remains independent");
     sample.steady=start+1s;
-    const auto control_first=runtime.run_once(queue,playback,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    const auto control_first=service.wait(queue,playback,start+1s,1'000'000'000,0,3,raw,scratch,read_end.fd);
     expect(!control_first.error&&control_first.polled.control_events&POLLIN&&
         control_first.count==0&&!control_first.completed.count&&
         media.ticks==2&&!playback.interest(*media_token)->immediate&&
         ra.epoch()==2&&rb.epoch()==1,"runtime prioritizes application control over ready media");
+    expect(!service.pending()&&!finish(start+1s)&&rights_calls==0&&http.size()==1,
+        "unified control wake cannot dispatch HTTP");
+    char control_byte{};
+    expect(read(read_end.fd,&control_byte,1)==1,"unified drain control");
+    const auto http_read=service.wait(queue,playback,start+1s,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    expect(!http_read.error&&service.pending()&&rights_calls==0&&finish(start+1s)&&rights_calls==1,
+        "unified next round dispatches HTTP after control");
+    const auto http_write=service.wait(queue,playback,start+1s,1'000'000'000,0,3,raw,scratch,read_end.fd);
+    expect(!http_write.error&&finish(start+1s)&&http.size()==0&&rights_calls==1,
+        "unified sends once and closes");
+    std::array<char,1024> http_wire{};
+    const auto received=recv(http_peer.fd,http_wire.data(),http_wire.size(),MSG_DONTWAIT);
+    expect(received>0&&std::string_view(http_wire.data(),static_cast<std::size_t>(received)).starts_with("HTTP/1.1 200 OK\r\n")&&
+        std::string_view(http_wire.data(),static_cast<std::size_t>(received)).ends_with("\r\n\r\n[]"),
+        "unified actual HTTP response");
+    http.shutdown();
     std::array<pollfd,2> duplicate{{{media_read.fd,POLLIN,POLLIN},{media_read.fd,POLLIN,POLLIN}}};
     expect(set.wait(start+1s,0,-1,true,-1,duplicate).error==EINVAL&&
         !duplicate[0].revents&&!duplicate[1].revents,"runtime rejects duplicate auxiliary fds");
@@ -1434,7 +3093,7 @@ void modern_transport_handoff()
     expect(ack_size.has_value(),"session ACK fixture");reply(std::span{raw}.first(*ack_size));
     expect(driver.receive_one(1,3,raw,scratch)==I::admitted&&!driver.ready(),
         "same header ID still available to authenticated ACK replay lane");
-    const std::string_view confirm="initserver aclid=7";
+    const std::string_view confirm="initserver aclid=7 virtualserver_welcomemessage";
     const auto confirm_size=seal_encrypted_packet(server,Direction::server_to_client,
         Header{0,0,Type::command,0},Sequence{0,0},
         {reinterpret_cast<const std::uint8_t*>(confirm.data()),confirm.size()},raw);
@@ -1444,6 +3103,114 @@ void modern_transport_handoff()
     std::array<std::uint8_t,command_text_limit> text{};
     expect(driver.take(1,4,Type::command,assembled,text).status==SessionGateOutput::confirmed&&
         driver.ready(),"only encrypted initserver confirms session");
+
+    const auto expect_command_ack=[&](std::uint16_t acknowledged){
+        expect(driver.poll_send(1,5)==ReliablePoll::sent,"send ordered command ACK");
+        readable(peer.fd);
+        const auto size=recv(peer.fd,raw.data(),raw.size(),0);
+        expect(size>0,"read ordered command ACK");
+        const auto ack=open_encrypted_packet(server,Direction::client_to_server,0,
+            std::span{raw}.first(static_cast<std::size_t>(size)),scratch);
+        expect(ack&&ack->header.type==Type::ack&&ack->header.client_id==7&&
+            ack->size==2&&read_be16(scratch.data())==acknowledged,"authenticated command ACK in FIFO order");
+    };
+    // The test driver's two-slot ACK queue must begin the two-fragment
+    // catalog empty, as it does after normal clientinit confirmation I/O.
+    expect_command_ack(0);
+
+    // An oversized group catalog is accepted by the ordered encrypted lane
+    // and consumed without ending the live command session.
+    std::string catalog="notifyservergrouplist";
+    for(unsigned row=0;row<17;++row){
+        if(row)catalog+='|';
+        catalog+=" a b c d e f g h i j k l m n o p";
+    }
+    const auto catalog_bytes=std::span(reinterpret_cast<const std::uint8_t*>(catalog.data()),catalog.size());
+    constexpr std::size_t split=350;
+    expect(catalog_bytes.size()>split,"group catalog spans two datagrams");
+    const auto send_catalog_part=[&](std::uint16_t id,std::span<const std::uint8_t> bytes){
+        const auto n=seal_encrypted_packet(server,Direction::server_to_client,
+            Header{id,0,Type::command,static_cast<std::uint8_t>(Flag::fragmented)},Sequence{id,0},bytes,raw);
+        expect(n.has_value(),"authenticated group catalog fragment");
+        reply(std::span{raw}.first(*n));
+        expect(driver.receive_one(1,5,raw,scratch)==I::admitted,"group catalog fragment admitted");
+    };
+    send_catalog_part(1,catalog_bytes.first(split));
+    send_catalog_part(2,catalog_bytes.subspan(split));
+    const auto catalog_result=driver.take(1,5,Type::command,assembled,text);
+    expect(catalog_result.status==SessionGateOutput::ignored&&catalog_result.size==0&&
+        !catalog_result.response&&driver.ready(),"oversized group catalog cannot poison a confirmed session");
+    expect_command_ack(1);
+    expect_command_ack(2);
+    const std::string_view next_command="notifyserveredited virtualserver_name=fixture";
+    const auto next_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{3,0,Type::command,0},Sequence{3,0},
+        {reinterpret_cast<const std::uint8_t*>(next_command.data()),next_command.size()},raw);
+    expect(next_size.has_value(),"next authenticated server notification");
+    reply(std::span{raw}.first(*next_size));
+    expect(driver.receive_one(1,5,raw,scratch)==I::admitted,"next notification after the catalog");
+    const auto next_result=driver.take(1,5,Type::command,assembled,text);
+    expect(next_result.status==SessionGateOutput::application&&
+        std::string_view(reinterpret_cast<const char*>(text.data()),next_result.size)==next_command&&driver.ready(),
+        "ordinary notifications continue after the oversized catalog");
+    expect_command_ack(3);
+
+    // Reproduce the observed lexical failure class using synthetic
+    // fields. No live payload is available. The authenticated notification
+    // must not abort the session or become a tracked response.
+    const std::string_view client_info="notifyclientinfo clid=7 cid=401 client_away_message";
+    const auto info_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{4,0,Type::command,0},Sequence{4,0},
+        {reinterpret_cast<const std::uint8_t*>(client_info.data()),client_info.size()},raw);
+    expect(info_size.has_value(),"client info fixture");
+    reply(std::span{raw}.first(*info_size));
+    expect(driver.receive_one(1,5,raw,scratch)==I::admitted,"client info admitted");
+    const auto info_result=driver.take(1,5,Type::command,assembled,text);
+    expect(info_result.status==SessionGateOutput::application&&info_result.response&&
+        info_result.response->kind==ResponseInput::unrelated&&driver.ready(),
+        "observed client info dialect cannot poison authenticated session or complete request");
+    expect_command_ack(4);
+    std::cout<<"TeaSpeak notifyclientinfo lexical compatibility: local authenticated fixture PASS\n";
+
+    struct VoiceReceipt {
+        unsigned authenticated=0,cleartext=0;
+        static bool consume(void* context,const IncomingVoiceView& voice,VoicePacketProtection protection) noexcept
+        {
+            auto& counters=*static_cast<VoiceReceipt*>(context);
+            if(voice.sender_id!=9||voice.voice_id!=31||voice.codec!=VoiceCodec::opus_music||
+                voice.whisper||voice.audio.size()!=2||voice.audio[0]!=0xf8)return false;
+            if(protection==VoicePacketProtection::authenticated)++counters.authenticated;
+            else ++counters.cleartext;
+            return true;
+        }
+    } voice_receipt;
+    IncomingVoiceSink voice_sink{&voice_receipt,VoiceReceipt::consume};
+    const std::array<std::uint8_t,7> voice_payload{0,31,0,9,5,0xf8,0xff};
+    const auto voice_size=seal_encrypted_packet(server,Direction::server_to_client,
+        Header{0,0,Type::voice,0},Sequence{0,0},voice_payload,raw);
+    expect(voice_size.has_value(),"authenticated voice fixture");
+    const auto voice_wire=raw;
+    const auto send_voice=[&]{reply(std::span{voice_wire}.first(*voice_size));};
+    send_voice();
+    expect(driver.receive_one(1,5,raw,scratch)==I::ignored,"voice ignored without a sink");
+    send_voice();
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::voice&&voice_receipt.authenticated==1,
+        "authenticated Opus payload reaches the opt-in receiver");
+    send_voice();
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::ignored&&voice_receipt.authenticated==1,
+        "authenticated voice replay is excluded");
+    const auto plain_voice_size=seal_plain_packet(server,Direction::server_to_client,
+        Header{1,0,Type::voice,static_cast<std::uint8_t>(Flag::unencrypted)},voice_payload,raw);
+    expect(plain_voice_size.has_value(),"cleartext voice fixture");
+    const auto plain_voice_wire=raw;
+    reply(std::span{plain_voice_wire}.first(*plain_voice_size));
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::ignored&&voice_receipt.cleartext==0,
+        "cleartext voice requires explicit opt-in");
+    voice_sink.allow_cleartext=true;
+    reply(std::span{plain_voice_wire}.first(*plain_voice_size));
+    expect(driver.receive_one(1,5,raw,scratch,voice_sink)==I::voice&&voice_receipt.cleartext==1&&driver.ready(),
+        "cleartext voice remains distinguishable from authenticated voice");
+
     bootstrap_ack(1);
     expect(driver.receive_one(1,5,raw,scratch)==I::ignored&&driver.ready(),
         "no bootstrap fallback after confirmation");
@@ -1603,8 +3370,38 @@ void loopback_command_session()
     expect(driver.receive_one(1,30003,raw,scratch)==I::failed&&driver.fd()==-1&&!driver.ready(),"idle closes endpoint");
 }
 }
-int main(int argc,char** argv){if(argc>2)return 2;try{
+int main(int argc,char** argv){try{
+#ifdef MSSV_TEST_OWNED_FFMPEG
+if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
+if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
+    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true);
+    std::cout<<"Native daemon clientinit: private fields, identity offset and channel proof PASS\n";
+    native_daemon_autoplay(argv[1],false);
+    std::cout<<"Native daemon autoplay: ordered events, 20 decoded packets and wrong-channel denial PASS\n";
+    native_daemon_autoplay(argv[1],true,DaemonSource::mp3);
+    native_daemon_autoplay(argv[1],true,DaemonSource::http);
+    native_daemon_autoplay(argv[1],true,DaemonSource::radio);
+    std::cout<<"Native daemon sources: local WAV, local MP3, HTTP and open radio stream decoded PASS\n";
+    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true);
+    std::cout<<"Native daemon multi-profile: distinct identities, nicknames, channels and selected FFmpeg PASS\n";
+    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true,true);
+    std::cout<<"Native daemon duplicate endpoint identity rejected before readiness PASS\n";
+    return 0;
+}
+#ifdef MSSV_TEST_DAEMON_HTTPS
+if(argc==3&&std::string_view(argv[2])=="--daemon-https"){
+    std::signal(SIGPIPE,SIG_IGN);
+    native_daemon_autoplay(argv[1],true,DaemonSource::https);
+    native_daemon_autoplay(argv[1],true,DaemonSource::https_wrong_name);
+    native_daemon_autoplay(argv[1],true,DaemonSource::https_untrusted);
+    std::cout<<"Native daemon HTTPS: decoded Opus, wrong hostname and untrusted CA rejected PASS\n";
+    return 0;
+}
+#endif
+#endif
+if(argc>2)return 2;
 if(argc==2&&std::string_view(argv[1])=="--receipt"){loopback_command_session();std::cout<<"UDP send receipt tests: ok\n";return 0;}
 if(argc==2&&std::string_view(argv[1])=="--owner"){owned_connection_confirmation(nullptr);std::cout<<"owned connection receipt tests: ok\n";return 0;}
-loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
+
+shared_playback_probe_epochs();shared_guarded_playback_bindings();loopback_init_exchange();loopback_init_exchange(1);loopback_init_exchange(2);loopback_init_exchange(3);loopback_init_exchange(4);loopback_init_exchange(5);loopback_init_exchange(6);loopback_init_exchange(7);loopback_init_exchange(8);loopback_init_exchange(9);loopback_init_exchange(10);loopback_init_exchange(11);loopback_init_exchange(12);stale_init_after_reopen();owned_connection_lifecycle();owned_connection_confirmation(argc==2?argv[1]:nullptr);owned_reconnect_lifecycle();native_bot_registry_lifecycle();native_bot_catalog_projection();native_bot_json_projection();native_bot_route_parsing();native_api_authentication();native_bot_read_api_dispatch();native_http_read_framing();native_http_response_framing();native_http_local_connection();native_http_local_pool();shared_connection_poll_set();unavailable_modern_backend();staged_clientek();modern_transport_handoff();owned_pending_handoff();loopback_command_session();std::cout<<"mssv UDP command driver tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

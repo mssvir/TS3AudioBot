@@ -25,7 +25,8 @@ public:
         return commands_.emplace(lower(command),std::move(handler)).second;
     }
     bool load_module(ICommandModule& module){
-        if(sealed_)return false;auto before=commands_;
+        if(sealed_)return false;
+        auto before=commands_;
         try{if(module.register_commands(*this))return true;}catch(...){}
         commands_.swap(before);return false;
     }

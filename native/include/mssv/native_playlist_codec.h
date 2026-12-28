@@ -20,7 +20,9 @@ inline std::optional<ResourceText> percent_decode(std::string_view s){
         if(s[i]=='%'){
             if(s.size()-i<3)return {};
             auto hi=native_json_detail::hex(s[i+1]),lo=native_json_detail::hex(s[i+2]);
-            if(hi<0||lo<0)return {};bytes.push_back(static_cast<char>((hi<<4)|lo));i+=2;
+            if(hi<0||lo<0)return {};
+            bytes.push_back(static_cast<char>((hi<<4)|lo));
+            i+=2;
         }else bytes.push_back(s[i]);
     }
     return native_utf8_to_utf16(bytes);
@@ -76,13 +78,15 @@ public:
             auto sep=line.find(':');if(sep==line.npos){++result.skipped;continue;}
             auto key=line.substr(0,sep),val=line.substr(sep+1);
             if(header&&key=="version"){
-                if(seen_version)return {};seen_version=true;
+                if(seen_version)return {};
+                seen_version=true;
                 auto r=std::from_chars(val.data(),val.data()+val.size(),result.version);
                 if(r.ec!=std::errc{}||r.ptr!=val.data()+val.size()||result.version<0||result.version>version)return {};
                 continue;
             }
             if(header&&key=="meta"){
-                if(seen_meta)return {};seen_meta=true;
+                if(seen_meta)return {};
+                seen_meta=true;
                 auto n=NativeJsonParser::parse(val);if(!n)return {};
                 auto title=text(n->member("title"));if(!title)return {};
                 result.playlist.set_title(*title);header=false;continue;

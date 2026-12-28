@@ -5,6 +5,11 @@
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#ifdef __linux__
+#include "../src/test_identity_store.h"
+#include <cstdlib>
+#include <filesystem>
+#endif
 namespace {
 using namespace mssv::ts;
 void expect(bool v,const char* m){if(!v)throw std::runtime_error(m);}
@@ -52,11 +57,30 @@ void handshake_fields()
         " omega="+omega+" l=\\/w== proof=AQ== ot=1 tvd=";
     expect(parse_modern_handshake(modern_wire,m)&&m.license_size==1&&m.license[0]==255&&
         m.proof_size==1&&m.proof[0]==1,"managed wire names and optional fields");
+    expect(parse_modern_handshake(modern_wire+" time=123 root=AAAA",m)&&
+        m.license_size==1&&m.license[0]==255&&m.proof_size==1&&m.proof[0]==1,
+        "documented optional fields cannot replace cryptographic fields");
+    expect(!parse_modern_handshake(modern_wire+" time=123 time=456",m)&&m.license_size==0,
+        "reject duplicate informational field");
     expect(!parse_modern_handshake(modern+" l=AA==",m)&&m.license_size==0,
         "reject conflicting license aliases");
     expect(!parse_legacy_handshake(modern,fields)&&!parse_modern_handshake(legacy,m)&&
         m.license_size==0,"no implicit mode fallback");
-    expect(!parse_modern_handshake(modern+" unknown=1",m),"strict profile");
+    expect(parse_modern_handshake(modern+" unknown=1 tvd",m)&&m.license_size==1&&
+        m.proof_size==1,"observer-compatible opaque extension and bare flag");
+    expect(parse_modern_handshake(modern+" FutureField=opaque",m)&&m.beta.size()==54,
+        "extension key is not a cryptographic field");
+    expect(!parse_modern_handshake(modern+" unknown=1 unknown=2",m)&&m.license_size==0,
+        "duplicate extension rejected");
+    expect(!parse_modern_handshake(modern+" -x",m)&&
+        !parse_modern_handshake(modern+"| x=y",m)&&
+        !parse_modern_handshake(modern+"\nunknown=1",m),"reject options rows controls");
+    expect(!parse_modern_handshake(modern+" beta",m)&&
+        !parse_modern_handshake("initivexpand2 beta omega=AAAA l=AQ== proof=AQ==",m),
+        "required field still requires canonical base64");
+    std::string excess=modern;
+    for(unsigned i=0;i<32;++i)excess+=" x"+std::to_string(i)+"=1";
+    expect(!parse_modern_handshake(excess,m)&&m.license_size==0,"extension count bounded");
     std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
     const auto seal=[&](Header header,std::string_view command){
         return seal_bootstrap_packet(Direction::server_to_client,header,
@@ -313,6 +337,59 @@ void exercise()
     data[0]^=1;expect(!Identity::verify(pa,data,std::span{sig}.first(*length)),"modified data");
     a.reset();expect(!a.ready()&&!a.public_point(pa)&&!a.sign(data,sig),"reset");
 }
+#ifdef __linux__
+void persistent_test_identities()
+{
+    struct TemporaryStore {
+        char path[40]="/tmp/mssv-test-identity-XXXXXX";
+        TemporaryStore(){expect(mkdtemp(path)!=nullptr,"private identity test directory");}
+        ~TemporaryStore(){
+            std::error_code ignore;
+            std::filesystem::remove_all(path,ignore);
+        }
+    } dir;
+    using Result=TestIdentityStatus;
+    Identity first,reopened,other;
+    IdentityOffsets original{},restored{},secondary{};
+    expect(open_test_identity(dir.path,"test-bot-01",first,original)==Result::created,
+        "create persistent bot identity");
+    expect(open_test_identity(dir.path,"test-bot-01",reopened,restored)==Result::loaded,
+        "reload persistent bot identity");
+    expect(open_test_identity(dir.path,"test-bot-02",other,secondary)==Result::created,
+        "create a second bot identity");
+    ClientUid first_uid{},restored_uid{},other_uid{};
+    expect(first.uid(first_uid)&&reopened.uid(restored_uid)&&other.uid(other_uid)&&
+        first_uid==restored_uid&&first_uid!=other_uid&&original.valid==restored.valid&&
+        first.security_level(original.valid).value_or(0)>=8,
+        "reuse the key and security offset with distinct identities per bot");
+    expect(open_test_identity(dir.path,"../escape",other,secondary)==Result::unavailable,
+        "reject an invalid bot ID");
+    using test_identity_detail::File;
+    const auto path=std::filesystem::path(dir.path)/"test-bot-01.identity";
+    struct stat status{};
+    expect(stat(path.c_str(),&status)==0&&(status.st_mode&0777)==0600,"private key file permissions");
+    expect(chmod(path.c_str(),0644)==0&&
+        open_test_identity(dir.path,"test-bot-01",reopened,restored)==Result::unavailable&&
+        chmod(path.c_str(),0600)==0&&
+        open_test_identity(dir.path,"test-bot-01",reopened,restored)==Result::loaded&&
+        reopened.uid(restored_uid)&&restored_uid==first_uid,"reject unsafe permissions without rotating a stored key");
+    const File broken(open(path.c_str(),O_WRONLY|O_TRUNC|O_CLOEXEC));
+    expect(broken.value>=0&&write(broken.value,"corrupt\n",8)==8&&
+        open_test_identity(dir.path,"test-bot-01",reopened,restored)==Result::unavailable&&
+        stat(path.c_str(),&status)==0&&status.st_size==8,
+        "reject a corrupt stored key without replacing it");
 }
-int main(){try{handshake_fields();exercise();std::cout<<"mssv identity tests: ok\n";return 0;}
-catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+#endif
+}
+int main()
+{
+    try{
+        handshake_fields();
+        exercise();
+#ifdef __linux__
+        persistent_test_identities();
+#endif
+        std::cout<<"mssv identity tests: ok\n";
+        return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

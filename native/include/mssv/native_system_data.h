@@ -26,7 +26,8 @@ struct NativePlatformVersion {
     std::array<unsigned,4> version{};
     std::string semver()const{
         auto s=std::to_string(version[0])+"."+std::to_string(version[1])+"."+std::to_string(version[2]);
-        if(version[3])s+="."+std::to_string(version[3]);return s;
+        if(version[3])s+="."+std::to_string(version[3]);
+        return s;
     }
 };
 inline NativePlatformVersion native_runtime_data(){
@@ -77,7 +78,8 @@ inline std::string native_os_release_field(std::string_view text,std::string_vie
             }
             return std::string(s);
         }
-        if(end==text.npos)break;text.remove_prefix(end+1);
+        if(end==text.npos)break;
+        text.remove_prefix(end+1);
     }
     return {};
 }
@@ -134,7 +136,8 @@ public:
     }
     std::size_t count()const noexcept{return count_;}
     std::optional<NativeSystemSample> at(std::size_t i)const noexcept{
-        if(i>=count_)return {};return history_[(head_+i)%history_.size()];
+        if(i>=count_)return {};
+        return history_[(head_+i)%history_.size()];
     }
 };
 }

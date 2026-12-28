@@ -30,9 +30,14 @@ public:
         if(hash.empty())return NativePassword{};
         if(hash.size()!=28||hash.back()!='=')return {};
         auto digit=[](char c){if(c>='A'&&c<='Z')return c-'A';if(c>='a'&&c<='z')return c-'a'+26;
-            if(c>='0'&&c<='9')return c-'0'+52;if(c=='+')return 62;if(c=='/')return 63;return -1;};
+            if(c>='0'&&c<='9')return c-'0'+52;
+            if(c=='+')return 62;
+            if(c=='/')return 63;
+            return -1;
+        };
         for(std::size_t i=0;i<27;++i)if(digit(hash[i])<0)return {};
-        if(digit(hash[26])&3)return {};return NativePassword(std::string(hash));
+        if(digit(hash[26])&3)return {};
+        return NativePassword(std::string(hash));
     }
     static std::optional<NativePassword> from_plain(std::string_view plain){
         if(plain.empty())return NativePassword{};
@@ -48,7 +53,8 @@ struct NativeConnectionData{
     std::string address;LogId log_id=LogId::null();
     bool valid()const noexcept{
         if(address.empty()||address.size()>1024||!valid_command_utf8(address))return false;
-        for(unsigned char c:address)if(c<=32||c==127)return false;return true;
+        for(unsigned char c:address)if(c<=32||c==127)return false;
+        return true;
     }
 };
 struct NativeOwnedSignedVersion{

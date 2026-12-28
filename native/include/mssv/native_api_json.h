@@ -34,7 +34,8 @@ struct NativeApiResult{
         std::optional<std::string> help={},std::optional<std::string> link={}){
         NativeJson::Object o{{"ErrorCode",NativeJson{static_cast<std::int64_t>(code)}},
             {"ErrorName",NativeJson{std::string(native_command_error_name(code))}},{"ErrorMessage",NativeJson{message}}};
-        if(help)o.emplace("HelpMessage",NativeJson{*help});if(link)o.emplace("HelpLink",NativeJson{*link});
+        if(help)o.emplace("HelpMessage",NativeJson{*help});
+        if(link)o.emplace("HelpLink",NativeJson{*link});
         return {NativeJson{std::move(o)},std::move(message),false};
     }
 };

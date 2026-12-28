@@ -1100,12 +1100,15 @@ inline constexpr ErrorEntry errors[]={
     auto p=permission_by_name(name);if(!p)return {};return static_cast<std::uint32_t>(*p);
 }
 [[nodiscard]] inline constexpr std::string_view permission_name(TsPermission permission)noexcept{
-    for(auto entry:permissions)if(entry.permission==permission)return entry.name;return {};
+    for(auto entry:permissions)if(entry.permission==permission)return entry.name;
+    return {};
 }
 [[nodiscard]] inline constexpr std::string_view permission_description(TsPermission permission)noexcept{
-    for(auto entry:permissions)if(entry.permission==permission)return entry.description;return {};
+    for(auto entry:permissions)if(entry.permission==permission)return entry.description;
+    return {};
 }
 [[nodiscard]] inline constexpr std::string_view error_name(TsErrorCode code)noexcept{
-    for(auto entry:errors)if(entry.code==code)return entry.name;return {};
+    for(auto entry:errors)if(entry.code==code)return entry.name;
+    return {};
 }
 } // namespace mssv::ts::catalog

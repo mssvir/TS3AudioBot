@@ -8,7 +8,9 @@
 namespace mssv::ranking {
 namespace user_detail {
 inline bool id_valid(std::string_view s)noexcept{
-    if(s.size()!=24)return false;for(char c:s)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;return true;
+    if(s.size()!=24)return false;
+    for(char c:s)if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return false;
+    return true;
 }
 inline std::optional<std::string> object_id(){
     std::array<unsigned char,12> random{};if(RAND_bytes(random.data(),random.size())!=1)return {};
@@ -38,10 +40,14 @@ template<class T>bool read(const NativeJson* j,T& out){
         out=static_cast<float>(v);return true;
     }else if constexpr(std::is_integral_v<T>){
         if(auto p=std::get_if<std::int64_t>(&j->value)){
-            if(!std::in_range<T>(*p))return false;out=static_cast<T>(*p);return true;
+            if(!std::in_range<T>(*p))return false;
+            out=static_cast<T>(*p);
+            return true;
         }
         if(auto p=std::get_if<std::uint64_t>(&j->value)){
-            if(!std::in_range<T>(*p))return false;out=static_cast<T>(*p);return true;
+            if(!std::in_range<T>(*p))return false;
+            out=static_cast<T>(*p);
+            return true;
         }
         return false;
     }
@@ -102,7 +108,8 @@ inline std::optional<TSUser> decode(const NativeJson& j){
     if(!read(j.member("ChannelIDInt"),u.ChannelIDInt))return {};
     if(!read(j.member("isOnline"),u.isOnline))return {};
     if(!read(j.member("OnlineTime"),u.OnlineTime))return {};
-    if(!valid(u))return {};return u;
+    if(!valid(u))return {};
+    return u;
 }
 }
 class NativeUserRepository:public IUserRepository{
@@ -122,7 +129,8 @@ class NativeUserRepository:public IUserRepository{
         auto all=get_all();if(!all)return NativeConfigIo::invalid;
         for(auto& u:*all)if(u.UserID==staged.UserID&&u.Id!=staged.Id)return NativeConfigIo::exists;
         auto result=db_.upsert(collection,staged.Id,std::move(*row));
-        if(result==NativeConfigIo::ok)user=std::move(staged);return result;
+        if(result==NativeConfigIo::ok)user=std::move(staged);
+        return result;
     }
 public:
     explicit NativeUserRepository(NativeDbStore& db):db_(db){}
@@ -143,7 +151,8 @@ public:
     }
     std::optional<TSUser> find_by_id(std::string_view id)override{
         auto row=db_.find(collection,id);if(!row)return {};auto u=user_detail::decode(*row);
-        if(!u||u->Id!=id)return {};return u;
+        if(!u||u->Id!=id)return {};
+        return u;
     }
     std::optional<std::vector<TSUser>> get_all()override{
         auto rows=db_.rows(collection);if(!rows)return {};
@@ -151,8 +160,11 @@ public:
         for(auto& [id,row]:*rows){auto u=user_detail::decode(row);if(!u||u->Id!=id)return {};result.push_back(std::move(*u));}return result;
     }
     std::optional<TSUser> find_one_by_predicate(const Predicate& predicate)override{
-        if(!predicate)return {};auto all=get_all();if(!all)return {};
-        for(auto& u:*all)if(predicate(u))return std::move(u);return {};
+        if(!predicate)return {};
+        auto all=get_all();
+        if(!all)return {};
+        for(auto& u:*all)if(predicate(u))return std::move(u);
+        return {};
     }
     std::optional<TSUser> find_one(const ts::catalog::Uid& uid)override{
         return find_one_by_predicate([&](auto& u){return u.UserID==uid;});

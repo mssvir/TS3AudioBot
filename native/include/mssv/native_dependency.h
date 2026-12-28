@@ -34,7 +34,9 @@ public:
         auto value=get<T>();if(!value)throw std::runtime_error("native service not available");return value;
     }
     template<class T>bool add(std::shared_ptr<T> value){
-        if(null_||!value)return false;objects_.insert_or_assign(typeid(T),std::move(value));return true;
+        if(null_||!value)return false;
+        objects_.insert_or_assign(typeid(T),std::move(value));
+        return true;
     }
     template<class Service,class Impl>bool add_as(std::shared_ptr<Impl> value){
         static_assert(std::is_convertible_v<Impl*,Service*>);

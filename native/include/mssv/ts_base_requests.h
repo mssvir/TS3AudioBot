@@ -90,7 +90,8 @@ inline std::optional<NativeBaseRequest> query_use(unsigned value,bool by_port){
 inline std::optional<NativeBaseRequest> query_notify(std::string_view event,std::optional<catalog::ChannelId> id={}){
     TsCommandBuilder c("servernotifyregister");
     if(event!="textprivate"&&event!="textchannel"&&event!="textserver"&&event!="channel"&&event!="server")return {};
-    if(!c.add("event",event)||!c.add("id",id))return {};return native_base_request(std::move(c));
+    if(!c.add("event",event)||!c.add("id",id))return {};
+    return native_base_request(std::move(c));
 }
 }
 }

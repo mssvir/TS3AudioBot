@@ -12,9 +12,12 @@ enum class ClientPlatform{Other=0,Windows,Linux,MacOs,Android,Ios};
 struct Version{std::string_view version,platform;ClientPlatform platform_type;std::uint64_t build;};
 struct SignedVersion{Version base;std::string_view sign;};
 [[nodiscard]] inline constexpr ClientPlatform platform_type(std::string_view name)noexcept{
-    if(name=="Windows")return ClientPlatform::Windows;if(name=="Linux")return ClientPlatform::Linux;
-    if(name=="OS X"||name=="macOS")return ClientPlatform::MacOs;if(name=="Android")return ClientPlatform::Android;
-    if(name=="iOS")return ClientPlatform::Ios;return ClientPlatform::Other;
+    if(name=="Windows")return ClientPlatform::Windows;
+    if(name=="Linux")return ClientPlatform::Linux;
+    if(name=="OS X"||name=="macOS")return ClientPlatform::MacOs;
+    if(name=="Android")return ClientPlatform::Android;
+    if(name=="iOS")return ClientPlatform::Ios;
+    return ClientPlatform::Other;
 }
 // Returned views borrow the caller's input; signature verification is mandatory
 // and performed by the supplied cryptographic verifier, never by lookup alone.
@@ -27,7 +30,8 @@ struct SignedVersion{Version base;std::string_view sign;};
 }
 template<class Verify>[[nodiscard]] std::optional<SignedVersion> parse_signed_version(std::string_view version,std::string_view platform,std::string_view sign,Verify&& verify){
     auto v=parse_version(version,platform);if(!v||sign.empty())return {};SignedVersion result{*v,sign};
-    if(!verify(result))return {};return result;
+    if(!verify(result))return {};
+    return result;
 }
 inline constexpr SignedVersion VER_WIN_3_X_X{{"3.?.? [Build: 5680278000] DEBUG","Windows",ClientPlatform::Windows,5680278000ULL},"FaA10gndI44f19ZThYJX2OSM8ESrx9/vJ2uY+rON4enzzPsPR9kiPhsUXtMcC5szzTu6F/vLCiNNEhCr70CKCQ=="};
 inline constexpr SignedVersion VER_MAC_3_X_X{{"3.?.? [Build: 5680278000]","OS X",ClientPlatform::MacOs,5680278000ULL},"SttEnjoWE8jqIM6BOHSfiZP9DGjW0EP/ajU4bdKqgGMV4aYq/kzwVA9gxbmdIzV4lbaokvXBqrRjfBHrTVh8Cg=="};

@@ -449,6 +449,189 @@ void command_session_owner()
     expect(session.receive(1,17,wire,scratch)==I::stale&&session.active()&&
         session.close(2)&&!session.active(),"stale epoch isolated");
 }
+void fragmented_bootstrap_handoff()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    std::array<char,64> body{};
+    ClientCommandSession<2,2> session(body);
+    CryptoMaterial server;
+    constexpr std::uint16_t count=3;
+    expect(server.initialize(alpha,beta,shared)&&
+        session.begin_trusted(ClientHandshakeMode::modern,0,100,alpha,beta,shared,
+            "clientinit client_nickname=bot",count)==1,"fragment-count handoff");
+    std::array<std::uint8_t,128> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    MockWire transport;
+    expect(session.poll(1,1,MockWire::send,&transport)==P::sent,"modern clientinit committed");
+    const auto init=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{transport.last}.first(transport.length),scratch);
+    expect(init&&init->header.type==Type::command&&init->header.packet_id==2,
+        "clientinit command lane independent of initial ACK count");
+    const auto incoming=[&](std::uint16_t id){
+        const std::string_view value("initserver aclid=7\0",19);
+        const auto n=seal_encrypted_packet(server,Direction::server_to_client,
+            Header{id,0,Type::command,0},Sequence{id,0},
+            {reinterpret_cast<const std::uint8_t*>(value.data()),value.size()},raw);
+        expect(n.has_value(),"fixture initserver");
+        return session.receive(1,2,std::span{raw}.first(*n),scratch);
+    };
+    expect(incoming(count-1)==I::ignored&&!session.ready(),"consumed fragment cannot confirm");
+    expect(incoming(count)==I::admitted&&
+        session.take(1,2,Type::command,assembled,text).status==O::confirmed&&session.ready(),
+        "encrypted initserver starts after final fragment");
+    expect(session.poll(1,2,MockWire::send,&transport)==P::sent,"confirmation ACK committed");
+    const auto ack=open_encrypted_packet(server,Direction::client_to_server,0,
+        std::span{transport.last}.first(transport.length),scratch);
+    expect(ack&&ack->header.type==Type::ack&&ack->header.packet_id==count&&
+        ack->header.client_id==7&&read_be16(scratch.data())==count,"ACK count continued");
+    expect(session.close(1),"session closed");
 }
-int main(){try{staged_voice_boundary();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
+
+// Synthetic encrypted server messages: no socket or real credentials.
+// Exercise the same session owner as the CLI, including full-size fields,
+// compression, fragment ordering and failure reporting.
+void authenticated_initserver_matrix()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    std::string wide="initserver aclid=7 pv=3";
+    for(unsigned i=0;i<70;++i)wide+=" x"+std::to_string(i)+"=value";
+    wide.push_back('\0');
+    const auto check=[&](std::string_view value,bool compress,bool split,
+        SessionCommandIssue issue){
+        std::array<char,64> body{};
+        ClientCommandSession<2,8> session(body);
+        CryptoMaterial server;
+        expect(server.initialize(alpha,beta,shared)&&
+            session.begin_trusted(ClientHandshakeMode::modern,0,100,alpha,beta,shared,
+                "clientinit client_nickname=bot",2)==1,"matrix setup");
+        MockWire transport;
+        expect(session.poll(1,1,MockWire::send,&transport)==P::sent,"matrix init committed");
+        std::array<std::uint8_t,normal_outgoing_limit> raw{},scratch{};
+        std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{},packed{};
+        std::array<std::uint8_t,command_text_limit> text{};
+        std::span<const std::uint8_t> payload(reinterpret_cast<const std::uint8_t*>(value.data()),value.size());
+        if(compress){
+            const auto result=QuickLzEncoder::encode(payload,packed);
+            expect(result.status==QuickLzEncoder::Status::ok,"matrix compression");
+            payload=std::span{packed}.first(result.size);
+        }
+        const auto send=[&](std::uint16_t id,std::uint8_t flags,std::span<const std::uint8_t> bytes){
+            const auto n=seal_encrypted_packet(server,Direction::server_to_client,
+                Header{id,0,Type::command,flags},Sequence{id,0},bytes,raw);
+            expect(n.has_value(),"matrix authenticated fixture");
+            return session.receive(1,2,std::span{raw}.first(*n),scratch);
+        };
+        const auto compressed=compress?static_cast<std::uint8_t>(Flag::compressed):std::uint8_t{0};
+        const auto fragment=static_cast<std::uint8_t>(Flag::fragmented);
+        if(split){
+            const auto half=payload.size()/2;
+            expect(half>0&&half<=CommandAssembly::fragment_capacity&&
+                payload.size()-half<=CommandAssembly::fragment_capacity,"fixture size");
+            expect(send(3,fragment,payload.subspan(half))==I::admitted,"out of order last");
+            expect(session.take(1,2,Type::command,assembled,text).status==O::wait&&
+                !session.ready(),"no confirmation across hole");
+            expect(send(2,static_cast<std::uint8_t>(compressed|fragment),payload.first(half))==I::admitted,
+                "first fragment admitted");
+        }else expect(send(2,compressed,payload)==I::admitted,"single fragment admitted");
+        const auto result=session.take(1,2,Type::command,assembled,text);
+        if(issue==SessionCommandIssue::none){
+            expect(result.status==O::confirmed&&session.ready()&&result.size==value.size()-1,
+                "authenticated initserver normalized and confirmed");
+            expect(session.close(1),"matrix close");
+        }else expect(result.status==O::failed&&result.issue==issue&&!session.active(),
+            "malformed command rejected with bounded diagnostic");
+    };
+    check(wide,false,true,SessionCommandIssue::none);
+    check(wide,true,true,SessionCommandIssue::none);
+    check(std::string_view("initserver aclid=7\0\0",20),false,false,SessionCommandIssue::receive_decode);
+    check(std::string_view("initserver aclid=\0" "7",19),false,false,SessionCommandIssue::receive_decode);
+    check("initserver aclid=0",false,false,SessionCommandIssue::initserver_fields);
+    check("initserver aclid=7 aclid=8",false,false,SessionCommandIssue::lexical);
+}
+
+void bootstrap_permission_catalog()
+{
+    using I=CommandSessionInput;using O=SessionGateOutput;using P=ReliablePoll;
+    const std::array<std::uint8_t,10> alpha{};
+    const std::array<std::uint8_t,54> beta{};
+    const std::array<std::uint8_t,64> shared{};
+    constexpr std::string_view name="notifypermissionlist";
+    std::string catalog(name);
+    for(unsigned row=0;row<65;++row){
+        catalog+=row?'|':' ';
+        catalog+="permid="+std::to_string(row+1)+" permname=";
+        catalog.append(525,'a');
+    }
+    expect(catalog.size()<=35853,"synthetic permission catalog size");
+    catalog.resize(35853,'a');
+    ParsedCommandText parsed{};CommandLexicalDiagnostic lexical{};
+    expect(classify_incoming_command(catalog,parsed,&lexical).kind==IncomingCommandKind::invalid&&
+        lexical.notification==NotificationKind::PermList&&lexical.issue==CommandTextIssue::row_count,
+        "live-sized permission catalog exceeds bounded row storage");
+
+    const auto check=[&](std::string_view wire,bool already_confirmed,bool ignore){
+        std::array<char,64> body{},command{};
+        ClientCommandSession<2,128> session(body);
+        CryptoMaterial server;
+        MockWire transport;
+        expect(server.initialize(alpha,beta,shared)&&
+            session.begin_trusted(ClientHandshakeMode::modern,0,100,alpha,beta,shared,
+                "clientinit client_nickname=bot")==1&&
+            session.poll(1,1,MockWire::send,&transport)==P::sent,"permission catalog setup");
+        std::array<std::uint8_t,normal_outgoing_limit> raw{},scratch{};
+        std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+        std::array<std::uint8_t,command_text_limit> text{};
+        std::uint16_t id=0;
+        const auto send=[&](std::string_view bytes,std::uint8_t flags){
+            const auto sealed=seal_encrypted_packet(server,Direction::server_to_client,
+                Header{id,0,Type::command,flags},Sequence{id,0},
+                {reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()},raw);
+            expect(sealed&&session.receive(1,2,std::span{raw}.first(*sealed),scratch)==I::admitted,
+                "authenticated catalog fragment admitted");
+            ++id;
+        };
+        const auto confirm=[&](){
+            send("initserver aclid=7",0);
+            expect(session.take(1,2,Type::command,assembled,text).status==O::confirmed&&session.ready(),
+                "only authenticated initserver confirms after permission catalog");
+        };
+        if(already_confirmed)confirm();
+        constexpr std::size_t chunk=480;
+        constexpr auto fragmented=static_cast<std::uint8_t>(Flag::fragmented);
+        for(std::size_t offset=0;offset<wire.size();offset+=chunk){
+            const auto part=wire.substr(offset,chunk);
+            const auto flags=offset==0||offset+part.size()==wire.size()?fragmented:std::uint8_t{0};
+            send(part,flags);
+        }
+        const auto result=session.take(1,2,Type::command,assembled,text);
+        if(ignore){
+            expect(result.status==O::ignored&&result.size==0&&!result.response&&session.active()&&
+                !session.ready()&&session.queued_acks()==id,
+                "bootstrap permission catalog is discarded without confirming or losing ACKs");
+            expect(session.request(1,2,"clientinfo",{},1,20,command).status==TrackedSendStatus::not_ready,
+                "discarded permission catalog cannot authorize application requests");
+            while(session.queued_acks())expect(session.poll(1,2,MockWire::send,&transport)==P::sent,
+                "permission catalog ACK committed");
+            confirm();
+            expect(session.close(1),"permission catalog test close");
+        }else{
+            expect(result.status==O::failed&&result.issue==SessionCommandIssue::lexical&&
+                !session.active(),"unrelated or post-confirmation oversized command fails closed");
+        }
+    };
+    check(catalog,false,true);
+    check(catalog,true,false);
+    const std::string unrelated="notifycliententerview"+catalog.substr(name.size());
+    check(unrelated,false,false);
+    std::cout<<"TeaSpeak pre-confirmation permission catalog: authenticated 35853-byte regression PASS\n";
+}
+}
+int main(){try{authenticated_initserver_matrix();bootstrap_permission_catalog();fragmented_bootstrap_handoff();staged_voice_boundary();exercise();tracked_send_integration();outgoing_receive_ack();queued_receive_ack();authenticated_ack_integration();keepalive_session();command_session_owner();std::cout<<"mssv reliable command send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

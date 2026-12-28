@@ -71,7 +71,7 @@ struct NativePlayResource {
     bool temporary_file=false;
     std::optional<ResourceText> temporary_file_path;
     bool icy_stream=false;
-    std::shared_ptr<const std::vector<std::byte>> embedded_image;
+    std::shared_ptr<const std::vector<std::byte>> embedded_image{};
     // No implicit arbitrary pathname deletion. The playback owner supplies
     // an admitted scratch-file cleanup operation. Keep custody on failure.
     template<class Cleanup>

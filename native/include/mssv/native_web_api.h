@@ -14,9 +14,12 @@ inline std::optional<std::u16string> unescape(std::u16string_view input){
         auto c=(*raw)[i];if(c=='%'){
             if(i+2>=raw->size())return {};
             auto a=native_json_detail::hex((*raw)[i+1]),b=native_json_detail::hex((*raw)[i+2]);
-            if(a<0||b<0)return {};c=static_cast<char>((a<<4)|b);i+=2;
+            if(a<0||b<0)return {};
+            c=static_cast<char>((a<<4)|b);
+            i+=2;
         }
-        if(!c)return {};decoded+=c;
+        if(!c)return {};
+        decoded+=c;
     }
     return native_utf8_to_utf16(decoded);
 }

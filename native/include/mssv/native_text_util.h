@@ -40,7 +40,8 @@ inline std::optional<long double> decimal(std::string_view s,bool fraction,bool 
         if(dot){value+=(c-'0')*place;place/=10;}
         else{value=value*10+(c-'0');if(value>1e20L)return {};}
     }
-    if(!any)return {};return negative?-value:value;
+    if(!any)return {};
+    return negative?-value:value;
 }
 inline std::optional<ResourceTicks> ticks(long double seconds)noexcept{
     const auto value=seconds*10000000.L;
@@ -76,7 +77,8 @@ inline std::optional<ResourceTicks> digital(std::string_view s)noexcept{
 inline std::optional<ResourceTicks> xml(std::string_view s)noexcept{
     s=trim(s);bool negative=false;
     if(s.starts_with("-")){negative=true;s.remove_prefix(1);}
-    if(!s.starts_with("P"))return {};s.remove_prefix(1);
+    if(!s.starts_with("P"))return {};
+    s.remove_prefix(1);
     bool time=false,any=false,time_value=false;int previous=-1;
     std::array<long double,6> values{};
     while(!s.empty()){
@@ -120,7 +122,8 @@ inline std::string_view native_extract_url_from_bb(std::string_view link)noexcep
 }
 inline std::string_view native_strip_quotes(std::string_view value,bool throw_if_invalid=false){
     if(value.size()>1&&value.front()=='"'&&value.back()=='"')return value.substr(1,value.size()-2);
-    if(throw_if_invalid)throw std::invalid_argument("The string is not properly quoted");return value;
+    if(throw_if_invalid)throw std::invalid_argument("The string is not properly quoted");
+    return value;
 }
 // Unbiased rejection sampling rather than the old scaled-byte distribution.
 inline std::optional<std::string> native_generate_token(std::size_t length){
@@ -130,7 +133,8 @@ inline std::optional<std::string> native_generate_token(std::size_t length){
     std::string result;result.reserve(length);
     while(result.size()<length){
         if(RAND_bytes(random.bytes.data(),static_cast<int>(random.bytes.size()))!=1){
-            if(!result.empty())OPENSSL_cleanse(result.data(),result.size());return {};
+            if(!result.empty())OPENSSL_cleanse(result.data(),result.size());
+            return {};
         }
         for(unsigned char b:random.bytes)if(b<248){result.push_back(alphabet[b%62]);if(result.size()==length)break;}
     }

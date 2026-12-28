@@ -86,7 +86,9 @@ public:
             std::string body(static_cast<std::size_t>(a.st_size),'\0');std::size_t off=0;
             while(off<body.size()){
                 auto n=pread(file.value,body.data()+off,body.size()-off,static_cast<off_t>(off));
-                if(n<0&&errno==EINTR)continue;if(n<=0)return {};off+=static_cast<std::size_t>(n);
+                if(n<0&&errno==EINTR)continue;
+                if(n<=0)return {};
+                off+=static_cast<std::size_t>(n);
             }
             if(fstat(file.value,&b)!=0||!native_config_io_detail::same(a,b))return {};
             return NativeStaticFile{std::string(type),std::move(body)};

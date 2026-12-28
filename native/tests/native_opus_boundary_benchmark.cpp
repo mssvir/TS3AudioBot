@@ -73,7 +73,8 @@ void cases(){
         std::optional<Digest> ref;
         for(bool direct:{false,true,true,false,true,false,false,true}){
             auto s=direct?abi(pcm,channels,chunk):graph(pcm,channels,chunk);
-            if(!ref)ref=s.digest;require(s.digest==*ref,"matched packet boundaries and digest");
+            if(!ref)ref=s.digest;
+            require(s.digest==*ref,"matched packet boundaries and digest");
             std::cout<<"MSSV_NATIVE_OPUS_BOUNDARY_SAMPLE path="<<(direct?"abi":"graph")
                 <<" channels="<<channels<<" chunk_bytes="<<chunk<<" frames="<<s.digest.count
                 <<" packet_bytes="<<s.digest.bytes<<" digest="<<std::hex<<s.digest.hash<<std::dec

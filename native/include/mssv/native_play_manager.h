@@ -31,7 +31,9 @@ private:
     static bool valid(const NativePlaylistItem& item)noexcept{return !item.resource.resource_id.empty()&&!item.resource.audio_type.empty();}
     static bool owner(NativePlaylistItem& item,const NativeInvokerData& who){
         auto uid=native_utf8_to_utf16(who.client_uid.value);if(!uid)return false;
-        if(!item.play_info)item.play_info.emplace();item.play_info->resource_owner_uid=std::move(*uid);return true;
+        if(!item.play_info)item.play_info.emplace();
+        item.play_info->resource_owner_uid=std::move(*uid);
+        return true;
     }
     Outcome select(PlaylistMove dir){
         auto item=queue_.move(dir,manual_);
@@ -151,7 +153,8 @@ public:
     }
     bool update(Ticket attachment,const NativeSongInfoChanged& info){
         if(!attachment||attachment!=attachment_||!current_)return false;
-        if(info.title)current_->play_resource.resource.title=info.title;return true;
+        if(info.title)current_->play_resource.resource.title=info.title;
+        return true;
     }
     static std::optional<NativePlayInfo> parse_attributes(std::span<const std::string_view> attrs){
         if(attrs.empty())return {};

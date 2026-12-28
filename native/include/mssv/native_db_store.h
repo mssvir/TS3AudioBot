@@ -43,7 +43,8 @@ class NativeDbStore {
         auto version=root->member("format"),c=root->member("collections");
         if(!version||!c)return {};
         auto v=std::get_if<std::int64_t>(&version->value);auto obj=std::get_if<Object>(&c->value);
-        if(!v||*v!=1||!obj||!valid_collections(*obj))return {};return *obj;
+        if(!v||*v!=1||!obj||!valid_collections(*obj))return {};
+        return *obj;
     }
     static std::optional<std::string> encode(const Object& collections){
         if(!valid_collections(collections))return {};
@@ -167,7 +168,8 @@ public:
         auto row=find(metadata,name);
         if(!row){
             NativeDbMetaData m{std::string(name),0,{}};
-            if(update_metadata(m)!=NativeConfigIo::ok)return {};return m;
+            if(update_metadata(m)!=NativeConfigIo::ok)return {};
+            return m;
         }
         auto v=row->member("Version"),c=row->member("CustomData");if(!v||!c)return {};
         auto version=std::get_if<std::int64_t>(&v->value);if(!version||*version<INT32_MIN||*version>INT32_MAX)return {};

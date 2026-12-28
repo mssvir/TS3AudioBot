@@ -49,7 +49,9 @@ public:
         bool alone=std::none_of(clients_.begin(),clients_.end(),[&](const auto& pair){
             return pair.first!=self_&&pair.second.channel==self->second.channel;
         });
-        if(alone_==alone)return {};alone_=alone;return alone;
+        if(alone_==alone)return {};
+        alone_=alone;
+        return alone;
     }
     const NativeBotClientEntry* find(std::uint64_t epoch,std::uint16_t id)const noexcept{
         if(!valid_||!active_||epoch!=epoch_)return nullptr;
@@ -98,7 +100,8 @@ inline std::optional<std::string> kick(std::span<const std::uint16_t> clients,bo
 // Password must already have been normalized by the trusted transport.
 inline std::optional<std::string> move(std::uint16_t self,std::uint64_t channel,std::optional<std::string> password={}){
     ts::TsCommandBuilder cmd("clientmove");
-    if(!self||!channel||!cmd.add("clid",self)||!cmd.add("cid",channel)||!cmd.add("cpw",password))return {};return cmd.serialize();
+    if(!self||!channel||!cmd.add("clid",self)||!cmd.add("cid",channel)||!cmd.add("cpw",password))return {};
+    return cmd.serialize();
 }
 inline std::optional<std::string> client_info(std::uint16_t id){
     ts::TsCommandBuilder cmd("clientinfo");if(!id||!cmd.add("clid",id))return {};return cmd.serialize();

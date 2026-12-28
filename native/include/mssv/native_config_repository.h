@@ -50,7 +50,8 @@ inline Fd open_dir(int parent,const char* name,bool create=false)noexcept{
     if(!safe_dir(parent))return Fd{};
     if(create&&mkdirat(parent,name,0700)!=0&&errno!=EEXIST)return Fd{};
     Fd fd(openat(parent,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW));
-    if(!safe_dir(fd.value))return Fd{};return fd;
+    if(!safe_dir(fd.value))return Fd{};
+    return fd;
 }
 inline NativeConfigIo read_file(int parent,const char* name,std::string& output){
     output.clear();if(!safe_dir(parent))return NativeConfigIo::invalid;
@@ -61,7 +62,9 @@ inline NativeConfigIo read_file(int parent,const char* name,std::string& output)
     std::string staged(static_cast<std::size_t>(a.st_size),'\0');std::size_t offset=0;
     while(offset<staged.size()){
         auto n=pread(fd.value,staged.data()+offset,staged.size()-offset,static_cast<off_t>(offset));
-        if(n<0&&errno==EINTR)continue;if(n<=0)return NativeConfigIo::io_error;offset+=static_cast<std::size_t>(n);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return NativeConfigIo::io_error;
+        offset+=static_cast<std::size_t>(n);
     }
     if(fstat(fd.value,&b)!=0||!same(a,b))return NativeConfigIo::io_error;
     output=std::move(staged);return NativeConfigIo::ok;
@@ -77,7 +80,8 @@ inline NativeConfigIo write_file(int parent,const char* name,std::string_view by
     if(!safe_dir(parent)||bytes.size()>limit)return NativeConfigIo::invalid;
     struct stat before{};
     if(fstatat(parent,name,&before,AT_SYMLINK_NOFOLLOW)==0){
-        if(!replace)return NativeConfigIo::exists;if(!safe_file(before))return NativeConfigIo::invalid;
+        if(!replace)return NativeConfigIo::exists;
+        if(!safe_file(before))return NativeConfigIo::invalid;
     }else if(errno!=ENOENT)return NativeConfigIo::io_error;
     else if(replace)return NativeConfigIo::missing;
     std::string temp="."+std::string(name)+".native-next";
@@ -88,7 +92,9 @@ inline NativeConfigIo write_file(int parent,const char* name,std::string_view by
     std::size_t offset=0;
     while(offset<bytes.size()){
         auto n=write(fd.value,bytes.data()+offset,bytes.size()-offset);
-        if(n<0&&errno==EINTR)continue;if(n<=0)return NativeConfigIo::io_error;offset+=static_cast<std::size_t>(n);
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)return NativeConfigIo::io_error;
+        offset+=static_cast<std::size_t>(n);
     }
     if(!sync(fd.value))return NativeConfigIo::io_error;
     if(replace){
@@ -112,7 +118,8 @@ inline std::optional<std::vector<std::string>> entries(int parent){
         errno=0;auto entry=readdir(d);if(!entry){if(errno)return {};break;}
         std::string_view name=entry->d_name;
         if(name=="."||name=="..")continue;
-        if(out.size()>=65536)return {};out.emplace_back(name);
+        if(out.size()>=65536)return {};
+        out.emplace_back(name);
     }
     std::sort(out.begin(),out.end());return out;
 }
@@ -127,12 +134,14 @@ class Writer{
     bool value(const NativeConfigNode& n,std::size_t depth){
         if(depth>32||++nodes_>65536)return false;
         if(auto t=n.table()){
-            if(!append("{"))return false;bool first=true;
+            if(!append("{"))return false;
+            bool first=true;
             for(auto& [k,v]:*t){if(!first&&!append(", "))return false;first=false;if(!key(k)||!append(" = ")||!value(v,depth+1))return false;}
             return append("}");
         }
         if(auto a=n.array()){
-            if(!append("["))return false;bool first=true;
+            if(!append("["))return false;
+            bool first=true;
             for(auto& v:*a){if(!first&&!append(", "))return false;first=false;if(!value(v,depth+1))return false;}return append("]");
         }
         if(auto p=std::get_if<std::string>(&n.value)){auto q=quote(*p);return q&&append(*q);}
@@ -160,7 +169,8 @@ inline std::optional<NativeConfigState> parse(std::string_view text,NativeConfig
     auto root=NativeTomlParser::parse(text);if(!root)return {};
     auto values=native_flatten_config(*root,schema);if(!values)return {};
     NativeConfigState state(std::move(schema),std::move(parent));
-    if(!state.apply(*values,true))return {};return state;
+    if(!state.apply(*values,true))return {};
+    return state;
 }
 }
 // Open root/bot directories are independently admitted by the caller.
@@ -185,7 +195,10 @@ public:
             State state(native_root_schema());auto bytes=Writer::serialize(state.snapshot(true,true));
             if(!bytes)return NativeConfigIo::invalid;
             r=write_file(root_.value,root_name_.c_str(),*bytes,false);
-            if(r!=NativeConfigIo::ok)return r;core_=std::move(state);cache_.clear();return r;
+            if(r!=NativeConfigIo::ok)return r;
+            core_=std::move(state);
+            cache_.clear();
+            return r;
         }
         if(r!=NativeConfigIo::ok)return r;
         auto state=parse(text,native_root_schema());if(!state)return NativeConfigIo::invalid;
@@ -197,7 +210,8 @@ public:
         if(!ready()||!core_)return NativeConfigIo::invalid;
         auto text=Writer::serialize(core_->snapshot(true,true));if(!text)return NativeConfigIo::invalid;
         auto r=write_file(root_.value,root_name_.c_str(),*text,true);
-        if(r==NativeConfigIo::ok)cache_.clear();return r;
+        if(r==NativeConfigIo::ok)cache_.clear();
+        return r;
     }
     [[nodiscard]] std::shared_ptr<State> create_bot()const{
         return core_?std::make_shared<State>(native_bot_schema(),inherited()):nullptr;
@@ -230,7 +244,8 @@ public:
         auto text=Writer::serialize(values);if(!text)return NativeConfigIo::invalid;
         std::string key(name);auto dir=open_dir(bots_.value,key.c_str(),!replace);if(!dir)return NativeConfigIo::io_error;
         auto r=write_file(dir.value,"bot.toml",*text,replace);clear_cache(name);
-        if(r==NativeConfigIo::ok&&!sync(bots_.value))return NativeConfigIo::uncertain;return r;
+        if(r==NativeConfigIo::ok&&!sync(bots_.value))return NativeConfigIo::uncertain;
+        return r;
     }
     [[nodiscard]] NativeConfigIo copy_bot(std::string_view from,std::string_view to){
         using namespace native_config_io_detail;
@@ -240,7 +255,8 @@ public:
         if(!parse(text,native_bot_schema(),inherited()))return NativeConfigIo::invalid;
         auto b=open_dir(bots_.value,dst.c_str(),true);if(!b)return NativeConfigIo::io_error;
         r=write_file(b.value,"bot.toml",text,false);clear_cache(to);
-        if(r==NativeConfigIo::ok&&!sync(bots_.value))return NativeConfigIo::uncertain;return r;
+        if(r==NativeConfigIo::ok&&!sync(bots_.value))return NativeConfigIo::uncertain;
+        return r;
     }
     [[nodiscard]] NativeConfigIo delete_bot(std::string_view name){
         using namespace native_config_io_detail;

@@ -24,16 +24,21 @@ inline std::optional<std::string_view> text(const N& n){
 }
 inline std::optional<std::uint64_t> id(const N& n){
     auto p=std::get_if<std::int64_t>(&n.value);
-    if(!p||*p<0)return {};return static_cast<std::uint64_t>(*p);
+    if(!p||*p<0)return {};
+    return static_cast<std::uint64_t>(*p);
 }
 inline std::optional<std::uint32_t> visibility(const N& n){
     auto s=text(n);if(!s)return {};
     std::string v(*s);for(auto& c:v)if(c>='A'&&c<='Z')c=static_cast<char>(c+32);
-    if(v=="private")return 1;if(v=="channel")return 2;if(v=="server")return 3;return {};
+    if(v=="private")return 1;
+    if(v=="channel")return 2;
+    if(v=="server")return 3;
+    return {};
 }
 inline std::string_view trim(std::string_view s){
     while(!s.empty()&&(s.front()==' '||s.front()=='\t'))s.remove_prefix(1);
-    while(!s.empty()&&(s.back()==' '||s.back()=='\t'))s.remove_suffix(1);return s;
+    while(!s.empty()&&(s.back()==' '||s.back()=='\t'))s.remove_suffix(1);
+    return s;
 }
 using PermissionLookup=std::function<std::optional<std::uint32_t>(std::string_view)>;
 using IpLookup=std::function<std::optional<NativeRightsIp>(std::string_view)>;
@@ -77,7 +82,8 @@ struct Match{
     Field<PermissionRule> permissions;
     std::optional<bool> is_api;
     template<class T>static std::optional<std::span<const T>> view(const Field<T>& f){
-        if(!f)return {};return std::span<const T>(*f);
+        if(!f)return {};
+        return std::span<const T>(*f);
     }
     NativeRightsMatchers as_view()const{
         return {view(hosts),view(bots),view(uids),view(tokens),view(server_groups),view(channel_groups),
@@ -167,7 +173,8 @@ public:
         std::array<bool,MaxRules> matched{};
         for(std::size_t i=0;i<rules_.size();++i){
             auto m=match_native_rights(rules_[i].match.as_view(),context);
-            if(!m)return {};matched[i]=*m;
+            if(!m)return {};
+            matched[i]=*m;
         }
         return tree_.evaluate(std::span<const bool>(matched.data(),rules_.size()));
     }

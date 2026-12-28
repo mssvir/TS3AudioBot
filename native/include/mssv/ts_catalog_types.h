@@ -10,7 +10,8 @@ namespace mssv::ts::catalog {
 template<class Tag,class Integer>struct Id{
     static_assert(std::is_unsigned_v<Integer>);
     Integer value=0;
-    explicit constexpr Id(Integer v=0)noexcept:value(v){}
+    constexpr Id()noexcept=default;
+    explicit constexpr Id(Integer v)noexcept:value(v){}
     auto operator<=>(const Id&)const noexcept=default;
     [[nodiscard]] std::string text()const{return std::to_string(value);}
     [[nodiscard]] static std::optional<Id> parse(std::string_view s){
@@ -47,8 +48,12 @@ struct Uid {
         // A 20-byte digest has 27 base64 characters followed by one pad.
         if(value.size()!=28||value.back()!='=')return false;
         auto digit=[](char c)->int{
-            if(c>='A'&&c<='Z')return c-'A';if(c>='a'&&c<='z')return c-'a'+26;
-            if(c>='0'&&c<='9')return c-'0'+52;if(c=='+')return 62;if(c=='/')return 63;return -1;
+            if(c>='A'&&c<='Z')return c-'A';
+            if(c>='a'&&c<='z')return c-'a'+26;
+            if(c>='0'&&c<='9')return c-'0'+52;
+            if(c=='+')return 62;
+            if(c=='/')return 63;
+            return -1;
         };
         for(std::size_t i=0;i<27;++i)if(digit(value[i])<0)return false;
         return (digit(value[26])&3)==0;

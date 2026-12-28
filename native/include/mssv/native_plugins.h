@@ -61,7 +61,7 @@ private:
     struct Entry {
         std::size_t id;std::string key;NativePluginMeta meta;NativePluginType type;
         Factory factory;NativePluginStatus status=NativePluginStatus::ready;
-        std::map<Context,Instance> instances;
+        std::map<Context,Instance> instances{};
     };
     std::vector<Entry> entries_;
     Publish publish_;Remove remove_;

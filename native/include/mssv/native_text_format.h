@@ -71,7 +71,9 @@ class NativeTextModBuilder{
 public:
     explicit NativeTextModBuilder(bool styled=true):styled_(styled){}
     void append(std::string_view text,NativeTextMod mod={}){
-        if(text.empty())return;if(styled_)transition(mod);out_+=text;
+        if(text.empty())return;
+        if(styled_)transition(mod);
+        out_+=text;
     }
     void append(const NativeAppliedTextMod& text){append(text.text,text.mod);}
     void append_line(const NativeAppliedTextMod& text){append(text);out_+='\n';}
@@ -110,7 +112,8 @@ inline std::optional<std::size_t> native_ts_fit(std::string_view text,std::size_
     for(std::size_t p=0;p<text.size();){
         auto start=p;std::uint32_t cp;if(!native_json_detail::utf8_unit(text,p,cp)||cp==0)return {};
         auto cost=p-start+(cp<128&&native_ts_double_char(static_cast<unsigned char>(cp))?1:0);
-        if(cost>budget-tokens)return start;tokens+=cost;
+        if(cost>budget-tokens)return start;
+        tokens+=cost;
     }
     return text.size();
 }

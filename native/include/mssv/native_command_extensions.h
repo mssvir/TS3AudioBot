@@ -21,7 +21,8 @@ public:
         if(!injector_)throw std::invalid_argument("missing injector");
     }
     [[nodiscard]] CommandFilter get(){
-        if(!value_)value_=native_get_command_filter(*injector_);return *value_;
+        if(!value_)value_=native_get_command_filter(*injector_);
+        return *value_;
     }
 };
 [[nodiscard]] inline NativeCommandResult native_command_to_string(NativeCommandResult result){

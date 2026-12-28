@@ -12,9 +12,9 @@ namespace mssv::ts {
 struct NativeCommandFailure {
     catalog::TsErrorCode id=catalog::TsErrorCode::custom_error;
     std::string message;
-    std::optional<std::string> extra_message,return_code;
-    std::optional<std::uint16_t> wire_permission;
-    std::optional<catalog::TsPermission> permission;
+    std::optional<std::string> extra_message{},return_code{};
+    std::optional<std::uint16_t> wire_permission{};
+    std::optional<catalog::TsPermission> permission{};
     bool ok()const noexcept{return id==catalog::TsErrorCode::ok;}
     static NativeCommandFailure custom(std::string text){
         return {catalog::TsErrorCode::custom_error,std::move(text)};

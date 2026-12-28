@@ -84,7 +84,8 @@ class NativeTomlParser {
         auto start=p_;
         while(!eof()&&peek()!=' '&&peek()!='\t'&&peek()!='\n'&&peek()!='\r'&&peek()!=','&&peek()!=']'&&peek()!='}'&&peek()!='#')++p_;
         auto raw=s_.substr(start,p_-start);if(raw.empty()||raw.size()>128)return {};
-        if(raw=="true")return N{true};if(raw=="false")return N{false};
+        if(raw=="true")return N{true};
+        if(raw=="false")return N{false};
         std::string token;
         auto digit=[](char c){return c>='0'&&c<='9';};
         for(std::size_t i=0;i<raw.size();++i){
@@ -96,10 +97,12 @@ class NativeTomlParser {
         if(digits.empty()||!digit(digits.front())||(digits.size()>1&&digits.front()=='0'&&digit(digits[1])))return {};
         if(t.find_first_of(".eE")!=t.npos){
             double x;auto r=std::from_chars(t.data(),t.data()+t.size(),x);
-            if(r.ec!=std::errc{}||r.ptr!=t.data()+t.size()||!std::isfinite(x))return {};return N{x};
+            if(r.ec!=std::errc{}||r.ptr!=t.data()+t.size()||!std::isfinite(x))return {};
+            return N{x};
         }
         std::int64_t x;auto r=std::from_chars(t.data(),t.data()+t.size(),x);
-        if(r.ec!=std::errc{}||r.ptr!=t.data()+t.size())return {};return N{x};
+        if(r.ec!=std::errc{}||r.ptr!=t.data()+t.size())return {};
+        return N{x};
     }
     std::optional<N> value(std::size_t depth){
         horizontal();if(depth>max_depth||++nodes_>max_nodes||eof())return {};
@@ -109,7 +112,9 @@ class NativeTomlParser {
             for(;;){
                 auto v=value(depth+1);if(!v||a.size()>=4096)return {};a.push_back(std::move(*v));
                 space();if(take(']'))return N{std::move(a)};
-                if(!take(','))return {};space();if(take(']'))return N{std::move(a)};
+                if(!take(','))return {};
+                space();
+                if(take(']'))return N{std::move(a)};
             }
         }
         if(take('{')){
@@ -186,6 +191,7 @@ public:
             if(!self(self,x,path.empty()?k:path+"."+k,depth+1))return false;
         }return true;
     };
-    if(!visit(visit,root,"",0))return {};return result;
+    if(!visit(visit,root,"",0))return {};
+    return result;
 }
 } // namespace mssv

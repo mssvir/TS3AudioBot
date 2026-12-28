@@ -43,7 +43,10 @@ inline void utf8_append(std::string& out,std::uint32_t cp){
     else{out.push_back(static_cast<char>(0xf0|(cp>>18)));out.push_back(static_cast<char>(0x80|((cp>>12)&63)));out.push_back(static_cast<char>(0x80|((cp>>6)&63)));out.push_back(static_cast<char>(0x80|(cp&63)));}
 }
 inline int hex(char c)noexcept{
-    if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;
+    if(c>='0'&&c<='9')return c-'0';
+    if(c>='a'&&c<='f')return c-'a'+10;
+    if(c>='A'&&c<='F')return c-'A'+10;
+    return -1;
 }
 }
 [[nodiscard]] inline std::optional<std::string> native_utf16_to_utf8(std::u16string_view s){
@@ -95,7 +98,9 @@ class NativeJsonParser {
                     case 'u':{
                         auto cp=hex4();if(!cp)return {};
                         if(*cp>=0xd800&&*cp<=0xdbff){
-                            if(!literal("\\u"))return {};auto low=hex4();if(!low||*low<0xdc00||*low>0xdfff)return {};
+                            if(!literal("\\u"))return {};
+                            auto low=hex4();
+                            if(!low||*low<0xdc00||*low>0xdfff)return {};
                             *cp=0x10000+((*cp-0xd800)<<10)+(*low-0xdc00);
                         }else if(*cp>=0xdc00&&*cp<=0xdfff)return {};
                         native_json_detail::utf8_append(out,*cp);break;
@@ -119,7 +124,8 @@ class NativeJsonParser {
         if(take('.')){real=true;auto pos=p_;while(p_<s_.size()&&digit(s_[p_]))++p_;if(pos==p_)return {};}
         if(p_<s_.size()&&(s_[p_]=='e'||s_[p_]=='E')){
             real=true;++p_;if(!take('+'))take('-');auto pos=p_;
-            while(p_<s_.size()&&digit(s_[p_]))++p_;if(pos==p_)return {};
+            while(p_<s_.size()&&digit(s_[p_]))++p_;
+            if(pos==p_)return {};
         }
         const char* b=s_.data()+start;const char* e=s_.data()+p_;
         if(!real){
@@ -128,7 +134,8 @@ class NativeJsonParser {
             std::uint64_t u;auto q=std::from_chars(b,e,u);if(q.ec==std::errc{}&&q.ptr==e)return NativeJson{u};return {};
         }
         double x;auto r=std::from_chars(b,e,x,std::chars_format::general);
-        if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(x))return {};return NativeJson{x};
+        if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(x))return {};
+        return NativeJson{x};
     }
     std::optional<NativeJson> value(std::size_t depth){
         whitespace();if(depth>lim_.depth||++nodes_>lim_.nodes||p_==s_.size())return {};
@@ -154,7 +161,8 @@ public:
     [[nodiscard]] static std::optional<NativeJson> parse(std::string_view s,NativeJsonLimits limits={}){
         if(s.size()>limits.bytes||limits.depth>128)return {};
         NativeJsonParser p(s,limits);auto result=p.value(0);p.whitespace();
-        if(p.p_!=s.size())return {};return result;
+        if(p.p_!=s.size())return {};
+        return result;
     }
 };
 class NativeJsonWriter {
@@ -183,18 +191,23 @@ class NativeJsonWriter {
         if(auto p=std::get_if<double>(&n.value))return std::isfinite(*p)&&numeric(*p);
         if(auto p=std::get_if<std::string>(&n.value))return quote(*p);
         if(auto p=std::get_if<NativeJson::Array>(&n.value)){
-            if(!append("["))return false;bool first=true;
+            if(!append("["))return false;
+            bool first=true;
             for(auto& child:*p){if(!first&&!append(","))return false;first=false;if(!write(child,depth+1))return false;}return append("]");
         }
         auto& o=std::get<NativeJson::Object>(n.value);
-        if(!append("{"))return false;bool first=true;
+        if(!append("{"))return false;
+        bool first=true;
         for(auto& [key,child]:o){if(!first&&!append(","))return false;first=false;if(!quote(key)||!append(":")||!write(child,depth+1))return false;}
         return append("}");
     }
 public:
     [[nodiscard]] static std::optional<std::string> serialize(const NativeJson& n,NativeJsonLimits limits={}){
-        if(limits.depth>128)return {};NativeJsonWriter w;w.lim_=limits;
-        if(!w.write(n,0))return {};return std::move(w.out_);
+        if(limits.depth>128)return {};
+        NativeJsonWriter w;
+        w.lim_=limits;
+        if(!w.write(n,0))return {};
+        return std::move(w.out_);
     }
 };
 } // namespace mssv
