@@ -28,8 +28,8 @@ public:
         Schedule::Kind kind;
         E error=E::invalid;
         long status=0;
-        NativeWebResponse manifest;
-        Fetcher::Prepared segment;
+        NativeWebResponse manifest{};
+        Fetcher::Prepared segment{};
     };
     explicit NativeLiveHlsWorkers(WorkerWake wake=nullptr,void* context=nullptr)
         :pool_(wake,context){}
