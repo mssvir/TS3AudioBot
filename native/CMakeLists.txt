@@ -431,6 +431,20 @@ if(MSSV_BUILD_NATIVE_PLAYBACK_CLIENT)
     target_link_libraries(mssv_native_playback_client PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
     list(APPEND MSSV_TEST_TARGETS mssv_native_playback_client)
     add_test(NAME mssv_native_playback_client_usage COMMAND mssv_native_playback_client --help)
+    # Independent login and voice-reception diagnostics use the native transport.
+    add_executable(mssv_native_session_probe src/native_session_probe.cpp)
+    target_link_libraries(mssv_native_session_probe PRIVATE mssv_ts_crypto Threads::Threads)
+    list(APPEND MSSV_TEST_TARGETS mssv_native_session_probe)
+    add_test(NAME mssv_native_session_probe_usage COMMAND mssv_native_session_probe --help)
+    add_executable(mssv_native_voice_receiver src/native_session_probe.cpp)
+    target_compile_definitions(mssv_native_voice_receiver PRIVATE MSSV_NATIVE_VOICE_RECEIVER)
+    target_link_libraries(mssv_native_voice_receiver PRIVATE mssv_ts_crypto mssv_process_session Threads::Threads)
+    list(APPEND MSSV_TEST_TARGETS mssv_native_voice_receiver)
+    add_test(NAME mssv_native_voice_receiver_usage COMMAND mssv_native_voice_receiver --help)
+    add_executable(mssv_native_voice_receiver_tests tests/native_voice_receiver_tests.cpp)
+    target_link_libraries(mssv_native_voice_receiver_tests PRIVATE mssv_ts_crypto mssv_process_session)
+    list(APPEND MSSV_TEST_TARGETS mssv_native_voice_receiver_tests)
+    add_test(NAME mssv_native_voice_receiver_tests COMMAND mssv_native_voice_receiver_tests)
     add_executable(mssv_native_local_server_key src/native_local_server_key.cpp)
     target_link_libraries(mssv_native_local_server_key PRIVATE mssv_ts_crypto Threads::Threads)
     list(APPEND MSSV_TEST_TARGETS mssv_native_local_server_key)
@@ -735,6 +749,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         NAME mssv_linux_process_backend_integration_tests
         COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture>
     )
+    add_test(NAME mssv_linux_process_backend_redaction_tests
+        COMMAND mssv_linux_process_backend_integration_tests $<TARGET_FILE:mssv_process_tree_fixture> --redaction-only)
+    set_tests_properties(mssv_linux_process_backend_redaction_tests PROPERTIES TIMEOUT 20)
 
     if(MSSV_FFMPEG_EXECUTABLE)
         add_test(
