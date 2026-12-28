@@ -4,7 +4,8 @@
     <AssemblyName>TS3AudioBot</AssemblyName>
     <OutputType>Exe</OutputType>
     <LangVersion>8.0</LangVersion>
-    <TargetFramework>net6.0</TargetFramework>
+    <TargetFramework Condition="'$(MssvValidationRuntime10)' != 'true'">net6.0</TargetFramework>
+    <TargetFramework Condition="'$(MssvValidationRuntime10)' == 'true'">net10.0</TargetFramework>
     <TargetLatestRuntimePatch>true</TargetLatestRuntimePatch>
     <RollForward>Major</RollForward>
     <Nullable>enable</Nullable>
@@ -35,20 +36,29 @@
     <PackageReference Include="CommandLineParser" Version="2.8.0" />
     <PackageReference Include="NLog" Version="4.7.3" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <!-- Preserve the exact 277 patched RID-specific transitive URI dependency. -->
+    <PackageReference Include="System.Private.Uri" Version="4.3.2" />
     <PackageReference Include="LiteDB" Version="5.0.17" />
-    <PackageReference Include="Microsoft.AspNetCore.Cors" Version="2.2.0" />
-    <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.2.0" />
-    <PackageReference Include="Microsoft.AspNetCore.StaticFiles" Version="2.2.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Cors" Version="2.3.15" />
+    <PackageReference Include="Microsoft.AspNetCore.Server.Kestrel" Version="2.3.15" />
+    <PackageReference Include="Microsoft.AspNetCore.StaticFiles" Version="2.3.15" />
+    <!-- Resolve the patched WebUtilities package rather than the older transitive minimum. -->
+    <PackageReference Include="Microsoft.AspNetCore.WebUtilities" Version="2.3.15" />
+    <!-- Keep the compatibility target while excluding the audited vulnerable 4.5.0 dependency. -->
+    <PackageReference Include="System.Text.Encodings.Web" Version="8.0.0" />
+    <!-- CVE-2024-38095: enforce the patched .NET 6-compatible ASN.1 dependency. -->
+    <PackageReference Include="System.Formats.Asn1" Version="6.0.1" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="3.7.0">
       <ExcludeAssets>analyzers</ExcludeAssets>
     </PackageReference>
     <PackageReference Include="Nett" Version="0.15.0" />
     <PackageReference Include="PlaylistsNET" Version="1.1.2" />
-    <PackageReference Include="SixLabors.ImageSharp" Version="3.1.6" />
+    <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="15.1.2" />
     <PackageReference Include="System.Data.SQLite.Core" Version="1.0.117" />
     <TrimmerRootAssembly Include="System.Text.Json" />
   </ItemGroup>
   <ItemGroup>
+    <None Update="ImagePolicy\policy.xml" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <EmbeddedResource Include="Resources\DefaultRights.toml" />
     <EmbeddedResource Include="Media\SleepingKitty.png" />
     <EmbeddedResource Include="Resources\NLog.config">
@@ -87,12 +97,17 @@
     </EmbeddedResource>
   </ItemGroup>
 
-  <Target Name="GenerateBuildVersion" BeforeTargets="BeforeCompile">
+  <Target Name="GenerateBuildVersion" BeforeTargets="BeforeCompile" Condition="'$(MssvValidationBuild)' != 'true'">
     <ItemGroup>
       <VersionBuildScript Include="build.csx" />
       <VersionBuildOutputFile Include="$(IntermediateOutputPath)Version.g.cs" />
     </ItemGroup>
-    <Exec Command="dotnet script @(VersionBuildScript) -- @(VersionBuildOutputFile) $(Configuration)" />
+    <Exec Condition="'$(MssvPinnedReleaseBuild)' != 'true'" Command="dotnet script @(VersionBuildScript) -- @(VersionBuildOutputFile) $(Configuration)" />
+    <!-- Separate ordinary release path; never relabel a validation build. -->
+    <Exec Condition="'$(MssvPinnedReleaseBuild)' == 'true'"
+          WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="MSSV_RELEASE_CONFIGURATION=$(Configuration)"
+          Command="python3 -B ../validation/generate_release_version.py --root .. --output &quot;@(VersionBuildOutputFile)&quot;" />
     <ItemGroup>
       <FileWrites Include="@(VersionBuildOutputFile)" />
       <Compile Include="@(VersionBuildOutputFile)">
@@ -101,4 +116,26 @@
     </ItemGroup>
   </Target>
   
+  <!-- Explicit source-only validation. No build-number increment, tool download
+       or generated release identity. The default release build is unchanged. -->
+  <ItemGroup Condition="'$(MssvValidationBuild)' == 'true'">
+    <Compile Include="..\validation\ValidationBuildData.cs" Link="ValidationBuildData.cs" />
+  </ItemGroup>
+  <Target Name="RejectMixedReleaseIdentity" BeforeTargets="BeforeCompile;Publish"
+          Condition="'$(MssvValidationBuild)' == 'true' and '$(MssvPinnedReleaseBuild)' == 'true'">
+    <Error Text="A validation build cannot also request an ordinary release identity." />
+  </Target>
+  <Target Name="RejectValidationPublish" BeforeTargets="Publish" Condition="'$(MssvValidationBuild)' == 'true'">
+    <Error Text="A source-validation build is not a publishable release." />
+  </Target>
+  <!-- Experimental exact supported-runtime qualification only. No ordinary
+       release or package may silently inherit this target. -->
+  <Target Name="RejectExperimentalRuntimeRelease" BeforeTargets="PrepareForBuild;Publish;Pack"
+          Condition="'$(MssvValidationRuntime10)' == 'true' And '$(MssvValidationBuild)' != 'true'">
+    <Error Text="Runtime 10 candidate is permitted only for validation builds." />
+  </Target>
+  <Target Name="RejectExperimentalRuntimePackage" BeforeTargets="Publish;Pack"
+          Condition="'$(MssvValidationRuntime10)' == 'true'">
+    <Error Text="Runtime 10 candidate cannot be published or packed." />
+  </Target>
 </Project>

@@ -12,6 +12,7 @@ using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Net;
 using System.Threading.Tasks;
 using TSLib.Audio;
 using TSLib.Commands;
@@ -31,7 +32,8 @@ namespace TSLib.Full
 		private readonly bool isOwnScheduler;
 
 		private uint returnCode;
-		private ConnectionContext? context;
+		private volatile ConnectionContext? context;
+		private ulong connectionEpoch;
 
 		public override ClientType ClientType => ClientType.Full;
 		/// <summary>The client id given to this connection by the server.</summary>
@@ -64,7 +66,7 @@ namespace TSLib.Full
 		/// </item>
 		/// </list>
 		/// </summary>
-		private TsClientStatus status;
+		private volatile TsClientStatus status;
 		public override bool Connected => status == TsClientStatus.Connected;
 		public override bool Connecting => status == TsClientStatus.Connecting;
 		protected override Deserializer Deserializer => msgProc.Deserializer;
@@ -107,14 +109,20 @@ namespace TSLib.Full
 			Book.Reset();
 			returnCode = 0;
 
-			var ctx = new ConnectionContext(conDataFull);
+			var ctx = new ConnectionContext(conDataFull, checked(++connectionEpoch), remoteAddress);
 			context = ctx;
 
 			ctx.PacketHandler.PacketEvent = (ref Packet<S2C> packet) =>
 			{
-				if (status == TsClientStatus.Disconnected)
+				if (ctx != context || status == TsClientStatus.Disconnected)
 					return;
 				PacketEvent(ctx, ref packet);
+			};
+			ctx.PacketHandler.VoicePacketEvent = (IPEndPoint peer, bool authenticated, ref Packet<S2C> packet) =>
+			{
+				if (ctx != context || status != TsClientStatus.Connected) return;
+				ctx.VoiceBinding.Receive(peer, authenticated, packet.PacketType == PacketType.VoiceWhisper,
+					packet.GenerationId, packet.PacketId, packet.Data, MonotonicMs());
 			};
 			ctx.PacketHandler.StopEvent = (closeReason) =>
 			{
@@ -146,6 +154,7 @@ namespace TSLib.Full
 			if (ctx is null)
 				return;
 
+			ctx.VoiceBinding.Close();
 			// TODO: Consider if it is better when in connecting state to wait for connect completion then disconnect
 			if (status == TsClientStatus.Connected)
 			{
@@ -164,7 +173,10 @@ namespace TSLib.Full
 			scheduler.VerifyOwnThread();
 
 			if (ctx != context)
+			{
 				Log.Debug("Stray disconnect from old packethandler");
+				return;
+			}
 
 			Log.Debug("ChangeState {0} -> {1} (error:{2})", status, setStatus, error?.ErrorFormat() ?? "none");
 
@@ -186,11 +198,11 @@ namespace TSLib.Full
 			case (TsClientStatus.Connecting, TsClientStatus.Disconnected):
 			case (TsClientStatus.Connected, TsClientStatus.Disconnected):
 			case (TsClientStatus.Disconnecting, TsClientStatus.Disconnected):
+				var statusBefore = status;
 				status = TsClientStatus.Disconnected;
+				ctx.VoiceBinding.Close();
 				ctx.PacketHandler.Stop();
 				msgProc.DropQueue();
-
-				var statusBefore = status;
 				context = null;
 				if (statusBefore == TsClientStatus.Connecting)
 					ctx.ConnectEvent.SetResult(error ?? CommandError.ConnectionClosed); // TODO: Set exception maybe ?
@@ -220,7 +232,10 @@ namespace TSLib.Full
 				_ = scheduler.Invoke(() =>
 				{
 					if (ctx != context)
+					{
 						Log.Debug("Stray packet from old packethandler");
+						return;
+					}
 
 					var result = msgProc.PushMessage(data);
 					if (result != null)
@@ -342,6 +357,7 @@ namespace TSLib.Full
 				ctx.ExitReason = clientLeftView.Reason;
 				ChangeState(ctx, TsClientStatus.Disconnected);
 			}
+			else ctx.VoiceBinding.SenderLeft(clientLeftView.ClientId.Value);
 		}
 
 		async partial void ProcessEachChannelListFinished(ChannelListFinished _)
@@ -469,9 +485,26 @@ namespace TSLib.Full
 		/// <summary>Release all resources. Does not wait for a normal disconnect. Await Disconnect for this instead.</summary>
 		public override void Dispose()
 		{
-			context?.PacketHandler.Stop();
+			var ctx = context;
+			ctx?.VoiceBinding.Close();
+			ctx?.PacketHandler.Stop();
 			if (isOwnScheduler && scheduler is IDisposable disp)
 				disp.Dispose();
+		}
+
+		private static ulong MonotonicMs() => unchecked((ulong)Environment.TickCount64);
+
+		// Only explicit trusted app code on the owning scheduler can attach.
+		// Legacy OutStream remains unchanged, and no default consumer exists.
+		internal bool TryAttachVoiceConsumer(IConnectionVoiceConsumer consumer, out ulong epoch)
+		{
+			scheduler.VerifyOwnThread();
+			epoch = 0;
+			var ctx = context;
+			if (ctx == null || status != TsClientStatus.Connected || !ctx.TsCrypt.CryptoInitComplete) return false;
+			if (!ctx.VoiceBinding.TryAttach(consumer, MonotonicMs())) return false;
+			epoch = ctx.VoiceEpoch;
+			return true;
 		}
 
 		#region Audio
@@ -774,12 +807,16 @@ namespace TSLib.Full
 		public TsCrypt TsCrypt { get; }
 		public PacketHandler<S2C, C2S> PacketHandler { get; set; }
 		public ConnectionDataFull ConnectionDataFull { get; set; }
+		internal ulong VoiceEpoch { get; }
+		internal ConnectionVoiceBinding VoiceBinding { get; }
 
 		public TaskCompletionSource<E<CommandError>> ConnectEvent { get; }
 		public TaskCompletionSource<object?> DisconnectEvent { get; }
 
-		public ConnectionContext(ConnectionDataFull connectionDataFull)
+		public ConnectionContext(ConnectionDataFull connectionDataFull, ulong voiceEpoch, IPEndPoint peer)
 		{
+			VoiceEpoch = voiceEpoch;
+			VoiceBinding = new ConnectionVoiceBinding(voiceEpoch, peer);
 			// Note: TCS.SetResult can continue to run the code of the 'await TSC.Task'
 			// somewhere else synchronously.
 			// While the TsFullClient class is designed to be resistend to problems regarding

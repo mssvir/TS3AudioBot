@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Library</OutputType>
-    <TargetFrameworks>net6.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(MssvValidationRuntime10)' != 'true'">net6.0</TargetFrameworks>
+    <TargetFrameworks Condition="'$(MssvValidationRuntime10)' == 'true'">net10.0</TargetFrameworks>
     <LangVersion>8.0</LangVersion>
     <Nullable>disable</Nullable>
     <PlatformTarget>AnyCPU</PlatformTarget>
@@ -11,9 +12,26 @@
     <PackageReference Include="NUnit" Version="3.12.0" />
     <PackageReference Include="NUnit3TestAdapter" Version="3.17.0" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="16.7.0" />
+    <!-- CVE-2019-0820: exclude the vulnerable transitive Regex 4.3.0 in the test graph. -->
+    <PackageReference Include="System.Text.RegularExpressions" Version="4.3.1" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TS3AudioBot\TS3AudioBot.csproj" />
     <ProjectReference Include="..\TSLib\TSLib.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="..\conformance\process_supervision_v1.tsv"
+          Link="conformance\process_supervision_v1.tsv"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- Experimental exact supported-runtime qualification only. No ordinary
+       release or package may silently inherit this target. -->
+  <Target Name="RejectExperimentalRuntimeRelease" BeforeTargets="PrepareForBuild;Publish;Pack"
+          Condition="'$(MssvValidationRuntime10)' == 'true' And '$(MssvValidationBuild)' != 'true'">
+    <Error Text="Runtime 10 candidate is permitted only for validation builds." />
+  </Target>
+  <Target Name="RejectExperimentalRuntimePackage" BeforeTargets="Publish;Pack"
+          Condition="'$(MssvValidationRuntime10)' == 'true'">
+    <Error Text="Runtime 10 candidate cannot be published or packed." />
+  </Target>
 </Project>

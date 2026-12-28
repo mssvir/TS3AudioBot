@@ -13,6 +13,12 @@ using TSLib.Audio.Opus;
 
 namespace TSLib.Audio
 {
+	/// <summary>Owned, serially used decoder producing 48 kHz stereo LE16 PCM.</summary>
+	public interface IOpusPcmDecoder : IDisposable
+	{
+		int Decode(ReadOnlySpan<byte> packet, Span<byte> stereoPcm);
+	}
+
 	public class DecoderPipe : IAudioPipe, IDisposable, ISampleInfo
 	{
 		public bool Active => OutStream?.Active ?? false;
@@ -29,14 +35,30 @@ namespace TSLib.Audio
 
 		private readonly Dictionary<ClientId, (OpusDecoder, Codec)> decoders = new Dictionary<ClientId, (OpusDecoder, Codec)>();
 		private readonly byte[] decodedBuffer;
+		private readonly Func<Codec, IOpusPcmDecoder>? nativeFactory;
+		private readonly Dictionary<ClientId, (IOpusPcmDecoder Decoder, Codec Codec)> nativeDecoders
+			= new Dictionary<ClientId, (IOpusPcmDecoder, Codec)>();
+		private bool nativeDisposed;
 
 		public DecoderPipe()
 		{
 			decodedBuffer = new byte[4096 * 2];
 		}
 
+		/// <summary>Opt-in decoder factory; the pipe owns each returned decoder.
+		/// Write and Dispose must be serialized, as with the managed pipe.</summary>
+		public DecoderPipe(Func<Codec, IOpusPcmDecoder> factory) : this()
+		{
+			nativeFactory = factory ?? throw new ArgumentNullException(nameof(factory));
+		}
+
 		public void Write(Span<byte> data, Meta? meta)
 		{
+			if (nativeFactory != null)
+			{
+				WriteNative(data, meta);
+				return;
+			}
 			if (OutStream is null || meta?.Codec is null)
 				return;
 
@@ -67,6 +89,44 @@ namespace TSLib.Audio
 			}
 		}
 
+		private void WriteNative(Span<byte> data, Meta? meta)
+		{
+			if (nativeDisposed) throw new ObjectDisposedException(nameof(DecoderPipe));
+			if (OutStream is null || meta?.Codec is null) return;
+			var codec = meta.Codec.Value;
+			if (codec != Codec.OpusVoice && codec != Codec.OpusMusic) return;
+			var sender = meta.In.Sender;
+			if (!nativeDecoders.TryGetValue(sender, out var entry) || entry.Codec != codec)
+			{
+				if (entry.Decoder != null)
+				{
+					nativeDecoders.Remove(sender);
+					entry.Decoder.Dispose();
+				}
+				var decoder = nativeFactory!(codec) ?? throw new InvalidOperationException("Decoder factory returned null");
+				try { nativeDecoders.Add(sender, (decoder, codec)); }
+				catch { decoder.Dispose(); throw; }
+				entry = (decoder, codec);
+			}
+			int length;
+			try
+			{
+				length = entry.Decoder.Decode(data, decodedBuffer);
+				if (length < 0 || length > decodedBuffer.Length || length % 4 != 0 ||
+					(!data.IsEmpty && length == 0) || (data.IsEmpty && length != 0))
+					throw new InvalidOperationException("Invalid native decoder PCM result");
+			}
+			catch
+			{
+				// The native codec may be poisoned. Never reuse that state or
+				// retry the same packet after an unknown amount of codec progress.
+				nativeDecoders.Remove(sender);
+				entry.Decoder.Dispose();
+				throw;
+			}
+			OutStream?.Write(decodedBuffer.AsSpan(0, length), meta);
+		}
+
 		private OpusDecoder GetDecoder(ClientId sender, Codec codec)
 		{
 			if (decoders.TryGetValue(sender, out var decoder))
@@ -94,6 +154,14 @@ namespace TSLib.Audio
 
 		public void Dispose()
 		{
+			if (nativeFactory != null)
+			{
+				if (nativeDisposed) return;
+				nativeDisposed = true;
+				foreach (var entry in nativeDecoders.Values) entry.Decoder.Dispose();
+				nativeDecoders.Clear();
+				return;
+			}
 			foreach (var (decoder, _) in decoders.Values)
 			{
 				decoder.Dispose();
