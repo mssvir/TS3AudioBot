@@ -47,7 +47,7 @@ void serialization()
     ek.proof_size=ek.proof.size();ek.proof.fill(0xff);
     expect(build_clientek_command(ek,out).has_value(),"maximum escaped proof");
 }
-void exercise()
+void exercise([[maybe_unused]] bool offline)
 {
     const auto scalar=hex<32>("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e5f");
     const auto point=hex<32>("1ac105ea144728da5ebea01e5ee75d70584f1f3cd448b1ec7c2bddda3fbd1f0e");
@@ -135,6 +135,22 @@ void exercise()
     expect(prepare_modern_session(client,client_identity,pin,presented,license,
         server_proof,license_epoch+1,alpha,beta,handoff,ek)&&
         !client.ready()&&handoff.mode()==ClientHandshakeMode::modern,"modern handoff prepared");
+    // The pre-activation proof must be an encrypted ACK under this exact key.
+    std::array<std::uint8_t,64> ack_wire{};
+    const std::array<std::uint8_t,2> correct_ack{0,1}, wrong_ack{0,2};
+    const Header ack_header{7,0,Type::ack,0};
+    const auto verify_ack=[&](const CryptoMaterial& key,auto payload, std::uint16_t id){
+        auto h=ack_header;h.packet_id=id;
+        const auto n=seal_encrypted_packet(key,Direction::server_to_client,h,{id,0},payload,ack_wire);
+        return n&&handoff.verifies_clientek_ack(std::span{ack_wire}.first(*n));
+    };
+    expect(verify_ack(reference,correct_ack,7)&&handoff.ready(),"session encrypted clientek ACK");
+    expect(!verify_ack(reference,wrong_ack,8),"wrong ACK target");
+    auto different=expected;different[0]^=1;CryptoMaterial other_key;
+    expect(other_key.initialize(alpha,beta,different)&&!verify_ack(other_key,correct_ack,9),"wrong session key");
+    const auto public_ack=seal_bootstrap_packet(Direction::server_to_client,ack_header,correct_ack,ack_wire);
+    expect(public_ack&&!handoff.verifies_clientek_ack(std::span{ack_wire}.first(*public_ack))&&handoff.ready(),
+        "public ACK cannot activate pending material");
     CryptoMaterial handed;
     expect(handoff.consume([&](ClientHandshakeMode mode,auto a,auto b,auto secret_bytes)
         noexcept -> std::optional<std::uint64_t>{
@@ -145,6 +161,7 @@ void exercise()
         handed.derive(Direction::server_to_client,Type::command,{1,0},actual)&&
         actual.key==wanted.key&&actual.nonce==wanted.nonce,"handoff material matches reference");
 #ifdef __linux__
+    if(!offline){
     // Exercise the same signed fixture through an actual connected UDP
     // transport. The proof and key material cannot be staged separately.
     struct Fd {int fd;~Fd(){if(fd>=0)(void)::close(fd);}};
@@ -204,6 +221,7 @@ void exercise()
     proof[0]^=1;
     expect(!stage(2,0,100)&&!client.ready()&&driver.fd()<0,"bad proof closes attempt without downgrade");
     proof[0]^=1;
+    }
 #endif
     expect(client.import_clamped(scalar),"new expired attempt");
     pending.reset();
@@ -218,5 +236,5 @@ void exercise()
     expect(!prepare(license_epoch+1,beta)&&!pending.ready(),"consumed key cannot retry");
 }
 }
-int main(){try{serialization();exercise();std::cout<<"mssv modern key tests: ok\n";return 0;}
+int main(int argc,char** argv){const bool offline=argc==2&&std::string_view(argv[1])=="--offline";if(argc!=1&&!offline)return 2;try{serialization();exercise(offline);std::cout<<"mssv modern key tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
