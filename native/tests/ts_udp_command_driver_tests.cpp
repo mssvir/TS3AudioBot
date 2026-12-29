@@ -933,6 +933,8 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             auto& owner=*owners[i];
             if(owner.token())continue;
             const auto now=Clock::now();
+            const auto plan=set.snapshot(handles[i],now);
+            if(!plan||plan->phase!=ReconnectPhase::connected||!plan->transport||owner.media_cleanup_pending())continue;
             if(!owner.media_requested()){
                 if(!owner.media_can_start(now))continue;
                 expect(request_media(i,now)==Owner::Start::pending&&!owner.token(),
