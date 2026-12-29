@@ -918,7 +918,8 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
                 observed_lease=true;
             }
         }
-        expect(bots.drive_transport(round,prepare_retry,&retry_fixture),"shared daemon owner drives the round");
+        expect(bots.drive_transport(round,prepare_retry,&retry_fixture)&&bots.run_audio(Clock::now()),
+            "shared daemon owner applies transport decisions before the audio tick");
         if(retry_fixture.launched&&!retried){
             const auto fresh=set.snapshot(*ha,Clock::now());
             const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
@@ -978,7 +979,8 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     const auto revocation_deadline=Clock::now()+1s;
     while(first.token()&&Clock::now()<revocation_deadline){
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
-        expect(bots.drive_transport(round),"shared daemon owner applies incoming channel revocation");
+        expect(bots.drive_transport(round)&&bots.run_audio(Clock::now()),
+            "shared daemon owner applies incoming channel revocation before the audio tick");
     }
     expect(!first.token()&&!first.guard().permits(2)&&!set.snapshot(*ha,Clock::now())&&
         bots.disconnect(*a,Clock::now())==Stop::busy&&second.token(),
@@ -986,7 +988,8 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     const auto cleanup_deadline=Clock::now()+2s;
     while(!set.snapshot(*ha,Clock::now())&&Clock::now()<cleanup_deadline){
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
-        expect(bots.drive_transport(round),"owner keeps polling during detached decoder cleanup");
+        expect(bots.drive_transport(round)&&bots.run_audio(Clock::now()),
+            "owner keeps polling during detached decoder cleanup");
     }
     const auto revoked=set.snapshot(*ha,Clock::now());
     expect(revoked&&revoked->phase==ReconnectPhase::stopped&&!revoked->transport&&
