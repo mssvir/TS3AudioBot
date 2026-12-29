@@ -8,6 +8,7 @@
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 using namespace mssv;
@@ -213,7 +214,18 @@ int main(){
     assert(diagnostic_result(ytdl_sandbox_failed,"WARNING: sign in\nERROR: unknown fixture secret=synthetic\n")==ytdl_sandbox_failed);
     assert(diagnostic_result(0,"ERROR: sign in\n")==0);
     if(getuid()==0)return 77; // qualification must use an authorized non-root runner
-    Plan plan;plan.program="/usr/bin/true";plan.reads={"/dev/null","/usr/lib"};auto rules=runtime_rules(plan);assert(rules);
+    Plan plan;
+    plan.program="/usr/bin/true";
+    plan.reads={"/dev/null","/usr/lib"};
+    struct stat program_status{};
+    assert(lstat(plan.program.c_str(),&program_status)==0);
+    if(S_ISLNK(program_status.st_mode)){
+        // Some coreutils packages install true as a symlink. Verify that
+        // admission rejects it, then use a regular ELF for the sandbox test.
+        assert(!runtime_rules(plan));
+        plan.program="/usr/bin/dash";
+    }
+    auto rules=runtime_rules(plan);assert(rules);
     const auto outer=fork();assert(outer>=0);
     if(!outer){
         if(!isolate_namespaces())_exit(77); // kernel configuration does not permit rootless namespaces
