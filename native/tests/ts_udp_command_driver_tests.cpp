@@ -840,18 +840,20 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     };
     expect(bots.connect(*a,Clock::now(),launch(0))&&bots.connect(*b,Clock::now(),launch(1))&&
         !bots.connect(*a,Clock::now(),launch(0)),"shared guarded owners connect once");
-    expect(first.start_media(Clock::now(),ffmpeg,nullptr,0)==Owner::Start::not_ready&&
-        mssv_session_active_count()==0,"owner refuses premature decoder spawn");
-    const auto nanos=[](Clock::time_point now){return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());};
-    const auto start_media=[&](std::size_t i){
-        const char* args[]={"-hide_banner","-nostdin","-loglevel","error","-cpucount","1",
+    const std::array<BotRegistration,2> registrations{*a,*b};
+    const auto decoder_args=[](std::size_t i)->audio::FfmpegArgs {
+        return {"-hide_banner","-nostdin","-loglevel","error","-cpucount","1",
             "-filter_threads","1","-threads","1","-f","lavfi","-i",
             i==0?"sine=frequency=440:sample_rate=48000:duration=0.4":"sine=frequency=660:sample_rate=48000:duration=2",
             "-ac","2","-ar","48000","-threads","1","-acodec","pcm_s16le","-f","s16le","pipe:1"};
-        expect(owners[i]->start_media(Clock::now(),ffmpeg,args,static_cast<std::uint32_t>(std::size(args)))==
-            Owner::Start::started&&owners[i]->token().has_value(),"shared guarded owner starts and attaches media");
     };
+    const auto request_media=[&](std::size_t i,Clock::time_point now){
+        return bots.start_media(registrations[i],now,now+5s,ffmpeg,decoder_args(i));
+    };
+    expect(request_media(0,Clock::now())==Owner::Start::not_ready&&
+        !first.media_requested()&&mssv_session_active_count()==0,"owner refuses premature decoder spawn");
+    const auto nanos=[](Clock::time_point now){return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count());};
     const auto deadline=Clock::now()+12s;
     std::optional<PlaybackProbe::Context> stale_context;
     std::optional<R::Token> stale_token;
@@ -916,7 +918,7 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
                 observed_lease=true;
             }
         }
-        expect(bots.drive(round,prepare_retry,&retry_fixture),"shared daemon owner drives the round");
+        expect(bots.drive_transport(round,prepare_retry,&retry_fixture),"shared daemon owner drives the round");
         if(retry_fixture.launched&&!retried){
             const auto fresh=set.snapshot(*ha,Clock::now());
             const CommandSessionMessage confirmation{SessionGateOutput::confirmed,0,{}};
@@ -928,11 +930,19 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
             retried=true;
         }
         for(std::size_t i=0;i<2;++i){
-            const auto p=set.snapshot(handles[i],Clock::now());
-            if(!p||p->phase!=ReconnectPhase::connected||!p->transport)continue;
-            if(p->transport->normal_command||p->transport->low_command)continue;
-            if(!owners[i]->token()&&owners[i]->guard().permits(p->epoch)&&!p->transport->write_interest)
-                start_media(i);
+            auto& owner=*owners[i];
+            if(owner.token())continue;
+            const auto now=Clock::now();
+            if(!owner.media_requested()){
+                if(!owner.media_can_start(now))continue;
+                expect(request_media(i,now)==Owner::Start::pending&&!owner.token(),
+                    "shared guarded owner queues decoder startup");
+                continue;
+            }
+            const auto publication=owner.publish_media(now);
+            expect(publication==Owner::Start::pending||
+                (publication==Owner::Start::started&&owner.token()),
+                "shared guarded owner publishes media after worker completion");
         }
         bool complete=retried;
         for(std::size_t i=0;i<2;++i){
@@ -966,7 +976,7 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     const auto revocation_deadline=Clock::now()+1s;
     while(first.token()&&Clock::now()<revocation_deadline){
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
-        expect(bots.drive(round),"shared daemon owner applies incoming channel revocation");
+        expect(bots.drive_transport(round),"shared daemon owner applies incoming channel revocation");
     }
     expect(!first.token()&&!first.guard().permits(2)&&!set.snapshot(*ha,Clock::now())&&
         bots.disconnect(*a,Clock::now())==Stop::busy&&second.token(),
@@ -974,7 +984,7 @@ void shared_authenticated_media_reconnect(const char* ffmpeg)
     const auto cleanup_deadline=Clock::now()+2s;
     while(!set.snapshot(*ha,Clock::now())&&Clock::now()<cleanup_deadline){
         const auto round=runtime.run_once(queue,reactor,nanos(Clock::now()),10,1024,raw,scratch);
-        expect(bots.drive(round),"owner keeps polling during detached decoder cleanup");
+        expect(bots.drive_transport(round),"owner keeps polling during detached decoder cleanup");
     }
     const auto revoked=set.snapshot(*ha,Clock::now());
     expect(revoked&&revoked->phase==ReconnectPhase::stopped&&!revoked->transport&&
