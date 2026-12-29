@@ -3,10 +3,10 @@
     <TargetFramework>net6.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\TS3AudioBot\TS3AudioBot.csproj" />
-    <ProjectReference Include="..\..\TSLib\TSLib.csproj" />
+    <ProjectReference Include="..\..\..\TS3AudioBot\TS3AudioBot.csproj" />
+    <ProjectReference Include="..\..\..\TSLib\TSLib.csproj" />
   </ItemGroup>
-  <Target Name="CustomAfterBuild" AfterTargets="Build">
+  <Target Name="CustomAfterBuild" AfterTargets="Build" Condition="'$(SolutionDir)' != '' and '$(SolutionDir)' != '*Undefined*'">
     <Message Text="After party stardet" Importance="high" />
     <ItemGroup>
       <PluginFiles Include="$(TargetDir)$(TargetName).dll" />
