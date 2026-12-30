@@ -40,6 +40,47 @@ void voice_staging()
     expect(sender.mark_sent()&&sender.stage(Type::command,0x20,7,audio)&&
         sender.pending()->sequence.id==2,"command lane unchanged");
 }
+// Track retirement must never reuse a reserved sequence or discard control traffic.
+void discard_voice_staging()
+{
+    SessionSender sender;
+    const std::array<std::uint8_t,10> alpha{},beta{};
+    const std::array<std::uint8_t,20> shared{};
+    const std::array<std::uint8_t,2> audio{0xaa,0xbb};
+    const std::array<std::uint16_t,1> clients{42};
+    const auto dir=Direction::client_to_server;
+    expect(!sender.discard_staged_voice(),"inactive discard rejected");
+    expect(sender.initialize(dir,SendStart::modern_client,alpha,beta,shared),"discard init");
+    expect(!sender.discard_staged_voice(),"empty discard rejected");
+    expect(sender.stage_voice(7,VoiceCodec::opus_music,audio),"old track staged");
+    expect(sender.pending()&&sender.pending()->sequence.id==0,"old voice sequence");
+    expect(sender.discard_staged_voice()&&!sender.pending()&&!sender.discard_staged_voice(),
+        "discard exactly once");
+    expect(sender.stage_voice(7,VoiceCodec::opus_music,audio)&&
+        sender.pending()->sequence.id==1&&sender.mark_sent(),"discarded voice sequence not reused");
+    expect(sender.stage_whisper(7,VoiceCodec::opus_voice,{},clients,audio)&&
+        sender.pending()->sequence.id==0&&sender.discard_staged_voice(),"discard whisper");
+    expect(sender.stage_group_whisper(7,VoiceCodec::opus_music,WhisperGroupType::all_clients,
+        WhisperGroupTarget::all_channels,0,audio)&&sender.pending()->sequence.id==1&&
+        sender.discard_staged_voice(),"group whisper shares monotonic sequence");
+    expect(sender.stage_whisper(7,VoiceCodec::opus_voice,{},clients,audio)&&
+        sender.pending()->sequence.id==2&&sender.mark_sent(),"discarded whisper sequence not reused");
+    expect(sender.stage(Type::command,0,7,audio),"command staged");
+    const auto command=sender.pending();
+    expect(command.has_value(),"command pending");
+    std::array<std::uint8_t,64> bytes{};
+    const auto length=command->wire.size();
+    expect(length<=bytes.size(),"command fixture capacity");
+    std::copy(command->wire.begin(),command->wire.end(),bytes.begin());
+    expect(!sender.discard_staged_voice(),"voice discard rejects command");
+    const auto retained=sender.pending();
+    expect(retained&&retained->header.type==Type::command&&
+        retained->sequence.id==command->sequence.id&&retained->sequence.generation==command->sequence.generation&&
+        retained->wire.size()==length&&std::equal(retained->wire.begin(),retained->wire.end(),bytes.begin())&&
+        sender.mark_sent(),"pending command bytes and sequence preserved");
+    expect(sender.stage_ping(7)&&!sender.discard_staged_voice()&&
+        sender.pending()->header.type==Type::ping&&sender.mark_sent(),"pending ping preserved");
+}
 void control_staging()
 {
     SessionSender sender;CryptoMaterial receiver;
@@ -107,5 +148,5 @@ void exercise()
     sender.reset();expect(!sender.ready()&&!sender.pending(),"teardown");
 }
 }
-int main(){try{voice_staging();control_staging();exercise();std::cout<<"mssv session send tests: ok\n";return 0;}
+int main(){try{voice_staging();discard_voice_staging();control_staging();exercise();std::cout<<"mssv session send tests: ok\n";return 0;}
 catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
