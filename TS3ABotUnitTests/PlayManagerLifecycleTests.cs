@@ -267,13 +267,17 @@ namespace TS3ABotUnitTests
 			}, resolver);
 		}
 
-		[TestCase(false)]
-		[TestCase(true)]
-		public Task DelayedBeforeHookCannotRestartAfterStopOrNewPlay(bool replace) =>
+		[TestCase(false, false)]
+		[TestCase(false, true)]
+		[TestCase(true, false)]
+		[TestCase(true, true)]
+		public Task DelayedBeforeHookCannotRestartAfterStopOrNewPlay(bool replace, bool hookThrows) =>
 			WithFixture(async (f, token) =>
 			{
 				var entered = Signal();
 				var release = Signal();
+				var artifact = new CountingArtifact();
+				var old = PlayResource.FromOwnedArtifact("old", new AudioResource("old", "old", "fixture"), artifact);
 				await f.Scheduler.Invoke(() =>
 				{
 					f.Manager.BeforeResourceStarted += async (_, e) =>
@@ -281,17 +285,19 @@ namespace TS3ABotUnitTests
 						if (e.ResourceData.ResourceId != "old") return;
 						entered.TrySetResult(true);
 						await release.Task.WaitAsync(token);
-						throw Error.LocalStr("superseded synthetic hook");
+						if (hookThrows) throw Error.LocalStr("superseded synthetic hook");
 					};
 				}).WaitAsync(token);
-				var pending = f.Scheduler.InvokeAsync(() => f.Play("old"));
+				var pending = f.Scheduler.InvokeAsync(() => f.Manager.Play(InvokerData.Anonymous, old));
 				try
 				{
 					await entered.Task.WaitAsync(token);
+					Assert.AreEqual(0, artifact.Releases);
 					if (replace) await f.Scheduler.InvokeAsync(() => f.Play("fresh")).WaitAsync(token);
 					else await f.Scheduler.InvokeAsync(() => f.Manager.Stop()).WaitAsync(token);
 				}
 				finally { release.TrySetResult(true); await pending.WaitAsync(token); }
+				Assert.AreEqual(1, artifact.Releases);
 				await f.Scheduler.Invoke(() =>
 				{
 					if (replace) f.AssertPlaying("fresh", 1);
@@ -301,6 +307,81 @@ namespace TS3ABotUnitTests
 						Assert.IsNull(f.Player.CurrentPlayerSource);
 						Assert.AreEqual(0, f.Processes.Count);
 					}
+				}).WaitAsync(token);
+			});
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public Task PreStartFailureRetiresOwnedArtifactWithoutSpawning(bool hookThrows) =>
+			WithFixture(async (f, token) =>
+			{
+				var artifact = new CountingArtifact();
+				var play = PlayResource.FromOwnedArtifact(hookThrows ? "old" : "",
+					new AudioResource("old", "old", "fixture"), artifact);
+				await f.Scheduler.Invoke(() =>
+				{
+					if (hookThrows)
+						f.Manager.BeforeResourceStarted += (_, __) => throw Error.LocalStr("synthetic hook failure");
+				}).WaitAsync(token);
+				Assert.ThrowsAsync<AudioBotException>(async () =>
+					await f.Scheduler.InvokeAsync(() => f.Manager.Play(InvokerData.Anonymous, play)).WaitAsync(token));
+				await f.Scheduler.Invoke(() =>
+				{
+					Assert.AreEqual(1, artifact.Releases);
+					Assert.IsFalse(f.Manager.IsPlaying);
+					Assert.IsNull(f.Player.CurrentPlayerSource);
+					Assert.AreEqual(0, f.Processes.Count);
+				}).WaitAsync(token);
+			});
+
+		[Test]
+		public Task SynchronousHookFailureWaitsForAlreadyInvokedAsyncHook() =>
+			WithFixture(async (f, token) =>
+			{
+				var artifact = new CountingArtifact();
+				var play = PlayResource.FromOwnedArtifact("old", new AudioResource("old", "old", "fixture"), artifact);
+				var release = Signal();
+				var laterFailed = Signal();
+				int laterCalls = 0;
+				await f.Scheduler.Invoke(() =>
+				{
+					f.Manager.BeforeResourceStarted += async (_, __) =>
+					{
+						await release.Task.WaitAsync(token);
+						Assert.AreEqual(0, artifact.Releases);
+					};
+					f.Manager.BeforeResourceStarted += (_, __) =>
+					{
+						laterFailed.TrySetResult(true);
+						throw Error.LocalStr("synchronous fixture hook failure");
+					};
+					f.Manager.BeforeResourceStarted += (_, __) =>
+					{
+						laterCalls++;
+						return Task.CompletedTask;
+					};
+				}).WaitAsync(token);
+				var pending = f.Scheduler.InvokeAsync(() => f.Manager.Play(InvokerData.Anonymous, play));
+				try
+				{
+					await laterFailed.Task.WaitAsync(token);
+					await f.Scheduler.Invoke(() =>
+					{
+						Assert.AreEqual(0, artifact.Releases);
+						Assert.AreEqual(0, laterCalls);
+						Assert.IsFalse(pending.IsCompleted);
+					}).WaitAsync(token);
+				}
+				finally
+				{
+					release.TrySetResult(true);
+					Assert.ThrowsAsync<AudioBotException>(async () => await pending.WaitAsync(token));
+				}
+				await f.Scheduler.Invoke(() =>
+				{
+					Assert.AreEqual(1, artifact.Releases);
+					Assert.AreEqual(0, laterCalls);
+					Assert.AreEqual(0, f.Processes.Count);
 				}).WaitAsync(token);
 			});
 

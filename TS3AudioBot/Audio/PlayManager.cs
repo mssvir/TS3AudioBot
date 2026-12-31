@@ -227,10 +227,18 @@ namespace TS3AudioBot.Audio
 
 		private Task PlayResolved(InvokerData invoker, PlayResource play, object ticket)
 		{
-			playlistManager.Clear();
-			playlistManager.Queue(PlaylistItem.From(play));
-			playlistManager.Index = 0;
-			stats.TrackSongLoad(play.AudioResource.AudioType, true, true);
+			try
+			{
+				playlistManager.Clear();
+				playlistManager.Queue(PlaylistItem.From(play));
+				playlistManager.Index = 0;
+				stats.TrackSongLoad(play.AudioResource.AudioType, true, true);
+			}
+			catch
+			{
+				play?.RetireUnpublishedArtifact();
+				throw;
+			}
 			return StartResource(invoker, play, ticket);
 		}
 
@@ -248,34 +256,75 @@ namespace TS3AudioBot.Audio
 			else playResource.RetireUnpublishedArtifact();
 		}
 
+		// A later synchronous hook failure must not abandon earlier asynchronous
+		// hooks that may still use the unpublished resource. Preserve the existing
+		// stop-on-synchronous-error ordering, but drain all already invoked hooks.
+		private async Task InvokeBeforeResourceStarted(PlayInfoEventArgs info)
+		{
+			var handlers = BeforeResourceStarted;
+			if (handlers == null) return;
+			var invocation = handlers.GetInvocationList();
+			if (invocation.Length == 1)
+			{
+				await ((AsyncEventHandler<PlayInfoEventArgs>)invocation[0])(this, info);
+				return;
+			}
+
+			var pending = new List<Task>(invocation.Length);
+			try
+			{
+				foreach (AsyncEventHandler<PlayInfoEventArgs> handler in invocation)
+					pending.Add(handler(this, info) ?? throw new InvalidOperationException("Before-resource hook returned no task"));
+			}
+			catch
+			{
+				try { await Task.WhenAll(pending); }
+				catch (Exception ex) { Log.Debug(ex, "Earlier before-resource hook also failed"); }
+				throw;
+			}
+			await Task.WhenAll(pending);
+		}
+
 		private async Task StartResource(InvokerData invoker, PlayResource play, object ticket)
 		{
-			if (!IsCurrent(ticket)) return;
-			var sourceLink = resourceResolver.RestoreLink(play.AudioResource);
-			var playInfo = new PlayInfoEventArgs(invoker, play, sourceLink);
-			await BeforeResourceStarted.InvokeAsync(this, playInfo);
-			if (!IsCurrent(ticket)) return;
-
-			if (string.IsNullOrWhiteSpace(play.PlayUri))
-			{
-				Log.Error("Internal resource error: link is empty (resource:{0})", play);
-				throw Error.LocalStr(strings.error_playmgr_internal_error);
-			}
-
-			Log.Debug("AudioResource start: {0}", play);
-			try { if (!await playerConnection.TryPlay(play) || !IsCurrent(ticket)) return; }
-			catch (AudioBotException ex)
+			bool startAttempted = false;
+			try
 			{
 				if (!IsCurrent(ticket)) return;
-				if (playerConnection.CurrentPlayerSource == null) ClearPlayData();
-				Log.Error("Error return from player: {0}", ex.Message);
-				throw Error.Exception(ex).LocalStr(strings.error_playmgr_internal_error);
-			}
+				var sourceLink = resourceResolver.RestoreLink(play.AudioResource);
+				var playInfo = new PlayInfoEventArgs(invoker, play, sourceLink);
+				await InvokeBeforeResourceStarted(playInfo);
+				if (!IsCurrent(ticket)) return;
 
-			playerConnection.Volume = Tools.Clamp(playerConnection.Volume, confBot.Audio.Volume.Min, confBot.Audio.Volume.Max);
-			CurrentPlayData = playInfo; // TODO meta as readonly
-			currentAttachment = playerConnection.SourceAttachment;
-			await AfterResourceStarted.InvokeAsync(this, playInfo);
+				if (string.IsNullOrWhiteSpace(play.PlayUri))
+				{
+					Log.Error("Internal resource error: link is empty (resource:{0})", play);
+					throw Error.LocalStr(strings.error_playmgr_internal_error);
+				}
+
+				Log.Debug("AudioResource start: {0}", play);
+				// Once start is attempted, only a future producer owner with confirmed
+				// process termination may retire the artifact. Do not infer safety
+				// from a failed start, exception or superseded player attachment.
+				startAttempted = true;
+				try { if (!await playerConnection.TryPlay(play) || !IsCurrent(ticket)) return; }
+				catch (AudioBotException ex)
+				{
+					if (!IsCurrent(ticket)) return;
+					if (playerConnection.CurrentPlayerSource == null) ClearPlayData();
+					Log.Error("Error return from player: {0}", ex.Message);
+					throw Error.Exception(ex).LocalStr(strings.error_playmgr_internal_error);
+				}
+
+				playerConnection.Volume = Tools.Clamp(playerConnection.Volume, confBot.Audio.Volume.Min, confBot.Audio.Volume.Max);
+				CurrentPlayData = playInfo; // TODO meta as readonly
+				currentAttachment = playerConnection.SourceAttachment;
+				await AfterResourceStarted.InvokeAsync(this, playInfo);
+			}
+			finally
+			{
+				if (!startAttempted) play?.RetireUnpublishedArtifact();
+			}
 		}
 
 		private async Task StartCurrent(InvokerData invoker, object ticket, bool manually = true)
