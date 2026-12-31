@@ -411,12 +411,19 @@ struct SharedMediaPeer {
 
 enum class DaemonSource { wav,mp3,http,radio,https,https_wrong_name,https_untrusted };
 
-void native_daemon_autoplay(const char* executable,bool matching_channel,
+void native_daemon_autoplay(const char* executable,const char* decoder_path,bool matching_channel,
     DaemonSource source=DaemonSource::wav,bool structured_init=false,bool multiple=false,
     bool duplicate_identity=false)
 {
     using namespace std::chrono_literals;
     using Clock=InitState::Clock;
+    // The integration fixture uses the same explicit decoder for encoding,
+    // the ordinary daemon launcher and the multi-profile marker launcher.
+    // The real daemon's default path and admission policy remain unchanged.
+    const std::string_view decoder_name(decoder_path);
+    expect(!decoder_name.empty()&&decoder_name.front()=='/'&&
+        decoder_name.find_first_of("'\r\n")==std::string_view::npos&&
+        access(decoder_path,X_OK)==0,"absolute executable fixture decoder");
     const bool live=source==DaemonSource::radio;
     const bool deny_tls=source==DaemonSource::https_wrong_name||source==DaemonSource::https_untrusted;
     const bool tls=source==DaemonSource::https||deny_tls;
@@ -467,7 +474,7 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
             "MP3 output file");
         const auto pid=fork();
         if(pid==0){
-            execl("/usr/bin/ffmpeg","ffmpeg","-v","error","-nostdin","-y","-i",track.path,
+            execl(decoder_path,"ffmpeg","-v","error","-nostdin","-y","-i",track.path,
                 "-c:a","libmp3lame","-f","mp3",encoded_track->path,static_cast<char*>(nullptr));
             _exit(127);
         }
@@ -642,7 +649,7 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
         second_profile.fd=open(second_config->path,O_RDONLY);
         expect(second_profile.fd>=0,"open second profile");
         decoder->fill(std::string("#!/bin/sh\nprintf ffmpeg > '")+decoder_marker->path+
-            "'\nexec /usr/bin/ffmpeg \"$@\"\n");
+            "'\nexec '"+decoder_path+"' \"$@\"\n");
         expect(fchmod(decoder->writer.fd,0700)==0,"make test decoder launcher executable");
         (void)close(decoder->writer.fd);decoder->writer.fd=-1;
     }
@@ -676,6 +683,7 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
             if(configured!=0)_exit(126);
         }
 #endif
+        if(setenv("MSSV_NATIVE_FFMPEG",decoder_path,1)!=0)_exit(126);
         if(multiple){
             if(setenv("MSSV_NATIVE_FFMPEG",decoder->path,1)!=0)_exit(126);
             execl(executable,executable,"--listener-fd",ls.c_str(),"--credential-fd",cs.c_str(),
@@ -3572,27 +3580,29 @@ void loopback_command_session()
 int main(int argc,char** argv){try{
 #ifdef MSSV_TEST_OWNED_FFMPEG
 if(argc==3&&std::string_view(argv[2])=="--shared-media"){shared_authenticated_media_reconnect(argv[1]);return 0;}
-if(argc==3&&std::string_view(argv[2])=="--daemon-autoplay"){
-    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true);
+if((argc==3||argc==4)&&std::string_view(argv[2])=="--daemon-autoplay"){
+    const char* decoder=argc==4?argv[3]:"/usr/bin/ffmpeg";
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::wav,true);
     std::cout<<"Native daemon clientinit: private fields, identity offset and channel proof PASS\n";
-    native_daemon_autoplay(argv[1],false);
+    native_daemon_autoplay(argv[1],decoder,false);
     std::cout<<"Native daemon autoplay: ordered events, 20 decoded packets and wrong-channel denial PASS\n";
-    native_daemon_autoplay(argv[1],true,DaemonSource::mp3);
-    native_daemon_autoplay(argv[1],true,DaemonSource::http);
-    native_daemon_autoplay(argv[1],true,DaemonSource::radio);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::mp3);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::http);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::radio);
     std::cout<<"Native daemon sources: local WAV, local MP3, HTTP and open radio stream decoded PASS\n";
-    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::wav,true,true);
     std::cout<<"Native daemon multi-profile: distinct identities, nicknames, channels and selected FFmpeg PASS\n";
-    native_daemon_autoplay(argv[1],true,DaemonSource::wav,true,true,true);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::wav,true,true,true);
     std::cout<<"Native daemon duplicate endpoint identity rejected before readiness PASS\n";
     return 0;
 }
 #ifdef MSSV_TEST_DAEMON_HTTPS
-if(argc==3&&std::string_view(argv[2])=="--daemon-https"){
+if((argc==3||argc==4)&&std::string_view(argv[2])=="--daemon-https"){
+    const char* decoder=argc==4?argv[3]:"/usr/bin/ffmpeg";
     std::signal(SIGPIPE,SIG_IGN);
-    native_daemon_autoplay(argv[1],true,DaemonSource::https);
-    native_daemon_autoplay(argv[1],true,DaemonSource::https_wrong_name);
-    native_daemon_autoplay(argv[1],true,DaemonSource::https_untrusted);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::https);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::https_wrong_name);
+    native_daemon_autoplay(argv[1],decoder,true,DaemonSource::https_untrusted);
     std::cout<<"Native daemon HTTPS: decoded Opus, wrong hostname and untrusted CA rejected PASS\n";
     return 0;
 }
