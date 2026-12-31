@@ -21,6 +21,7 @@
 #include "mssv/ts_voice_delivery_window.h"
 #ifdef MSSV_TEST_OWNED_FFMPEG
 #include <opus.h>
+#include "mssv/native_voice_transport_observer.h"
 #include <csignal>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1757,6 +1758,12 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     using V=VoiceStageStatus;
     expect(poll_set.stage_voice(*handle,1,1,start+3s,VoiceCodec::opus_music,audio)==V::not_ready,
         "voice waits for owner lifecycle confirmation");
+#ifdef MSSV_TEST_OWNED_FFMPEG
+    auto receive_owner=std::make_shared<NativeVoiceReceiveOwner>(50,4);
+    auto receive_observer=std::make_shared<NativeVoiceTransportObserver>(receive_owner);
+    expect(!reconnect.attach_authenticated_voice(1,1,start+3s,receive_observer),
+        "voice observer waits for logical confirmation");
+#endif
     expect(poll_set.request(*handle,1,1,start+3s,"whoami",{},42,5000,command_buffer).status==
         TrackedSendStatus::not_ready&&!poll_set.confirm(*handle,2,start+3s)&&
         poll_set.confirm(*handle,1,start+3s),"confirmation lifecycle gates application requests");
@@ -1830,6 +1837,57 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
     const auto low_ack=open_plain_packet(material,Direction::client_to_server,receive_peer());
     expect(low_ack&&low_ack->header.type==Type::ack_low&&low_ack->payload.size()==2&&
         read_be16(low_ack->payload.data())==0,"low notification ACK wire");
+#ifdef MSSV_TEST_OWNED_FFMPEG
+    // Exercise the concrete opt-in receive adapter on the independently
+    // authenticated loopback session, with actual Opus and no recording.
+    expect(!reconnect.attach_authenticated_voice(2,1,start+3s,receive_observer)&&
+        !reconnect.attach_authenticated_voice(1,2,start+3s,receive_observer)&&
+        reconnect.attach_authenticated_voice(1,1,start+3s,receive_observer)&&
+        !reconnect.attach_authenticated_voice(1,1,start+3s,receive_observer),
+        "only current confirmed identities attach one observer");
+    int encode_error=OPUS_OK;
+    std::unique_ptr<OpusEncoder,decltype(&opus_encoder_destroy)> receive_encoder(
+        opus_encoder_create(48000,2,OPUS_APPLICATION_AUDIO,&encode_error),opus_encoder_destroy);
+    expect(receive_encoder&&encode_error==OPUS_OK,"observer Opus encoder");
+    std::array<opus_int16,1920> receive_pcm{};
+    std::array<std::uint8_t,1275+5> receive_payload{};
+    receive_payload[1]=99; // Inner ID deliberately differs from outer sequence.
+    receive_payload[3]=8;receive_payload[4]=5;
+    const auto encoded=opus_encode(receive_encoder.get(),receive_pcm.data(),960,
+        receive_payload.data()+5,1275);
+    expect(encoded>0,"observer synthetic Opus packet");
+    const auto receive_audio=[&](std::uint16_t outer){
+        const auto size=seal_encrypted_packet(material,Direction::server_to_client,
+            Header{outer,0,Type::voice,0},Sequence{outer,0},
+            std::span{receive_payload}.first(5+static_cast<std::size_t>(encoded)),wire);
+        expect(size.has_value(),"observer encrypted packet");
+        send_peer(std::span{wire}.first(*size));
+        return owner.service_io(1,start+3s,true,false,raw,scratch).input;
+    };
+    expect(receive_audio(1)==I::voice&&receive_owner->count(1).size==0,
+        "authenticated unknown sender allocates no decoder");
+    expect(!receive_observer->add_sender(2,8,3000)&&receive_observer->add_sender(1,8,3000),
+        "consent is explicit and attempt scoped");
+    expect(receive_audio(1)==I::ignored&&receive_owner->count(1).size==0,
+        "old packet cannot be replayed after consent");
+    expect(receive_audio(2)==I::voice&&receive_owner->count(1).size==1,
+        "fresh authenticated packet reaches native decoder");
+    expect(!receive_observer->sender_left(2,8)&&receive_observer->sender_left(1,8)&&
+        receive_owner->count(1).size==0,"sender retirement clears codec");
+    std::array<std::uint8_t,3840> observer_pcm{};
+    expect(receive_owner->pull(1,observer_pcm).size==0,"sender retirement clears PCM");
+    expect(!reconnect.detach_authenticated_voice(2,1)&&!reconnect.detach_authenticated_voice(1,2)&&
+        reconnect.detach_authenticated_voice(1,1)&&!reconnect.detach_authenticated_voice(1,1)&&
+        receive_owner->count(1).status==MSSV_VOICE_MIX_STALE&&
+        !receive_observer->add_sender(1,8,3000),"detach retires receive owner exactly once");
+    // Install a new explicitly authorized owner for this same transport.
+    auto replacement_receive_owner=std::make_shared<NativeVoiceReceiveOwner>(50,4);
+    auto replacement_receive_observer=std::make_shared<NativeVoiceTransportObserver>(replacement_receive_owner);
+    expect(reconnect.attach_authenticated_voice(1,1,start+3s,replacement_receive_observer)&&
+        replacement_receive_observer->add_sender(1,8,3000)&&
+        receive_audio(3)==I::voice&&replacement_receive_owner->count(1).size==1,
+        "fresh observer receives only after explicit attachment and consent");
+#endif
     expect(poll_set.stage_voice(*handle,2,1,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
         poll_set.stage_voice(*handle,1,2,start+3s,VoiceCodec::opus_music,audio)==V::not_ready&&
         poll_set.stage_voice(*handle,1,1,start+3s,static_cast<VoiceCodec>(127),audio)==V::rejected,
@@ -2076,6 +2134,13 @@ void owned_connection_confirmation([[maybe_unused]] const char* ffmpeg)
         "owner stages tracked request");
     expect(!poll_set.stop(*handle,2)&&poll_set.stop(*handle,1)&&!owner.ready()&&owner.attempt()==0,
         "owner closes confirmed session");
+#ifdef MSSV_TEST_OWNED_FFMPEG
+    expect(replacement_receive_owner->count(1).status==MSSV_VOICE_MIX_STALE&&
+        replacement_receive_owner->pull(1,observer_pcm).status==MSSV_VOICE_MIX_STALE&&
+        !replacement_receive_observer->add_sender(1,8,3000),
+        "transport stop retires decoder, buffered PCM and consent");
+    std::cout<<"VOICE_OBSERVER_LIFECYCLE_PASS authenticated receive, detach and stop\n";
+#endif
     const auto* endpoint=reinterpret_cast<const sockaddr*>(&address);
     const std::string_view replacement="clientinit client_nickname=bot";
     const auto replacement_time=sample.steady+1s;
