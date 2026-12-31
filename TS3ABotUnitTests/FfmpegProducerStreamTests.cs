@@ -355,6 +355,181 @@ namespace TS3ABotUnitTests
 			Assert.AreEqual(1, owner.Calls);
 		}
 
+		[Test]
+		public async Task SeekReplacesProcessAndPreservesExplicitOffset()
+		{
+			var first = new FixtureProcess();
+			var second = new FixtureProcess();
+			int starts = 0;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => ++starts == 1 ? first : second);
+			Assert.IsTrue((await producer.StartForPlayer("synthetic", null, false)).Ok);
+			Assert.Throws<ArgumentOutOfRangeException>(() => producer.Seek(TimeSpan.FromTicks(-1)));
+			Assert.AreEqual(1, starts);
+			Assert.AreEqual(0, first.DisposeCalls);
+			var offset = TimeSpan.FromSeconds(7);
+			await producer.Seek(offset);
+			Assert.AreEqual(2, starts);
+			Assert.AreEqual(1, first.DisposeCalls);
+			CollectionAssert.AreEqual(FfmpegArguments.ForUrl("synthetic", offset), second.Arguments);
+			Assert.AreEqual(offset, producer.Position);
+			Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+			producer.AudioStop();
+			producer.AudioStop();
+			Assert.IsNull(producer.Position);
+			Assert.AreEqual(1, second.DisposeCalls);
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public async Task InFlightOldReadCannotPublishAfterStopOrSeek(bool seek)
+		{
+			using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+			using var entered = new ManualResetEventSlim();
+			using var release = new ManualResetEventSlim();
+			var old = new FixtureProcess(new GatedReadStream(entered, release));
+			var fresh = new FixtureProcess();
+			int starts = 0, endings = 0;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => ++starts == 1 ? old : fresh);
+			producer.OnSongEnd += (_, e) => Interlocked.Increment(ref endings);
+			Assert.IsTrue((await producer.StartForPlayer("synthetic", null, false)).Ok);
+			var pendingRead = Task.Run(() => producer.Read(new byte[4], 0, 4, out _));
+			try
+			{
+				Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(3)), "old read did not enter");
+				if (seek) await producer.Seek(TimeSpan.FromSeconds(9));
+				else producer.AudioStop();
+				Assert.AreEqual(1, old.DisposeCalls);
+				release.Set();
+				Assert.AreEqual(0, await pendingRead.WaitAsync(deadline.Token), "stale PCM count escaped");
+				Assert.AreEqual(0, Volatile.Read(ref endings));
+				if (seek)
+				{
+					Assert.AreEqual(TimeSpan.FromSeconds(9), producer.Position);
+					Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+					Assert.AreEqual(0, fresh.DisposeCalls);
+				}
+				else
+				{
+					Assert.IsNull(producer.Position);
+					Assert.AreEqual(0, producer.Read(new byte[4], 0, 4, out _));
+				}
+				producer.AudioStop();
+				Assert.AreEqual(seek ? 1 : 0, fresh.DisposeCalls);
+			}
+			finally { release.Set(); await pendingRead.WaitAsync(deadline.Token); }
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public async Task DelayedProcessStartCannotPublishAfterStopOrReplacement(bool replace)
+		{
+			using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+			using var entered = new ManualResetEventSlim();
+			using var release = new ManualResetEventSlim();
+			var old = new FixtureProcess(beforeStart: () =>
+			{
+				entered.Set();
+				if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("fixture start gate");
+			});
+			var fresh = new FixtureProcess();
+			int starts = 0;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => Interlocked.Increment(ref starts) == 1 ? old : fresh);
+			var pending = Task.Run(() => producer.StartForPlayer("old", null, false));
+			try
+			{
+				Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(3)), "old start did not enter");
+				if (replace) Assert.IsTrue((await producer.StartForPlayer("fresh", TimeSpan.FromSeconds(3), false)).Ok);
+				else producer.AudioStop();
+				release.Set();
+				Assert.IsFalse((await pending.WaitAsync(deadline.Token)).Ok);
+				Assert.AreEqual(1, old.DisposeCalls);
+				Assert.AreEqual(replace ? 2 : 1, starts);
+				if (replace)
+				{
+					Assert.AreEqual(TimeSpan.FromSeconds(3), producer.Position);
+					Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+					Assert.AreEqual(0, fresh.DisposeCalls);
+				}
+				else Assert.IsNull(producer.Position);
+				producer.AudioStop();
+				Assert.AreEqual(replace ? 1 : 0, fresh.DisposeCalls);
+			}
+			finally { release.Set(); await pending.WaitAsync(deadline.Token); }
+		}
+
+		[Test]
+		public async Task NaturalEofEventIsInvalidatedByReplacement()
+		{
+			var old = new FixtureProcess();
+			var fresh = new FixtureProcess();
+			int starts = 0, endings = 0;
+			EventArgs ended = null;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => ++starts == 1 ? old : fresh);
+			producer.OnSongEnd += (_, e) => { ended = e; endings++; };
+			Assert.IsTrue((await producer.StartForPlayer("fixture.m3u8", null, false)).Ok);
+			Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+			old.Exited = true;
+			Assert.AreEqual(0, producer.Read(new byte[4], 0, 4, out _));
+			Assert.AreEqual(1, endings);
+			Assert.AreEqual(1, old.DisposeCalls);
+			Assert.IsNotNull(ended);
+			Assert.IsTrue(producer.IsCurrentEvent(ended));
+			Assert.IsTrue((await producer.StartForPlayer("fresh", null, false)).Ok);
+			Assert.IsFalse(producer.IsCurrentEvent(ended));
+			Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+			producer.AudioStop();
+			Assert.AreEqual(1, endings);
+			Assert.AreEqual(1, fresh.DisposeCalls);
+		}
+
+		[Test]
+		[Timeout(5000)]
+		public void IcyMetadataEventIsInvalidatedByReplacement()
+		{
+			var old = new FixtureProcess();
+			var fresh = new FixtureProcess();
+			int starts = 0;
+			SongInfoChanged observed = null;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => ++starts == 1 ? old : fresh);
+			producer.OnSongUpdated += (_, e) => observed = e;
+			var metadata = new byte[32];
+			var title = Encoding.UTF8.GetBytes("StreamTitle='Old';");
+			Array.Copy(title, metadata, title.Length);
+			var wire = new byte[] { 1, 2, 3, 4, 2 }.Concat(metadata).ToArray();
+			Assert.IsTrue(producer.StartIcyStream("synthetic", new MemoryStream(wire), 4).Ok);
+			Assert.IsTrue(old.InputEnded.Wait(TimeSpan.FromSeconds(2)));
+			Assert.IsNotNull(observed);
+			Assert.AreEqual("Old", observed.Title);
+			Assert.IsTrue(producer.IsCurrentEvent(observed));
+			Assert.IsTrue(producer.StartForPlayer("fresh", null, false).GetAwaiter().GetResult().Ok);
+			Assert.IsFalse(producer.IsCurrentEvent(observed));
+			Assert.AreEqual(1, old.DisposeCalls);
+			producer.AudioStop();
+			Assert.AreEqual(1, fresh.DisposeCalls);
+		}
+
+		private sealed class GatedReadStream : MemoryStream
+		{
+			private readonly ManualResetEventSlim entered, release;
+			public GatedReadStream(ManualResetEventSlim entered, ManualResetEventSlim release)
+				: base(new byte[] { 7, 7, 7, 7 })
+			{
+				this.entered = entered;
+				this.release = release;
+			}
+			public override int Read(byte[] buffer, int offset, int count)
+			{
+				entered.Set();
+				if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("fixture read gate");
+				return base.Read(buffer, offset, count);
+			}
+		}
+
 		private sealed class CountingOwner : IDisposable
 		{
 			private int calls;
@@ -426,14 +601,21 @@ namespace TS3ABotUnitTests
 			public ManualResetEventSlim Closed { get; } = new ManualResetEventSlim();
 			public ManualResetEventSlim InputEnded { get; } = new ManualResetEventSlim();
 			public MemoryStream Written { get; }
-			public FixtureProcess() { Written = new ObservedInput(InputEnded); }
+			private readonly Action beforeStart;
+			public FixtureProcess(Stream output = null, Action beforeStart = null)
+			{
+				Written = new ObservedInput(InputEnded);
+				Output = output ?? new MemoryStream(new byte[] { 1, 2, 3, 4 });
+				this.beforeStart = beforeStart;
+			}
 			public bool Exited { get; set; }
 			public IReadOnlyList<string> Arguments { get; private set; } = Array.Empty<string>();
 			public bool HasExited => Exited || DisposeCalls != 0 || InputEnded.IsSet;
 			public Stream Input => started ? Written : throw new InvalidOperationException("Not started");
-			public Stream Output { get; } = new MemoryStream(new byte[] { 1, 2, 3, 4 });
+			public Stream Output { get; }
 			public void Start(string executable, IReadOnlyList<string> arguments, Action<string> onErrorLine)
 			{
+				beforeStart?.Invoke();
 				Arguments = arguments;
 				started = true;
 				onErrorLine("Duration: 00:01:00.00");
