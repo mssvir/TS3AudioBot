@@ -50,12 +50,13 @@ namespace TS3ABotUnitTests
 
 		private sealed class Resolver : IResourceResolver
 		{
+			public Func<AudioResource, Task<PlayResource>>? Resolve;
 			public string ResolverFor => "fixture";
 			public MatchCertainty MatchResource(ResolveContext ctx, string uri) => MatchCertainty.Never;
 			public Task<PlayResource> GetResource(ResolveContext ctx, string uri) =>
 				GetResourceById(ctx, new AudioResource(uri, uri, ResolverFor));
 			public Task<PlayResource> GetResourceById(ResolveContext ctx, AudioResource resource) =>
-				Task.FromResult(new PlayResource(resource.ResourceId, resource));
+				Resolve?.Invoke(resource) ?? Task.FromResult(new PlayResource(resource.ResourceId, resource));
 			public string RestoreLink(ResolveContext ctx, AudioResource resource) => resource.ResourceId;
 			public void Dispose() { }
 		}
@@ -107,7 +108,7 @@ namespace TS3ABotUnitTests
 			}
 		}
 
-		private static async Task WithFixture(Func<Fixture, CancellationToken, Task> test)
+		private static async Task WithFixture(Func<Fixture, CancellationToken, Task> test, Resolver? fixtureResolver = null)
 		{
 			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 			using var scheduler = new DedicatedTaskScheduler(default);
@@ -118,7 +119,7 @@ namespace TS3ABotUnitTests
 				var config = new ConfDb();
 				config.Path.Value = Path.Combine(directory, "fixture.db");
 				using var database = new DbStore(config);
-				using var resolver = new ResourceResolver(new IResolver[] { new Resolver() });
+				using var resolver = new ResourceResolver(new IResolver[] { fixtureResolver ?? new Resolver() });
 				var fixture = await scheduler.Invoke(() => new Fixture(scheduler, database, resolver)).WaitAsync(timeout.Token);
 				try { await test(fixture, timeout.Token); }
 				finally
@@ -127,6 +128,74 @@ namespace TS3ABotUnitTests
 				}
 			}
 			finally { Directory.Delete(directory, true); }
+		}
+
+		[TestCase(false, false, false)]
+		[TestCase(false, false, true)]
+		[TestCase(false, true, false)]
+		[TestCase(false, true, true)]
+		[TestCase(true, false, false)]
+		[TestCase(true, false, true)]
+		[TestCase(true, true, false)]
+		[TestCase(true, true, true)]
+		public Task LateResolverCompletionCannotRestartSupersededPlay(bool byLink, bool replace, bool fails)
+		{
+			var entered = Signal();
+			var completion = new TaskCompletionSource<PlayResource>(TaskCreationOptions.RunContinuationsAsynchronously);
+			var resolver = new Resolver();
+			AudioResource? requested = null;
+			resolver.Resolve = resource =>
+			{
+				if (resource.ResourceId != "old") throw new InvalidOperationException("Unexpected fixture resolution");
+				requested = resource;
+				entered.TrySetResult(true);
+				return completion.Task;
+			};
+			return WithFixture(async (f, token) =>
+			{
+				var starts = new List<string>();
+				await f.Scheduler.Invoke(() =>
+				{
+					f.Manager.BeforeResourceStarted += (_, e) =>
+					{
+						starts.Add(e.ResourceData.ResourceId);
+						return Task.CompletedTask;
+					};
+				}).WaitAsync(token);
+				var pending = f.Scheduler.InvokeAsync(() => byLink
+					? f.Manager.Play(InvokerData.Anonymous, "old", "fixture")
+					: f.Manager.Play(InvokerData.Anonymous, new AudioResource("old", "old", "fixture")));
+				try
+				{
+					await entered.Task.WaitAsync(token);
+					if (replace) await f.Scheduler.InvokeAsync(() => f.Play("fresh")).WaitAsync(token);
+					else await f.Scheduler.InvokeAsync(() => f.Manager.Stop()).WaitAsync(token);
+				}
+				finally
+				{
+					if (fails) completion.TrySetException(Error.LocalStr("synthetic delayed resolver failure"));
+					else completion.TrySetResult(new PlayResource("old", requested ?? new AudioResource("old", "old", "fixture")));
+					await pending.WaitAsync(token);
+				}
+				await f.Scheduler.Invoke(() =>
+				{
+					if (replace)
+					{
+						f.AssertPlaying("fresh", 1);
+						CollectionAssert.AreEqual(new[] { "fresh" }, starts);
+						Assert.AreEqual(1, f.Playlist.CurrentList.Items.Count);
+						Assert.AreEqual("fresh", f.Playlist.CurrentList.Items[0].AudioResource.ResourceId);
+					}
+					else
+					{
+						Assert.IsFalse(f.Manager.IsPlaying);
+						Assert.IsNull(f.Player.CurrentPlayerSource);
+						Assert.AreEqual(0, f.Processes.Count);
+						Assert.AreEqual(0, f.Playlist.CurrentList.Items.Count);
+						Assert.IsEmpty(starts);
+					}
+				}).WaitAsync(token);
+			}, resolver);
 		}
 
 		[TestCase(false)]
