@@ -58,12 +58,13 @@ namespace TS3AudioBot.Audio
 			: this(confRoot, config, scheduler, id, NativeOpusEncoder.CreatePipe) { }
 
 		internal Player(ConfRoot confRoot, ConfBot config, DedicatedTaskScheduler scheduler, Id id,
-			Func<Codec, int, EncoderPipe> createEncoder)
+			Func<Codec, int, EncoderPipe> createEncoder, Func<IFfmpegProcess>? createProcess = null)
 		{
 			this.scheduler = scheduler;
 			MergePipe = NativePcmMix.CreatePipe();
 
-			FfmpegProducer = new FfmpegProducer(confRoot.Tools.Ffmpeg, scheduler, id);
+			FfmpegProducer = new FfmpegProducer(confRoot.Tools.Ffmpeg, scheduler, id,
+				createProcess ?? FfmpegProcessFactory.CreateConfigured);
 			StallCheckPipe = new StallCheckPipe();
 			VolumePipe = NativePcmGain.CreatePipe();
 			Volume = config.Audio.Volume.Default;

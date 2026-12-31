@@ -1,0 +1,251 @@
+// Licensed under the Open Software License v. 3.0.
+using NUnit.Framework;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using TS3AudioBot;
+using TS3AudioBot.Audio;
+using TS3AudioBot.Config;
+using TS3AudioBot.Environment;
+using TS3AudioBot.Playlists;
+using TS3AudioBot.ResourceFactories;
+using TSLib;
+using TSLib.Audio;
+using TSLib.Scheduler;
+
+namespace TS3ABotUnitTests
+{
+	[TestFixture]
+	public sealed class PlayManagerLifecycleTests
+	{
+		private static TaskCompletionSource<bool> Signal() =>
+			new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+		private sealed class SilentEncoder : IOpusPacketStream
+		{
+			public int Bitrate { get; set; }
+			public int Push(ReadOnlySpan<byte> input, Span<byte> output, out int consumed)
+			{ consumed = input.Length; return 0; }
+			public void Dispose() { }
+		}
+
+		private sealed class Process : IFfmpegProcess
+		{
+			private int disposed;
+			public int Disposals => Volatile.Read(ref disposed);
+			public volatile bool Exited;
+			public bool Fail;
+			public bool HasExited => Exited || Disposals != 0;
+			public Stream Input => Stream.Null;
+			public Stream Output => Stream.Null;
+			public void Start(string executable, IReadOnlyList<string> args, Action<string> error)
+			{
+				if (Fail) throw new IOException("synthetic seek spawn failure");
+			}
+			public void BeginErrorRead() { }
+			public void Dispose() => Interlocked.Increment(ref disposed);
+		}
+
+		private sealed class Resolver : IResourceResolver
+		{
+			public string ResolverFor => "fixture";
+			public MatchCertainty MatchResource(ResolveContext ctx, string uri) => MatchCertainty.Never;
+			public Task<PlayResource> GetResource(ResolveContext ctx, string uri) =>
+				GetResourceById(ctx, new AudioResource(uri, uri, ResolverFor));
+			public Task<PlayResource> GetResourceById(ResolveContext ctx, AudioResource resource) =>
+				Task.FromResult(new PlayResource(resource.ResourceId, resource));
+			public string RestoreLink(ResolveContext ctx, AudioResource resource) => resource.ResourceId;
+			public void Dispose() { }
+		}
+
+		private sealed class Fixture
+		{
+			public readonly DedicatedTaskScheduler Scheduler;
+			public readonly Player Player;
+			public readonly PlayManager Manager;
+			public readonly PlaylistManager Playlist;
+			public readonly List<Process> Processes = new List<Process>();
+			public bool FailNext;
+			public Fixture(DedicatedTaskScheduler scheduler, DbStore database, ResourceResolver resolver)
+			{
+				Scheduler = scheduler;
+				var root = new ConfRoot();
+				Player = new Player(root, root.Bot, scheduler, default,
+					(codec, bitrate) => new EncoderPipe(codec, new SilentEncoder { Bitrate = bitrate }),
+					() =>
+					{
+						var process = new Process { Fail = FailNext };
+						FailNext = false;
+						Processes.Add(process);
+						return process;
+					});
+				Playlist = new PlaylistManager(new ConfPlaylists(), null);
+				// Stats uses a scratch database; its timer is not enabled.
+				var stats = new Stats(root, database, null, scheduler);
+				Manager = new PlayManager(root.Bot, Player, Playlist, new ResolveContext(resolver, root.Bot), stats);
+				Player.OnSongEnd += Manager.SongStoppedEvent;
+				Player.OnSongUpdated += (_, e) => Manager.Update(e);
+			}
+			public Task Play(string id) => Manager.Play(InvokerData.Anonymous, Resource(id));
+			public Task PlayQueue() => Manager.Play(InvokerData.Anonymous, new[]
+			{
+				new PlaylistItem(Resource("first").AudioResource),
+				new PlaylistItem(Resource("second").AudioResource)
+			});
+			private static PlayResource Resource(string id) =>
+				new PlayResource(id, new AudioResource(id, id, "fixture"));
+			public void AssertPlaying(string id, int processes)
+			{
+				Assert.IsTrue(Manager.IsPlaying);
+				Assert.AreEqual(id, Manager.CurrentPlayData.ResourceData.ResourceId);
+				Assert.AreSame(Player.FfmpegProducer, Player.CurrentPlayerSource);
+				Assert.AreEqual(processes, Processes.Count);
+				Assert.AreEqual(0, Processes[processes - 1].Disposals);
+				Assert.AreEqual(1, Player.MergePipe.Count);
+			}
+		}
+
+		private static async Task WithFixture(Func<Fixture, CancellationToken, Task> test)
+		{
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+			using var scheduler = new DedicatedTaskScheduler(default);
+			var directory = Path.Combine(Path.GetTempPath(), "playmanager-fixture-" + Guid.NewGuid().ToString("N"));
+			Directory.CreateDirectory(directory);
+			try
+			{
+				var config = new ConfDb();
+				config.Path.Value = Path.Combine(directory, "fixture.db");
+				using var database = new DbStore(config);
+				using var resolver = new ResourceResolver(new IResolver[] { new Resolver() });
+				var fixture = await scheduler.Invoke(() => new Fixture(scheduler, database, resolver)).WaitAsync(timeout.Token);
+				try { await test(fixture, timeout.Token); }
+				finally
+				{
+					await scheduler.Invoke(() => fixture.Player.Dispose()).WaitAsync(TimeSpan.FromSeconds(3));
+				}
+			}
+			finally { Directory.Delete(directory, true); }
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public Task DelayedBeforeHookCannotRestartAfterStopOrNewPlay(bool replace) =>
+			WithFixture(async (f, token) =>
+			{
+				var entered = Signal();
+				var release = Signal();
+				await f.Scheduler.Invoke(() =>
+				{
+					f.Manager.BeforeResourceStarted += async (_, e) =>
+					{
+						if (e.ResourceData.ResourceId != "old") return;
+						entered.TrySetResult(true);
+						await release.Task.WaitAsync(token);
+						throw Error.LocalStr("superseded synthetic hook");
+					};
+				}).WaitAsync(token);
+				var pending = f.Scheduler.InvokeAsync(() => f.Play("old"));
+				try
+				{
+					await entered.Task.WaitAsync(token);
+					if (replace) await f.Scheduler.InvokeAsync(() => f.Play("fresh")).WaitAsync(token);
+					else await f.Scheduler.InvokeAsync(() => f.Manager.Stop()).WaitAsync(token);
+				}
+				finally { release.TrySetResult(true); await pending.WaitAsync(token); }
+				await f.Scheduler.Invoke(() =>
+				{
+					if (replace) f.AssertPlaying("fresh", 1);
+					else
+					{
+						Assert.IsFalse(f.Manager.IsPlaying);
+						Assert.IsNull(f.Player.CurrentPlayerSource);
+						Assert.AreEqual(0, f.Processes.Count);
+					}
+				}).WaitAsync(token);
+			});
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public Task DeferredNaturalEofAdvancesOnceOrIsInvalidatedByReplacement(bool replace) =>
+			WithFixture(async (f, token) =>
+			{
+				var entered = Signal();
+				var release = Signal();
+				var ended = Signal();
+				var advanced = Signal();
+				int naturalStops = 0;
+				await f.Scheduler.Invoke(() =>
+				{
+					f.Manager.AfterResourceStarted += async (_, e) =>
+					{
+						if (e.ResourceData.ResourceId == "first")
+						{
+							f.Player.Paused = true;
+							entered.TrySetResult(true);
+							await release.Task.WaitAsync(token);
+						}
+						if (e.ResourceData.ResourceId == "second") advanced.TrySetResult(true);
+					};
+					f.Manager.ResourceStopped += (_, e) =>
+					{
+						if (e.SongEndedByCallback) naturalStops++;
+						return Task.CompletedTask;
+					};
+					f.Player.OnSongEnd += (_, e) => { ended.TrySetResult(true); return Task.CompletedTask; };
+				}).WaitAsync(token);
+				var pending = f.Scheduler.InvokeAsync(f.PlayQueue);
+				try
+				{
+					await entered.Task.WaitAsync(token);
+					await f.Scheduler.Invoke(() => f.Processes[0].Exited = true).WaitAsync(token);
+					// Read EOF on a non-owner thread; the actual producer
+					// generates the event and Player schedules delivery.
+					await Task.Run(() => f.Player.FfmpegProducer.Read(new byte[4], 0, 4, out _)).WaitAsync(token);
+					await ended.Task.WaitAsync(token);
+					await f.Scheduler.Invoke(() =>
+					{
+						Assert.AreEqual(0, naturalStops);
+						Assert.AreEqual(1, f.Processes.Count);
+					}).WaitAsync(token);
+					if (replace) await f.Scheduler.InvokeAsync(() => f.Play("fresh")).WaitAsync(token);
+				}
+				finally { release.TrySetResult(true); await pending.WaitAsync(token); }
+				if (!replace) await advanced.Task.WaitAsync(token);
+				await f.Scheduler.Invoke(() =>
+				{
+					f.AssertPlaying(replace ? "fresh" : "second", 2);
+					Assert.AreEqual(replace ? 0 : 1, naturalStops);
+					Assert.AreEqual(1, f.Processes[0].Disposals);
+				}).WaitAsync(token);
+			});
+
+		[Test]
+		public Task FailedSeekReportsErrorAndAdvancesPlaylistOnce() =>
+			WithFixture(async (f, token) =>
+			{
+				int naturalStops = 0;
+				await f.Scheduler.InvokeAsync(async () =>
+				{
+					f.Manager.ResourceStopped += (_, e) =>
+					{
+						if (e.SongEndedByCallback) naturalStops++;
+						return Task.CompletedTask;
+					};
+					await f.PlayQueue();
+					f.AssertPlaying("first", 1);
+					f.Player.Paused = true;
+					f.FailNext = true;
+					Assert.Throws<AudioBotException>(() => f.Player.Seek(TimeSpan.FromSeconds(1)));
+				}).WaitAsync(token);
+				await f.Scheduler.Invoke(() =>
+				{
+					f.AssertPlaying("second", 3);
+					Assert.AreEqual(1, naturalStops);
+					Assert.AreEqual(1, f.Processes[0].Disposals);
+					Assert.AreEqual(1, f.Processes[1].Disposals);
+				}).WaitAsync(token);
+			});
+	}
+}

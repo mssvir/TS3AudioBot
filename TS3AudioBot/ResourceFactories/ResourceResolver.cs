@@ -40,6 +40,12 @@ namespace TS3AudioBot.ResourceFactories
 			AddResolver(new BandcampResolver());
 		}
 
+		// Isolated resolver registry for deterministic integration fixtures.
+		internal ResourceResolver(IEnumerable<IResolver> resolvers)
+		{
+			foreach (var resolver in resolvers) AddResolver(resolver);
+		}
+
 		private T? GetResolverByType<T>(string audioType) where T : class, IResolver =>
 			// ToLower for legacy reasons
 			allResolvers.TryGetValue(audioType.ToLowerInvariant(), out var resolver) && resolver is T resolverT
