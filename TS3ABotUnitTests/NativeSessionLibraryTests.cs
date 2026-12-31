@@ -64,6 +64,25 @@ namespace TS3ABotUnitTests
 		}
 
 		[Test]
+		public void ServiceModeRejectsRunnerOwnedImageOrPrivilegedCaller()
+		{
+			// The file was created by this fixture, not a deployment
+			// owner. Its exact digest is valid in validation mode.
+			Assert.AreEqual(0, Chmod(path, 0x100)); // 0400
+			using (var validation = NativeSessionLibrary.OpenVerified(path, digest))
+				Assert.AreEqual(0, validation.Position);
+
+			var error = Assert.Throws<IOException>(() =>
+			{
+				using var service = NativeSessionLibrary.OpenVerified(path, digest, requireServiceImage: true);
+			});
+			if (GetEffectiveUid() == 0)
+				StringAssert.Contains("unprivileged process", error.Message);
+			else
+				StringAssert.Contains("owned by root", error.Message);
+		}
+
+		[Test]
 		public void RejectsWrongDigest()
 		{
 			Assert.Throws<InvalidDataException>(() =>
@@ -156,6 +175,9 @@ namespace TS3ABotUnitTests
 				using var file = NativeSessionLibrary.OpenVerified(fifo, digest);
 			});
 		}
+
+		[DllImport("libc", EntryPoint = "geteuid")]
+		private static extern uint GetEffectiveUid();
 
 		[DllImport("libc", EntryPoint = "chmod", SetLastError = true)]
 		private static extern int Chmod([MarshalAs(UnmanagedType.LPUTF8Str)] string name, uint mode);
