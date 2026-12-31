@@ -802,8 +802,119 @@ void native_daemon_autoplay(const char* executable,bool matching_channel,
     expect(false,"daemon shutdown deadline");
 }
 
+// Drive two independently negotiated transport epochs on a synthetic
+// monotonic clock. No live peer, sleep, recording or implicit consent.
+void authenticated_observer_timeout_reconnect()
+{
+    using namespace std::chrono_literals;
+    using H=OwnedHandshakeStep;
+    using I=UdpCommandInput;
+    using Time=InitState::Time;
+    Identity identity;
+    SharedMediaPeer peer(identity,1,7,42);
+    std::array<char,128> body{};
+    auto connection=std::make_unique<OwnedConnection<2,2>>(identity,peer.pin,body);
+    ReconnectConfig config;
+    const std::array<std::string_view,1> delays{"100ms"};
+    expect(config.set(ReconnectReason::timeout,delays),"observer retry delay");
+    auto retry=std::make_unique<OwnedReconnect<2,2>>(*connection,config);
+    auto now=Time{}+1s;
+    const auto ticks=[&](){return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());};
+    const auto launch=[&](){return ReconnectLaunch{
+        reinterpret_cast<const sockaddr*>(&peer.local),sizeof(peer.local),
+        ClientHandshakeMode::legacy,1,now+5s,"clientinit client_nickname=shared"};};
+    std::array<std::uint8_t,receive_buffer_limit> raw{},scratch{};
+    std::array<std::uint8_t,CommandAssembly::message_capacity> assembled{};
+    std::array<std::uint8_t,command_text_limit> text{};
+    const auto confirm=[&](std::uint64_t epoch,std::uint64_t attempt){
+        for(unsigned step=0;step<1000;++step){
+            now+=1ms;peer.pump();
+            const auto plan=retry->plan(now);
+            expect(plan.epoch==epoch&&plan.transport&&plan.transport->attempt==attempt,
+                "observer handshake current plan");
+            const auto& p=*plan.transport;
+            if(p.needs_work){
+                const auto work=retry->service_work(epoch,attempt,now,0,1024);
+                expect(work!=H::failed&&work!=H::stale&&work!=H::invalid,"observer handshake work");
+            }else if(p.normal_command){
+                const auto msg=retry->take(epoch,attempt,now,Type::command,assembled,text);
+                expect(msg.status==SessionGateOutput::confirmed&&retry->confirmed(epoch,now),
+                    "observer authenticated confirmation");
+            }else if(p.write_interest||p.read_interest){
+                const auto io=retry->service_io(epoch,attempt,now,p.read_interest,p.write_interest,raw,scratch);
+                expect(io.step!=H::failed&&io.step!=H::stale&&io.step!=H::invalid,
+                    "observer handshake I/O");
+            }
+            peer.pump();
+            const auto next=retry->plan(now);
+            if(next.phase==ReconnectPhase::connected&&next.transport&&
+                !next.transport->write_interest&&peer.phase==5)return;
+        }
+        expect(false,"observer handshake bounded completion");
+    };
+    expect(retry->start(now,launch()),"observer initial connect");
+    confirm(1,1);
+    auto mixer=std::make_shared<NativeVoiceReceiveOwner>(50,4);
+    auto first=std::make_shared<NativeVoiceTransportObserver>(mixer);
+    expect(retry->attach_authenticated_voice(1,1,now,first)&&first->add_sender(1,8,ticks()),
+        "observer initial explicit consent");
+    int error=OPUS_OK;
+    std::unique_ptr<OpusEncoder,decltype(&opus_encoder_destroy)> encoder(
+        opus_encoder_create(48000,2,OPUS_APPLICATION_AUDIO,&error),opus_encoder_destroy);
+    expect(encoder&&error==OPUS_OK,"observer reconnect encoder");
+    std::array<opus_int16,1920> pcm{};
+    std::array<std::uint8_t,1280> payload{};
+    payload[3]=8;payload[4]=5;
+    const auto size=opus_encode(encoder.get(),pcm.data(),960,payload.data()+5,1275);
+    expect(size>0,"observer reconnect Opus");
+    const auto make_voice=[&](std::uint16_t seq){
+        return seal_encrypted_packet(peer.material,Direction::server_to_client,
+            Header{seq,0,Type::voice,0},Sequence{seq,0},
+            std::span{payload}.first(5+static_cast<std::size_t>(size)),peer.wire);};
+    const auto read_voice=[&](std::uint64_t epoch,std::uint64_t attempt){
+        readable(connection->plan(attempt,now)->fd);
+        return retry->service_io(epoch,attempt,now,true,false,raw,scratch).input;};
+    const auto old_size=make_voice(1);
+    expect(old_size.has_value(),"old ciphertext");
+    const auto old_wire=peer.wire;
+    peer.send(old_size);
+    expect(read_voice(1,1)==I::voice&&mixer->count(1).size==1,"old epoch decoder active");
+    // Real session idle deadline, not merely an injected failure reason.
+    now+=31s;
+    expect(retry->service_io(1,1,now,false,false,raw,scratch).step==H::failed&&
+        !connection->attempt()&&mixer->count(1).status==MSSV_VOICE_MIX_STALE&&
+        !first->add_sender(1,8,ticks()),"idle timeout retires observer before failure report");
+    expect(retry->failed(1,ReconnectReason::timeout,now)&&
+        retry->phase()==ReconnectPhase::waiting,"timeout schedules retry");
+    now+=100ms;peer.reset_attempt();
+    expect(retry->retry(1,now,launch()),"observer replacement connect");
+    confirm(2,2);
+    auto second=std::make_shared<NativeVoiceTransportObserver>(mixer);
+    expect(!retry->attach_authenticated_voice(1,1,now,first)&&
+        retry->attach_authenticated_voice(2,2,now,second)&&
+        !retry->detach_authenticated_voice(1,1)&&!first->add_sender(2,8,ticks())&&
+        !retry->failed(1,ReconnectReason::timeout,now),"stale observer operations cannot retire replacement");
+    std::array<std::uint8_t,3840> out{};
+    expect(mixer->pull(2,out).size==0&&mixer->count(2).size==0,"replacement starts without old PCM");
+    peer.wire=old_wire;peer.send(old_size);
+    expect(read_voice(2,2)==I::ignored&&mixer->count(2).size==0,"old epoch ciphertext rejected");
+    peer.send(make_voice(1));
+    expect(read_voice(2,2)==I::voice&&mixer->count(2).size==0,"replacement does not inherit consent");
+    expect(second->add_sender(2,8,ticks()),"replacement explicit consent");
+    peer.send(make_voice(2));
+    expect(read_voice(2,2)==I::voice&&mixer->count(2).size==1,"replacement decoder active");
+    // Retain external observer and mixer references across transport destruction.
+    retry.reset();connection.reset();
+    expect(mixer->count(2).status==MSSV_VOICE_MIX_STALE&&
+        mixer->pull(2,out).status==MSSV_VOICE_MIX_STALE&&
+        !second->add_sender(2,8,ticks()),"connection destructor retires retained observer and mixer");
+    std::cout<<"VOICE_OBSERVER_TIMEOUT_RECONNECT_PASS timeout, fresh transport, destructor\n";
+}
+
 void shared_authenticated_media_reconnect(const char* ffmpeg)
 {
+    authenticated_observer_timeout_reconnect();
     using namespace std::chrono_literals;
     using namespace mssv;
     using Clock=InitState::Clock;
