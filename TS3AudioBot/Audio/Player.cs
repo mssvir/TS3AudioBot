@@ -24,6 +24,8 @@ namespace TS3AudioBot.Audio
 	{
 		private const Codec SendCodec = Codec.OpusMusic;
 		private readonly DedicatedTaskScheduler scheduler;
+		private readonly ConfigValue<int> bitrateConfig;
+		private readonly object bitrateGate = new object();
 		// Player command state is confined to the bot scheduler. Producer-side
 		// concurrent reads and publications have their own atomic generation.
 		private object? pendingStart;
@@ -61,6 +63,7 @@ namespace TS3AudioBot.Audio
 			Func<Codec, int, EncoderPipe> createEncoder, Func<IFfmpegProcess>? createProcess = null)
 		{
 			this.scheduler = scheduler;
+			bitrateConfig = config.Audio.Bitrate;
 			MergePipe = NativePcmMix.CreatePipe();
 
 			FfmpegProducer = new FfmpegProducer(confRoot.Tools.Ffmpeg, scheduler, id,
@@ -71,9 +74,8 @@ namespace TS3AudioBot.Audio
 			EncoderPipe = createEncoder(SendCodec, ScaleBitrate(config.Audio.Bitrate));
 			TimePipe = new PreciseTimedPipe(EncoderPipe, id) { ReadBufferSize = EncoderPipe.PacketSize };
 
-			config.Audio.Bitrate.Changed += (s, e) => EncoderPipe.Bitrate = ScaleBitrate(e.NewValue);
-
 			MergePipe.Into(TimePipe).Chain<CheckActivePipe>().Chain(StallCheckPipe).Chain(VolumePipe).Chain(EncoderPipe);
+			bitrateConfig.Changed += OnBitrateChanged;
 		}
 
 		public void SetTarget(IAudioPassiveConsumer target)
@@ -83,6 +85,17 @@ namespace TS3AudioBot.Audio
 		}
 
 		private static int ScaleBitrate(int value) => Tools.Clamp(value, 1, 255) * 1000;
+
+		private void OnBitrateChanged(object? sender, ConfigChangedEventArgs<int> e)
+		{
+			// A configuration publisher can already hold the delegate
+			// snapshot when Dispose unsubscribes. Serialize that callback
+			// with retirement, not with the audio read loop.
+			lock (bitrateGate)
+			{
+				if (!disposed) EncoderPipe.Bitrate = ScaleBitrate(e.NewValue);
+			}
+		}
 
 		public event AsyncEventHandler? OnSongEnd;
 		public event AsyncEventHandler<SongInfoChanged>? OnSongUpdated;
@@ -267,8 +280,12 @@ namespace TS3AudioBot.Audio
 
 		public void Dispose()
 		{
-			if (disposed) return;
-			disposed = true;
+			lock (bitrateGate)
+			{
+				if (disposed) return;
+				disposed = true;
+				bitrateConfig.Changed -= OnBitrateChanged;
+			}
 			StopAll();
 			TimePipe.Dispose();
 			FfmpegProducer.Dispose();

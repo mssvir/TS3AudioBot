@@ -17,13 +17,23 @@ namespace TS3ABotUnitTests
 	{
 		private sealed class SilentEncoder : IOpusPacketStream
 		{
-			public int Bitrate { get; set; }
+			private int bitrate;
+			public int Disposals { get; private set; }
+			public int Bitrate
+			{
+				get => bitrate;
+				set
+				{
+					if (Disposals != 0) throw new ObjectDisposedException(nameof(SilentEncoder));
+					bitrate = value;
+				}
+			}
 			public int Push(ReadOnlySpan<byte> input, Span<byte> output, out int consumed)
 			{
 				consumed = input.Length;
 				return 0;
 			}
-			public void Dispose() { }
+			public void Dispose() => Disposals++;
 		}
 
 		private sealed class Source : IPlayerSource
@@ -42,6 +52,78 @@ namespace TS3ABotUnitTests
 				return 0;
 			}
 			public void Dispose() => Disposals++;
+		}
+
+		[Test]
+		public async Task RetiredPlayerDoesNotReceiveCapturedOrFutureBitrateChanges()
+		{
+			using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+			using var scheduler = new DedicatedTaskScheduler(default);
+			using var entered = new ManualResetEventSlim();
+			using var release = new ManualResetEventSlim();
+			var root = new ConfRoot();
+			var bitrate = root.Bot.Audio.Bitrate;
+			var oldEncoder = new SilentEncoder();
+			var newEncoder = new SilentEncoder();
+			Player? old = null, replacement = null;
+			Task? publish = null;
+			EventHandler<ConfigChangedEventArgs<int>> blocker = (_, e) =>
+			{
+				if (e.NewValue != 72) return;
+				entered.Set();
+				if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("fixture callback gate");
+			};
+			// Hold the already captured invocation list before the
+			// player's handler executes.
+			bitrate.Changed += blocker;
+			try
+			{
+				await scheduler.Invoke(() =>
+				{
+					old = new Player(root, root.Bot, scheduler, default,
+						(codec, initial) => new EncoderPipe(codec, oldEncoder) { Bitrate = initial });
+					bitrate.Value = 64;
+					Assert.AreEqual(64000, oldEncoder.Bitrate);
+				}).WaitAsync(timeout.Token);
+
+				publish = Task.Run(() => bitrate.Value = 72);
+				Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(3)));
+				await scheduler.Invoke(() =>
+				{
+					old!.Dispose();
+					old.Dispose();
+					Assert.AreEqual(1, oldEncoder.Disposals);
+					replacement = new Player(root, root.Bot, scheduler, default,
+						(codec, initial) => new EncoderPipe(codec, newEncoder) { Bitrate = initial });
+					Assert.AreEqual(72000, newEncoder.Bitrate);
+				}).WaitAsync(timeout.Token);
+				release.Set();
+				await publish.WaitAsync(timeout.Token);
+
+				await scheduler.Invoke(() =>
+				{
+					bitrate.Value = 80;
+					Assert.AreEqual(80000, newEncoder.Bitrate);
+					Assert.AreEqual(64000, oldEncoder.Bitrate);
+					Assert.AreEqual(1, oldEncoder.Disposals);
+					Assert.AreEqual(0, newEncoder.Disposals);
+					replacement!.Dispose();
+					bitrate.Value = 96;
+					Assert.AreEqual(80000, newEncoder.Bitrate);
+					Assert.AreEqual(1, newEncoder.Disposals);
+				}).WaitAsync(timeout.Token);
+			}
+			finally
+			{
+				release.Set();
+				bitrate.Changed -= blocker;
+				try { if (publish != null) await publish.WaitAsync(TimeSpan.FromSeconds(3)); }
+				finally
+				{
+					await scheduler.Invoke(() => { old?.Dispose(); replacement?.Dispose(); })
+						.WaitAsync(TimeSpan.FromSeconds(3));
+				}
+			}
 		}
 
 		[TestCase(false)]
