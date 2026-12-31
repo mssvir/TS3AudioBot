@@ -48,6 +48,51 @@ namespace TS3ABotUnitTests
 			public void Dispose() => Interlocked.Increment(ref disposed);
 		}
 
+		private sealed class CountingArtifact : IDisposable
+		{
+			private int releases;
+			public int Releases => Volatile.Read(ref releases);
+			public void Dispose() => Interlocked.Increment(ref releases);
+		}
+
+		[Test]
+		public void LegacyTemporaryPathCannotAuthorizeDeletion()
+		{
+			var path = Path.GetTempFileName();
+			try
+			{
+				var resource = new PlayResource("fixture", new AudioResource("fixture", "fixture", "fixture"))
+				{
+					IsTemporaryFile = true,
+					TemporaryFilePath = path
+				};
+				resource.CleanupTemporaryFile();
+				Assert.IsTrue(File.Exists(path));
+			}
+			finally { File.Delete(path); }
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public void OwnedArtifactIsRetiredOrTransferredExactlyOnce(bool transfer)
+		{
+			var artifact = new CountingArtifact();
+			var resource = PlayResource.FromOwnedArtifact("fixture", new AudioResource("fixture", "fixture", "fixture"), artifact);
+			resource.CleanupTemporaryFile();
+			Assert.AreEqual(0, artifact.Releases);
+			var recipient = transfer ? resource.TakeOwnedTemporaryArtifact() : null;
+			resource.RetireUnpublishedArtifact();
+			resource.RetireUnpublishedArtifact();
+			Assert.IsNull(resource.TakeOwnedTemporaryArtifact());
+			Assert.AreEqual(transfer ? 0 : 1, artifact.Releases);
+			if (transfer)
+			{
+				Assert.AreSame(artifact, recipient);
+				recipient.Dispose();
+			}
+			Assert.AreEqual(1, artifact.Releases);
+		}
+
 		private sealed class Resolver : IResourceResolver
 		{
 			public Func<AudioResource, Task<PlayResource>>? Resolve;
@@ -144,6 +189,7 @@ namespace TS3ABotUnitTests
 			var completion = new TaskCompletionSource<PlayResource>(TaskCreationOptions.RunContinuationsAsynchronously);
 			var resolver = new Resolver();
 			AudioResource? requested = null;
+			var artifact = new CountingArtifact();
 			resolver.Resolve = resource =>
 			{
 				if (resource.ResourceId != "old") throw new InvalidOperationException("Unexpected fixture resolution");
@@ -174,9 +220,10 @@ namespace TS3ABotUnitTests
 				finally
 				{
 					if (fails) completion.TrySetException(Error.LocalStr("synthetic delayed resolver failure"));
-					else completion.TrySetResult(new PlayResource("old", requested ?? new AudioResource("old", "old", "fixture")));
+					else completion.TrySetResult(PlayResource.FromOwnedArtifact("old", requested ?? new AudioResource("old", "old", "fixture"), artifact));
 					await pending.WaitAsync(token);
 				}
+				Assert.AreEqual(fails ? 0 : 1, artifact.Releases);
 				await f.Scheduler.Invoke(() =>
 				{
 					if (replace)
@@ -194,6 +241,28 @@ namespace TS3ABotUnitTests
 						Assert.AreEqual(0, f.Playlist.CurrentList.Items.Count);
 						Assert.IsEmpty(starts);
 					}
+				}).WaitAsync(token);
+			}, resolver);
+		}
+
+		[Test]
+		public Task EnqueueWhilePlayingRetiresMetadataOnlyResolution()
+		{
+			var artifact = new CountingArtifact();
+			var resolver = new Resolver
+			{
+				Resolve = resource => Task.FromResult(PlayResource.FromOwnedArtifact("queued", resource, artifact))
+			};
+			return WithFixture(async (f, token) =>
+			{
+				await f.Scheduler.InvokeAsync(() => f.Play("fresh")).WaitAsync(token);
+				await f.Scheduler.InvokeAsync(() => f.Manager.Enqueue(InvokerData.Anonymous, "queued", "fixture")).WaitAsync(token);
+				await f.Scheduler.Invoke(() =>
+				{
+					f.AssertPlaying("fresh", 1);
+					Assert.AreEqual(1, artifact.Releases);
+					Assert.AreEqual(2, f.Playlist.CurrentList.Items.Count);
+					Assert.AreEqual("queued", f.Playlist.CurrentList.Items[1].AudioResource.ResourceId);
 				}).WaitAsync(token);
 			}, resolver);
 		}

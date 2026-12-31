@@ -106,7 +106,10 @@ namespace TS3AudioBot.Audio
 				stats.TrackSongLoad(audioType, false, true);
 				throw;
 			}
-			await Enqueue(invoker, PlaylistItem.From(playResource).MergeMeta(meta));
+			PlaylistItem item;
+			try { item = PlaylistItem.From(playResource).MergeMeta(meta); }
+			finally { playResource.RetireUnpublishedArtifact(); }
+			await Enqueue(invoker, item);
 		}
 		public Task Enqueue(InvokerData invoker, IEnumerable<PlaylistItem> items)
 		{
@@ -160,6 +163,7 @@ namespace TS3AudioBot.Audio
 				throw;
 			}
 			if (IsCurrent(ticket)) await PlayResolved(invoker, playResource.MergeMeta(meta), ticket);
+			else playResource.RetireUnpublishedArtifact();
 		}
 
 		/// <summary>Tries to play the passed link.</summary>
@@ -181,6 +185,7 @@ namespace TS3AudioBot.Audio
 				throw;
 			}
 			if (IsCurrent(ticket)) await PlayResolved(invoker, playResource.MergeMeta(meta), ticket);
+			else playResource.RetireUnpublishedArtifact();
 		}
 
 		public Task Play(InvokerData invoker, IEnumerable<PlaylistItem> items, int index = 0)
@@ -240,6 +245,7 @@ namespace TS3AudioBot.Audio
 			}
 			stats.TrackSongLoad(item.AudioResource.AudioType, true, false);
 			if (IsCurrent(ticket)) await StartResource(invoker, playResource.MergeMeta(item.PlayInfo), ticket);
+			else playResource.RetireUnpublishedArtifact();
 		}
 
 		private async Task StartResource(InvokerData invoker, PlayResource play, object ticket)

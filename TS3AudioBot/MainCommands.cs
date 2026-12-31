@@ -975,14 +975,18 @@ namespace TS3AudioBot
 		{
 			PlaylistItemGetData? getData = null;
 			var playResource = await resourceFactory.Load(link);
-			playlistManager.ModifyPlaylist(listId, plist =>
+			try
 			{
-				var item = PlaylistItem.From(playResource);
-				plist.Add(item).UnwrapThrow();
-				getData = resourceFactory.ToApiFormat(item);
-				//getData.Index = plist.Items.Count - 1;
-			}).UnwrapThrow();
-			return JsonValue.Create(getData!, strings.info_ok);
+				playlistManager.ModifyPlaylist(listId, plist =>
+				{
+					var item = PlaylistItem.From(playResource);
+					plist.Add(item).UnwrapThrow();
+					getData = resourceFactory.ToApiFormat(item);
+					//getData.Index = plist.Items.Count - 1;
+				}).UnwrapThrow();
+				return JsonValue.Create(getData!, strings.info_ok);
+			}
+			finally { playResource.RetireUnpublishedArtifact(); }
 		}
 
 		[Command("list clear")]
@@ -1045,17 +1049,21 @@ namespace TS3AudioBot
 		{
 			PlaylistItemGetData? getData = null;
 			var playResource = await resourceFactory.Load(link);
-			playlistManager.ModifyPlaylist(listId, plist =>
+			try
 			{
-				if (index < 0 || index >= plist.Items.Count)
-					throw new CommandException(strings.error_playlist_item_index_out_of_range, CommandExceptionReason.CommandError);
-
-				var item = PlaylistItem.From(playResource);
-				plist.Insert(index, item).UnwrapThrow();
-				getData = resourceFactory.ToApiFormat(item);
-				//getData.Index = plist.Items.Count - 1;
-			}).UnwrapThrow();
-			return JsonValue.Create(getData!, strings.info_ok);
+				playlistManager.ModifyPlaylist(listId, plist =>
+				{
+					if (index < 0 || index >= plist.Items.Count)
+						throw new CommandException(strings.error_playlist_item_index_out_of_range, CommandExceptionReason.CommandError);
+	
+					var item = PlaylistItem.From(playResource);
+					plist.Insert(index, item).UnwrapThrow();
+					getData = resourceFactory.ToApiFormat(item);
+					//getData.Index = plist.Items.Count - 1;
+				}).UnwrapThrow();
+				return JsonValue.Create(getData!, strings.info_ok);
+			}
+			finally { playResource.RetireUnpublishedArtifact(); }
 		}
 
 		[Command("list item get", "_undocumented")]

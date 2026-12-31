@@ -8,7 +8,7 @@
 // program. If not, see <https://opensource.org/licenses/OSL-3.0>.
 
 using System;
-using System.IO;
+using System.Threading;
 using NLog;
 using TS3AudioBot.Audio;
 using TS3AudioBot.CommandSystem.CommandResults;
@@ -18,6 +18,9 @@ namespace TS3AudioBot.ResourceFactories
 	public class PlayResource : IAudioResourceResult, IMetaContainer
 	{
 		private static readonly Logger Log = LogManager.GetCurrentClassLogger();
+		// Only trusted in-assembly resolvers may supply an ownership capability.
+		// Public path metadata is never authority to remove a file.
+		private IDisposable? unpublishedArtifact;
 
 		public AudioResource AudioResource { get; }
 		public string PlayUri { get; }
@@ -25,12 +28,12 @@ namespace TS3AudioBot.ResourceFactories
 		public SongInfo? SongInfo { get; set; }
 
 		/// <summary>
-		/// Indicates whether this PlayResource uses a temporary file that should be cleaned up after playback.
+		/// Legacy temporary-file metadata; not proof of ownership.
 		/// </summary>
 		public bool IsTemporaryFile { get; set; }
 
 		/// <summary>
-		/// The path to the temporary file, if IsTemporaryFile is true.
+		/// Legacy temporary-file path metadata; never used as deletion authority.
 		/// </summary>
 		public string? TemporaryFilePath { get; set; }
 
@@ -52,34 +55,28 @@ namespace TS3AudioBot.ResourceFactories
 			SongInfo = songInfo;
 		}
 
-		/// <summary>
-		/// Cleans up the temporary file associated with this PlayResource, if any.
-		/// This method is safe to call multiple times and will handle errors gracefully.
-		/// </summary>
-		public void CleanupTemporaryFile()
+		// The resolver supplies a capability, never a caller-selected deletion path.
+		// Until transferred, exactly one consumer can retire this unpublished result.
+		internal static PlayResource FromOwnedArtifact(string uri, AudioResource baseData, IDisposable artifact,
+			PlayInfo? playInfo = null, SongInfo? songInfo = null)
 		{
-			if (!IsTemporaryFile || string.IsNullOrEmpty(TemporaryFilePath))
-			{
-				return;
-			}
-
-			try
-			{
-				if (File.Exists(TemporaryFilePath))
-				{
-					File.Delete(TemporaryFilePath);
-					Log.Debug("Deleted temporary file: {0}", TemporaryFilePath);
-				}
-				else
-				{
-					Log.Debug("Temporary file already deleted or does not exist: {0}", TemporaryFilePath);
-				}
-			}
-			catch (Exception ex)
-			{
-				Log.Warn(ex, "Failed to delete temporary file: {0}", TemporaryFilePath);
-			}
+			if (artifact is null) throw new ArgumentNullException(nameof(artifact));
+			return new PlayResource(uri, baseData, playInfo, songInfo) { unpublishedArtifact = artifact };
 		}
+
+		internal IDisposable? TakeOwnedTemporaryArtifact() => Interlocked.Exchange(ref unpublishedArtifact, null);
+
+		internal void RetireUnpublishedArtifact()
+		{
+			try { TakeOwnedTemporaryArtifact()?.Dispose(); }
+			catch (Exception ex) { Log.Warn(ex, "Failed to retire unpublished temporary artifact"); }
+		}
+
+		/// <summary>
+		/// Legacy compatibility method. Public path metadata cannot authorize deletion,
+		/// and a plugin cannot retire an artifact that may be in use by playback.
+		/// </summary>
+		public void CleanupTemporaryFile() { }
 
 		public override string ToString() => AudioResource.ToString();
 	}
