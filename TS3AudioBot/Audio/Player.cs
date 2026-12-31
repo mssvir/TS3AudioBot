@@ -28,6 +28,8 @@ namespace TS3AudioBot.Audio
 		// concurrent reads and publications have their own atomic generation.
 		private object? pendingStart;
 		private bool disposed;
+		private EventHandler? sourceEndHandler;
+		private EventHandler<SongInfoChanged>? sourceUpdateHandler;
 		internal object? SourceAttachment { get; private set; }
 
 		private sealed class SourceEndEvent : EventArgs
@@ -53,6 +55,10 @@ namespace TS3AudioBot.Audio
 		public IAudioPassiveConsumer? PlayerSink { get; private set; }
 
 		public Player(ConfRoot confRoot, ConfBot config, DedicatedTaskScheduler scheduler, Id id)
+			: this(confRoot, config, scheduler, id, NativeOpusEncoder.CreatePipe) { }
+
+		internal Player(ConfRoot confRoot, ConfBot config, DedicatedTaskScheduler scheduler, Id id,
+			Func<Codec, int, EncoderPipe> createEncoder)
 		{
 			this.scheduler = scheduler;
 			MergePipe = NativePcmMix.CreatePipe();
@@ -61,7 +67,7 @@ namespace TS3AudioBot.Audio
 			StallCheckPipe = new StallCheckPipe();
 			VolumePipe = NativePcmGain.CreatePipe();
 			Volume = config.Audio.Volume.Default;
-			EncoderPipe = NativeOpusEncoder.CreatePipe(SendCodec, ScaleBitrate(config.Audio.Bitrate));
+			EncoderPipe = createEncoder(SendCodec, ScaleBitrate(config.Audio.Bitrate));
 			TimePipe = new PreciseTimedPipe(EncoderPipe, id) { ReadBufferSize = EncoderPipe.PacketSize };
 
 			config.Audio.Bitrate.Changed += (s, e) => EncoderPipe.Bitrate = ScaleBitrate(e.NewValue);
@@ -84,10 +90,13 @@ namespace TS3AudioBot.Audio
 			=> pendingStart == null && sender != null && ReferenceEquals(sender, CurrentPlayerSource) &&
 				(!ReferenceEquals(sender, FfmpegProducer) || FfmpegProducer.IsCurrentEvent(args));
 
-		private void TriggerSongEnd(object? o, EventArgs e) => scheduler.InvokeAsync(() =>
-			IsCurrentSourceEvent(o, e) && SourceAttachment != null
-				? OnSongEnd.InvokeAsync(this, new SourceEndEvent(SourceAttachment, o!, e))
-				: Task.CompletedTask);
+		private void TriggerSongEnd(object? attachment, object? o, EventArgs e) => scheduler.InvokeAsync(() =>
+		{
+			var current = SourceAttachment;
+			return current != null && (attachment == null || ReferenceEquals(current, attachment)) && IsCurrentSourceEvent(o, e)
+				? OnSongEnd.InvokeAsync(this, new SourceEndEvent(current, o!, e))
+				: Task.CompletedTask;
+		});
 
 		internal bool IsCurrentEndEvent(EventArgs args)
 			=> args is SourceEndEvent end && ReferenceEquals(SourceAttachment, end.Attachment) &&
@@ -97,8 +106,9 @@ namespace TS3AudioBot.Audio
 		// scheduler. No new worker, and no recursion through command finally.
 		internal Task PostCommand(Func<Task> action)
 			=> Task.Factory.StartNew(action, CancellationToken.None, TaskCreationOptions.None, scheduler).Unwrap();
-		private void TriggerSongUpdated(object? o, SongInfoChanged e) => scheduler.InvokeAsync(() =>
-			IsCurrentSourceEvent(o, e) ? OnSongUpdated.InvokeAsync(this, e) : Task.CompletedTask);
+		private void TriggerSongUpdated(object? attachment, object? o, SongInfoChanged e) => scheduler.InvokeAsync(() =>
+			SourceAttachment != null && (attachment == null || ReferenceEquals(SourceAttachment, attachment)) && IsCurrentSourceEvent(o, e)
+				? OnSongUpdated.InvokeAsync(this, e) : Task.CompletedTask);
 
 		public async Task Play(PlayResource res) { await TryPlay(res); }
 
@@ -147,29 +157,50 @@ namespace TS3AudioBot.Audio
 		private void AttachSource(IPlayerSource source)
 		{
 			var oldSource = CurrentPlayerSource;
-			if (oldSource != source)
+			// Fence callbacks at registration, not at scheduler dispatch. The
+			// same source object can be attached again while an old callback is
+			// already queued or its previous delegate is still in flight.
+			var attachment = new object();
+			SourceAttachment = attachment;
+			bool sourceChanged = !ReferenceEquals(oldSource, source);
+			bool producerHasGeneration = ReferenceEquals(source, FfmpegProducer);
+			if (sourceChanged) CleanSource(oldSource);
+			else if (!producerHasGeneration) DetachSourceEvents(oldSource!);
+			// The reusable FFmpeg producer already tags events with its own
+			// generation. Keep its subscription during a same-source restart:
+			// an event from the freshly published process may already be queued
+			// before TryPlay finishes attaching it on the scheduler.
+			if (sourceChanged || !producerHasGeneration)
 			{
-				// Clean up old
-				CleanSource(oldSource);
-				// Set events
-				source.OnSongEnd += TriggerSongEnd;
-				source.OnSongUpdated += TriggerSongUpdated;
-				// Update pipes
+				object? eventAttachment = producerHasGeneration ? null : attachment;
+				sourceEndHandler = (sender, args) => TriggerSongEnd(eventAttachment, sender, args);
+				sourceUpdateHandler = (sender, args) => TriggerSongUpdated(eventAttachment, sender, args);
+				source.OnSongEnd += sourceEndHandler;
+				source.OnSongUpdated += sourceUpdateHandler;
+			}
+			if (sourceChanged)
+			{
 				MergePipe.Add(source);
 				CurrentPlayerSource = source;
 			}
-			SourceAttachment = new object();
 			// Start Ticker
 			TimePipe.AudioTimer.Reset();
 			TimePipe.Paused = false;
+		}
+
+		private void DetachSourceEvents(IPlayerSource source)
+		{
+			if (sourceEndHandler != null) source.OnSongEnd -= sourceEndHandler;
+			if (sourceUpdateHandler != null) source.OnSongUpdated -= sourceUpdateHandler;
+			sourceEndHandler = null;
+			sourceUpdateHandler = null;
 		}
 
 		private void CleanSource(IPlayerSource? source)
 		{
 			if (source is null)
 				return;
-			source.OnSongEnd -= TriggerSongEnd;
-			source.OnSongUpdated -= TriggerSongUpdated;
+			DetachSourceEvents(source);
 			MergePipe.Remove(source);
 			source.Dispose();
 		}
