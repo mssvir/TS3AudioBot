@@ -4,6 +4,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using TS3AudioBot.Audio;
+using TS3AudioBot;
 using TS3AudioBot.Config;
 using TSLib;
 using TSLib.Audio;
@@ -104,6 +105,7 @@ namespace TS3ABotUnitTests
 					Assert.AreEqual(1, updates);
 					Assert.AreEqual(1, replacement.Disposals);
 					Assert.IsNull(player.CurrentPlayerSource);
+					Assert.Throws<AudioBotException>(() => player.Seek(TimeSpan.Zero));
 					Assert.AreEqual(0, player.MergePipe.Count);
 				}).WaitAsync(timeout.Token);
 			}

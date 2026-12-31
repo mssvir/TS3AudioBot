@@ -190,7 +190,14 @@ namespace TS3AudioBot.Audio
 
 		public TimeSpan? Position => ffmpegInstance?.AudioTimer.SongPosition;
 
-		public Task Seek(TimeSpan position) { SetPosition(position); return Task.CompletedTask; }
+		public Task Seek(TimeSpan position)
+		{
+			var result = SetPosition(position);
+			// Start errors may contain local paths or process details. Keep
+			// those in diagnostic logs, not in a public command response.
+			if (!result.Ok) throw Error.LocalStr("Unable to seek audio source.");
+			return Task.CompletedTask;
+		}
 
 		public int Read(byte[] buffer, int offset, int length, out Meta? meta)
 		{
@@ -304,7 +311,19 @@ namespace TS3AudioBot.Audio
 				return "No current url active";
 			var pending = BeginReplacement(snapshot);
 			if (pending == null) return "Playback superseded";
-			return StartUrl(lastLink, value, pending, false);
+			R<FfmpegInstance, string> result;
+			try { result = StartUrl(lastLink, value, pending, false); }
+			catch (Exception ex)
+			{
+				Log.Debug(ex, "FFmpeg seek failed");
+				result = "Unable to seek audio source";
+			}
+			// The old process was already retired. A failed replacement
+			// must follow the existing playback-loss path rather than leave
+			// the player attached to an empty producer indefinitely. An
+			// explicit stop or newer replacement invalidates this event.
+			if (!result.Ok) NotifyEnd(pending.Generation);
+			return result;
 		}
 
 		private R<FfmpegInstance, string> StartFfmpegProcess(string url, TimeSpan? offsetOpt)

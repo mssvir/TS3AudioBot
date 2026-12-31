@@ -229,7 +229,12 @@ namespace TS3AudioBot.Audio
 
 		public TimeSpan? Position => CurrentPlayerSource?.Position;
 
-		public Task Seek(TimeSpan position) => CurrentPlayerSource?.Seek(position) ?? Task.CompletedTask;
+		public Task Seek(TimeSpan position)
+		{
+			var current = CurrentPlayerSource;
+			if (current == null) throw Error.LocalStr("No audio source is playing.");
+			return current.Seek(position);
+		}
 
 		public float Volume
 		{

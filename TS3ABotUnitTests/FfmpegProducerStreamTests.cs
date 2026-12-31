@@ -14,6 +14,7 @@ using System.Text;
 using System.Linq;
 using System.Threading;
 using TS3AudioBot.Audio;
+using TS3AudioBot;
 using TS3AudioBot.Config;
 
 namespace TS3ABotUnitTests
@@ -511,6 +512,110 @@ namespace TS3ABotUnitTests
 			Assert.AreEqual(1, old.DisposeCalls);
 			producer.AudioStop();
 			Assert.AreEqual(1, fresh.DisposeCalls);
+		}
+
+		[Test]
+		public void SeekWithoutSourceReportsFailureAndDoesNotStartProcess()
+		{
+			int starts = 0;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => { starts++; return new FixtureProcess(); });
+			Assert.Throws<AudioBotException>(() => producer.Seek(TimeSpan.Zero));
+			Assert.AreEqual(0, starts);
+			Assert.IsNull(producer.Position);
+		}
+
+		[Test]
+		[Timeout(5000)]
+		public void IcySeekReportsFailureWithoutRetiringCurrentStream()
+		{
+			var process = new FixtureProcess();
+			int starts = 0, endings = 0;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => { starts++; return process; });
+			producer.OnSongEnd += (_, e) => endings++;
+			Assert.IsTrue(producer.StartIcyStream("synthetic", new MemoryStream(new byte[] { 1, 2, 3, 4, 0 }), 4).Ok);
+			Assert.IsTrue(process.InputEnded.Wait(TimeSpan.FromSeconds(2)));
+			Assert.Throws<AudioBotException>(() => producer.Seek(TimeSpan.FromSeconds(1)));
+			Assert.AreEqual(1, starts);
+			Assert.AreEqual(0, process.DisposeCalls);
+			Assert.AreEqual(0, endings);
+			Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+			producer.AudioStop();
+			Assert.AreEqual(1, process.DisposeCalls);
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		public async Task FailedSeekRetiresOnlyItsOwnGenerationAndReportsSafeError(bool factoryThrows)
+		{
+			var old = new FixtureProcess();
+			var failed = new FixtureProcess(beforeStart: () => throw new IOException("synthetic private path"));
+			var fresh = new FixtureProcess();
+			int starts = 0, endings = 0;
+			EventArgs ended = null;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default, () =>
+			{
+				switch (++starts)
+				{
+				case 1: return old;
+				case 2: if (factoryThrows) throw new IOException("synthetic private path"); return failed;
+				default: return fresh;
+				}
+			});
+			producer.OnSongEnd += (_, e) => { endings++; ended = e; };
+			Assert.IsTrue((await producer.StartForPlayer("synthetic", null, false)).Ok);
+			var error = Assert.Throws<AudioBotException>(() => producer.Seek(TimeSpan.FromSeconds(3)));
+			Assert.AreEqual("Unable to seek audio source.", error.Message);
+			Assert.AreEqual(1, old.DisposeCalls);
+			Assert.AreEqual(factoryThrows ? 0 : 1, failed.DisposeCalls);
+			Assert.IsNull(producer.Position);
+			Assert.AreEqual(1, endings);
+			Assert.IsTrue(producer.IsCurrentEvent(ended));
+			Assert.IsTrue((await producer.StartForPlayer("replacement", null, false)).Ok);
+			Assert.IsFalse(producer.IsCurrentEvent(ended));
+			Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+			Assert.AreEqual(0, fresh.DisposeCalls);
+			producer.AudioStop();
+			Assert.AreEqual(1, fresh.DisposeCalls);
+		}
+
+		[Test]
+		public async Task SupersededFailedSeekCannotEndReplacement()
+		{
+			using var entered = new ManualResetEventSlim();
+			using var release = new ManualResetEventSlim();
+			using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+			var old = new FixtureProcess();
+			var failed = new FixtureProcess(beforeStart: () =>
+			{
+				entered.Set();
+				if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("fixture gate");
+				throw new IOException("synthetic seek failure");
+			});
+			var fresh = new FixtureProcess();
+			int starts = 0, endings = 0;
+			using var producer = new FfmpegProducer(new ConfToolsFfmpeg(), null, default,
+				() => Interlocked.Increment(ref starts) == 1 ? old : starts == 2 ? failed : fresh);
+			producer.OnSongEnd += (_, e) => Interlocked.Increment(ref endings);
+			Assert.IsTrue((await producer.StartForPlayer("old", null, false)).Ok);
+			var pending = Task.Run(() => Assert.Throws<AudioBotException>(() => producer.Seek(TimeSpan.FromSeconds(1))));
+			try
+			{
+				Assert.IsTrue(entered.Wait(TimeSpan.FromSeconds(3)));
+				Assert.IsTrue((await producer.StartForPlayer("fresh", TimeSpan.FromSeconds(4), false)).Ok);
+				release.Set();
+				await pending.WaitAsync(deadline.Token);
+				Assert.AreEqual(0, Volatile.Read(ref endings));
+				Assert.AreEqual(1, old.DisposeCalls);
+				Assert.AreEqual(1, failed.DisposeCalls);
+				Assert.AreEqual(0, fresh.DisposeCalls);
+				Assert.AreEqual(TimeSpan.FromSeconds(4), producer.Position);
+				Assert.AreEqual(4, producer.Read(new byte[4], 0, 4, out _));
+				producer.AudioStop();
+				Assert.AreEqual(1, fresh.DisposeCalls);
+			}
+			finally { release.Set(); await pending.WaitAsync(deadline.Token); }
 		}
 
 		private sealed class GatedReadStream : MemoryStream
