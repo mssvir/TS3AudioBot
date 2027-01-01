@@ -546,9 +546,7 @@ namespace TS3AudioBot.ResourceFactories
 				process.BeginErrorReadLine();
 
 				// Wait for download with 5 minute timeout
-				await process.WaitForExitAsync(TimeSpan.FromMinutes(5));
-
-				if (!process.HasExitedSafe())
+				if (!await WaitForProcessExitAsync(process, TimeSpan.FromMinutes(5)))
 				{
 					Log.Warn("Download timed out after 5 minutes for video {0}", id);
 					try { process.Kill(); }
@@ -674,12 +672,12 @@ namespace TS3AudioBot.ResourceFactories
 				tmproc.ErrorDataReceived += (s, e) => stdErr.Append(e.Data);
 				tmproc.BeginOutputReadLine();
 				tmproc.BeginErrorReadLine();
-				await tmproc.WaitForExitAsync(TimeSpan.FromSeconds(20));
-
-				if (!tmproc.HasExitedSafe())
+				if (!await WaitForProcessExitAsync(tmproc, TimeSpan.FromSeconds(20)))
 				{
 					try { tmproc.Kill(); }
 					catch (Exception ex) { Log.Debug(ex, "Failed to kill"); }
+					// Never parse a partial response from a timed-out provider.
+					throw Error.LocalStr(strings.error_ytdl_empty_response + " (timeout)");
 				}
 
 				var timeout = Stopwatch.StartNew();
@@ -1029,44 +1027,43 @@ namespace TS3AudioBot.ResourceFactories
 			};
 		}
 
-		// https://stackoverflow.com/a/50461641/2444047
 		/// <summary>
-		/// Waits asynchronously for the process to exit.
+		/// Waits for process exit or the deadline; cancellation is propagated.
+		/// A timeout is not proof of termination. The caller owns process cleanup.
 		/// </summary>
-		/// <param name="process">The process to wait for cancellation.</param>
-		/// <param name="timeout">The maximum time to wait for exit before returning anyway.</param>
-		/// <param name="cancellationToken">A cancellation token. If invoked, the task will return
-		/// immediately as canceled.</param>
-		/// <returns>A Task representing waiting for the process to end.</returns>
 		public static async Task WaitForExitAsync(this Process process, TimeSpan timeout, CancellationToken cancellationToken = default)
 		{
-			var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			// Preserve the public timeout-return contract for existing callers.
+			await WaitForProcessExitAsync(process, timeout, cancellationToken);
+		}
 
-			void Process_Exited(object? sender, EventArgs e)
-			{
-				tcs.TrySetResult(true);
-			}
+		// Observe only the direct child's exit; redirected stream drain and
+		// descendant termination are distinct obligations of the process owner.
+		internal static async Task<bool> WaitForProcessExitAsync(Process process, TimeSpan timeout, CancellationToken cancellationToken = default)
+		{
+			if (process is null) throw new ArgumentNullException(nameof(process));
+			cancellationToken.ThrowIfCancellationRequested();
+			var exited = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+			void OnExited(object? sender, EventArgs e) => exited.TrySetResult(true);
 
-			process.EnableRaisingEvents = true;
-			process.Exited += Process_Exited;
-
+			process.Exited += OnExited;
 			try
 			{
+				process.EnableRaisingEvents = true;
 				if (process.HasExited)
+					exited.TrySetResult(true);
+				try { await exited.Task.WaitAsync(timeout, cancellationToken); }
+				catch (TimeoutException)
 				{
-					return;
+					cancellationToken.ThrowIfCancellationRequested();
+					return false;
 				}
-
-				var timoutTask = Task.Delay(timeout, cancellationToken);
-
-				using (cancellationToken.Register(() => tcs.TrySetCanceled()))
-				{
-					await Task.WhenAny(tcs.Task, timoutTask);
-				}
+				cancellationToken.ThrowIfCancellationRequested();
+				return true;
 			}
 			finally
 			{
-				process.Exited -= Process_Exited;
+				process.Exited -= OnExited;
 			}
 		}
 	}
